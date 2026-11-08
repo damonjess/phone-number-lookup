@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="app_background">#FF05080B</color>
+    <color name="app_background_dark">#FF05080B</color>
+    <color name="brand_mint">#FF3BFFA8</color>
+    <color name="brand_mint_light">#FF3BFFA8</color>
+    <color name="brand_cyan">#FF35D6FF</color>
+    <color name="brand_ink">#FF05080B</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
