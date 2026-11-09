@@ -106,22 +106,43 @@ object LocalFastApiPhoneBridge {
                 }
             }
 
+            val tgUserId = tg?.optLong("user_id", -1L)?.takeIf { it > 0L }
+            val tgUsername = tg?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }
+            val tgFullName = tg?.optString("full_name")?.takeIf { it.isNotBlank() && it != "null" }
+            // Some bridge payloads omit the explicit `registered` flag but still return profile
+            // fields; treat any real Telegram identity field as proof of registration. An explicit
+            // boolean always wins so a "false" answer is never overridden by stale profile text.
+            val explicitRegistered = when {
+                tg?.has("registered") == true -> tg.optBoolean("registered")
+                tg?.has("is_registered") == true -> tg.optBoolean("is_registered")
+                tg?.has("exists") == true -> tg.optBoolean("exists")
+                tg?.has("found") == true -> tg.optBoolean("found")
+                else -> null
+            }
+            val tgRegistered = tg != null && (
+                explicitRegistered
+                    ?: (tgUserId != null || tgUsername != null || tgFullName != null)
+                )
+            val tgPhotoBase64 = listOf("photo_base64", "avatar_base64", "profile_photo_base64")
+                .mapNotNull { key -> tg?.optString(key)?.takeIf { it.isNotBlank() && it != "null" } }
+                .firstOrNull()
+
             FastApiPhoneResult(
                 serverReachable = true,
-                tgRegistered = tg?.optBoolean("registered", false) == true,
-                tgUserId = tg?.optLong("user_id", -1L)?.takeIf { it > 0L },
-                tgUsername = tg?.optString("username")?.takeIf { it.isNotBlank() && it != "null" },
-                tgFullName = tg?.optString("full_name")?.takeIf { it.isNotBlank() && it != "null" },
+                tgRegistered = tgRegistered,
+                tgUserId = tgUserId,
+                tgUsername = tgUsername,
+                tgFullName = tgFullName,
                 tgBio = tg?.optString("bio")?.takeIf { it.isNotBlank() && it != "null" },
                 tgLastSeen = tg?.optString("last_seen")?.takeIf { it.isNotBlank() && it != "null" },
                 tgIsPremium = tg?.optBoolean("is_premium", false) == true,
                 tgIsVerified = tg?.optBoolean("is_verified", false) == true,
                 tgIsScam = tg?.optBoolean("is_scam", false) == true,
                 tgIsFake = tg?.optBoolean("is_fake", false) == true,
-                tgHasPhoto = tg?.optBoolean("has_photo", false) == true,
+                tgHasPhoto = tg?.optBoolean("has_photo", false) == true || tgPhotoBase64 != null,
                 tgPhotoCount = tg?.optInt("photo_count", 0) ?: 0,
                 tgLatestPhotoDate = tg?.optString("latest_photo_date", "")?.takeIf { it.isNotBlank() && it != "null" },
-                tgPhotoBase64 = tg?.optString("photo_base64", "")?.takeIf { it.isNotBlank() && it != "null" },
+                tgPhotoBase64 = tgPhotoBase64,
                 tgDcId = if (tg == null || tg.isNull("dc_id")) null else tg.optInt("dc_id"),
                 tgDcRegion = tg?.optString("dc_region", "")?.takeIf { it.isNotBlank() && it != "null" },
                 tgEstimatedCreated = tg?.optString("estimated_created", "")?.takeIf { it.isNotBlank() && it != "null" },

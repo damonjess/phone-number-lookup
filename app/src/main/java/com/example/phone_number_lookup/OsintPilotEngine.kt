@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,6 +88,9 @@ data class PilotInvestigationReport(
     val riskVerdict: RiskVerdict? = null,
     // Agent 6: Media & Visual Recovery
     val recoveredPhotos: List<PilotMediaPhoto> = emptyList(),
+    // Agent 7: Messaging & Telegram (Workstation FastAPI bridge)
+    val messagingApps: List<MessagingAppLinkage> = emptyList(),
+    val telegramPhotoBase64: String? = null,
     // Unified Sourced Findings
     val findings: List<SourcedFinding> = emptyList(),
     val rawMarkdownReport: String = "",
@@ -190,9 +194,18 @@ object OsintPilotEngine {
         val builtInDef = async {
             runCatching { PhoneInfogaBuiltIn.run(normalized) }.getOrNull()
         }
+        val telecom = PhoneReputationAndOsintEngine.buildTelecomProfile(normalized, "GB")
+        val fastApiDef = async {
+            runCatching {
+                withTimeoutOrNull(6_000L) {
+                    LocalFastApiPhoneBridge.queryWorkstation(telecom.e164Format, telecom.countryCode)
+                }
+            }.getOrNull()
+        }
 
         val spamReport = spamDef.await()
         val reputationReports = reputationDef.await()
+        val fastApi = fastApiDef.await()
         val verdict = RiskAssessor.assess(facts, spam = spamReport, reputation = reputationReports, userStatus = null, stillChecking = false)
 
         carrierHint?.let {
@@ -223,6 +236,17 @@ object OsintPilotEngine {
                 findings += SourcedFinding(category = "Telemetry", claim = msg, sourceName = "OVH Telecom API", confidence = ConfidenceLevel.HIGH)
             }
         }
+
+        val messaging = mutableListOf<MessagingAppLinkage>()
+        mergeWorkstationMessaging(
+            fastApi = fastApi,
+            e164 = telecom.e164Format,
+            messaging = messaging,
+            accounts = accounts,
+            names = names,
+            aliases = aliases,
+            findings = findings
+        )
 
         val footprint = footprintDef.await()
         footprint?.let { fp ->
@@ -314,7 +338,7 @@ object OsintPilotEngine {
         val dedupAccounts = deduplicateAccounts(accounts)
         val finalStatuses = listOf(
             PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved names, handles and linked emails from directories & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = names.size + aliases.size + discoveredEmails.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed Microsoft, Instagram, Telegram, GitHub, OpenPGP, WhatsApp & web socials", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed Microsoft, Instagram, Telegram (MTProto), GitHub, OpenPGP, WhatsApp & web socials", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupAccounts.size),
             PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach exposures via linked email" else "No linked email credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = breaches.size),
             PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed OpenStreetMap businesses, 6 caller directories & crawled web pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = publicRecords.size),
             PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = locations.size + 2),
@@ -338,8 +362,10 @@ object OsintPilotEngine {
             telecomLineType = lineType,
             riskVerdict = verdict,
             recoveredPhotos = photos.distinctBy { it.url },
+            messagingApps = messaging,
+            telegramPhotoBase64 = fastApi?.tgPhotoBase64,
             findings = findings,
-            rawMarkdownReport = buildMarkdown(initialReport.investigationId, phone, "PHONE", finalStatuses, findings)
+            rawMarkdownReport = buildMarkdown(initialReport.investigationId, phone, "PHONE", finalStatuses, findings, messaging)
         )
         onUpdate(finalReport)
         finalReport
@@ -1387,12 +1413,170 @@ object OsintPilotEngine {
     private fun hostOf(url: String): String =
         runCatching { java.net.URI(url).host?.removePrefix("www.") }.getOrNull() ?: "Web Source"
 
+    private fun mergeWorkstationMessaging(
+        fastApi: FastApiPhoneResult?,
+        e164: String,
+        messaging: MutableList<MessagingAppLinkage>,
+        accounts: MutableList<PhoneAccountHit>,
+        names: MutableList<AttributedValue>,
+        aliases: MutableList<AttributedValue>,
+        findings: MutableList<SourcedFinding>
+    ) {
+        val digits = e164.removePrefix("+")
+        val phoneLink = "tg://resolve?phone=$digits"
+
+        if (fastApi == null || !fastApi.serverReachable) {
+            messaging += MessagingAppLinkage(
+                platform = "Telegram",
+                status = "MTProto check unavailable — Workstation FastAPI bridge unreachable",
+                checkUrl = phoneLink,
+                verifiedPresence = false
+            )
+            findings += SourcedFinding(
+                category = "Registration",
+                claim = "Telegram MTProto check could not run because the Workstation FastAPI bridge was unreachable",
+                sourceName = "Workstation FastAPI Bridge",
+                confidence = ConfidenceLevel.LOW
+            )
+            return
+        }
+
+        if (!fastApi.tgRegistered) {
+            messaging += MessagingAppLinkage(
+                platform = "Telegram",
+                status = "No account linked to this number (MTProto contact check)",
+                checkUrl = phoneLink,
+                verifiedPresence = false
+            )
+            findings += SourcedFinding(
+                category = "Registration",
+                claim = "Telegram: no registered account linked to $e164",
+                sourceName = "Workstation FastAPI Bridge (MTProto)",
+                confidence = ConfidenceLevel.HIGH
+            )
+        } else {
+            val details = buildList {
+                fastApi.tgFullName?.let { add("Profile: $it") }
+                fastApi.tgUsername?.let { add("@$it") }
+                add("Seen: ${fastApi.tgLastSeen ?: "Unknown"}")
+                fastApi.tgUserId?.let { add("ID: $it") }
+                fastApi.tgEstimatedCreated?.let { add("Est. Created: $it") }
+                fastApi.tgDcRegion?.let { add("DC: $it") }
+                if (fastApi.tgHasPhoto) {
+                    val photoMeta = buildString {
+                        append("Photos: ${fastApi.tgPhotoCount.coerceAtLeast(1)}")
+                        fastApi.tgLatestPhotoDate?.let { append(" (Latest: $it)") }
+                    }
+                    add(photoMeta)
+                }
+                fastApi.tgBirthday?.let { add("DOB: $it") }
+                fastApi.tgBusinessLocation?.let { add("Business Loc: $it") }
+                if (fastApi.tgCommonChatsCount > 0) add("Shared Groups: ${fastApi.tgCommonChatsCount}")
+                if (fastApi.tgHasPinnedStories) add("Stories: Active/Pinned")
+                if (fastApi.tgIsPremium) add("Badge: Telegram Premium")
+                if (fastApi.tgIsVerified) add("Badge: Verified")
+                if (fastApi.tgIsScam || fastApi.tgIsFake) add("ALERT: Flagged Scam/Fake")
+            }.joinToString(" • ")
+
+            val deepLink = when {
+                !fastApi.tgUsername.isNullOrBlank() -> "tg://resolve?domain=${fastApi.tgUsername}"
+                fastApi.tgUserId != null -> "tg://openmessage?user_id=${fastApi.tgUserId}"
+                else -> phoneLink
+            }
+
+            messaging += MessagingAppLinkage(
+                platform = "Telegram",
+                status = "Verified via MTProto Contact Sync",
+                displayName = details.ifBlank { "Registered Telegram User" },
+                bioOrStatus = fastApi.tgBio,
+                checkUrl = deepLink,
+                verifiedPresence = true,
+                avatarBase64 = fastApi.tgPhotoBase64
+            )
+
+            accounts += PhoneAccountHit(
+                platform = fastApi.tgUsername?.let { "Telegram (@$it)" } ?: "Telegram",
+                status = "Verified via MTProto",
+                detail = details.ifBlank { "Registered Telegram user with no public profile fields" },
+                url = fastApi.tgUsername?.let { "https://t.me/$it" },
+                confirmed = true
+            )
+
+            fastApi.tgFullName?.let { fullName ->
+                names += AttributedValue(fullName, "Telegram MTProto")
+                findings += SourcedFinding(
+                    category = "Identity",
+                    claim = "Telegram Display Name: $fullName",
+                    sourceName = "Workstation FastAPI Bridge (MTProto)",
+                    sourceUrl = fastApi.tgUsername?.let { "https://t.me/$it" },
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            fastApi.tgUsername?.let { username ->
+                aliases += AttributedValue("@$username", "Telegram MTProto")
+                findings += SourcedFinding(
+                    category = "Registration",
+                    claim = "Telegram account @$username is registered to $e164",
+                    sourceName = "Workstation FastAPI Bridge (MTProto)",
+                    sourceUrl = "https://t.me/$username",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            fastApi.tgBio?.let { bio ->
+                findings += SourcedFinding(
+                    category = "Identity",
+                    claim = "Telegram Bio: $bio",
+                    sourceName = "Workstation FastAPI Bridge (MTProto)",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            fastApi.tgLastSeen?.let { lastSeen ->
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = "Telegram Last Seen: $lastSeen",
+                    sourceName = "Workstation FastAPI Bridge (MTProto)",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            if (fastApi.tgIsScam || fastApi.tgIsFake) {
+                findings += SourcedFinding(
+                    category = "Risk",
+                    claim = "Telegram account is flagged as ${if (fastApi.tgIsScam) "scam" else "fake"}",
+                    sourceName = "Workstation FastAPI Bridge (MTProto)",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+        }
+
+        fastApi.signalDeepLink?.let { link ->
+            if (messaging.none { it.platform.equals("Signal", ignoreCase = true) }) {
+                messaging += MessagingAppLinkage(
+                    platform = "Signal",
+                    status = "Direct Chat Scheme Ready",
+                    checkUrl = link,
+                    verifiedPresence = false
+                )
+            }
+        }
+        fastApi.viberDeepLink?.let { link ->
+            if (messaging.none { it.platform.equals("Viber", ignoreCase = true) }) {
+                messaging += MessagingAppLinkage(
+                    platform = "Viber",
+                    status = "Direct Chat Scheme Ready",
+                    checkUrl = link,
+                    verifiedPresence = false
+                )
+            }
+        }
+    }
+
     private fun buildMarkdown(
         id: String,
         target: String,
         type: String,
         agents: List<PilotAgentStatus>,
-        findings: List<SourcedFinding>
+        findings: List<SourcedFinding>,
+        messaging: List<MessagingAppLinkage> = emptyList()
     ): String = buildString {
         appendLine("# OSINT Pilot — Automated Intelligence Investigation Report")
         appendLine("**Investigation ID:** #$id")
@@ -1407,6 +1591,16 @@ object OsintPilotEngine {
             appendLine("- **${agent.agentName}** [${agent.question}]: ${agent.statusText} (${agent.countBadge ?: "Completed"})")
         }
         appendLine()
+        if (messaging.isNotEmpty()) {
+            appendLine("## Messaging & Telegram Intelligence (FastAPI Bridge)")
+            messaging.forEach { app ->
+                appendLine("- **${app.platform}** [${if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED"}]: ${app.status}")
+                app.displayName?.takeIf { it.isNotBlank() }?.let { appendLine("  - Profile: $it") }
+                app.bioOrStatus?.takeIf { it.isNotBlank() }?.let { appendLine("  - Bio: $it") }
+                appendLine("  - Link: ${app.checkUrl}")
+            }
+            appendLine()
+        }
         appendLine("---")
         appendLine()
         appendLine("## Sourced Findings (${findings.size} Total)")

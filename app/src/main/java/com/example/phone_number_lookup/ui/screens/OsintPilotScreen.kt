@@ -1,5 +1,7 @@
 package com.example.phone_number_lookup.ui.screens
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,6 +10,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +63,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.phone_number_lookup.ConfidenceLevel
+import com.example.phone_number_lookup.MessagingAppLinkage
 import com.example.phone_number_lookup.OsintProfileValidator
 import com.example.phone_number_lookup.PilotAgentStatus
 import com.example.phone_number_lookup.PilotInvestigationReport
@@ -143,6 +148,15 @@ fun OsintPilotScreen(
 
             item {
                 PilotAgentsFeedCard(agents = report.agentStatuses, isRunning = report.isRunning)
+            }
+
+            if (report.messagingApps.isNotEmpty()) {
+                item {
+                    PilotMessagingIntelCard(
+                        apps = report.messagingApps,
+                        telegramPhotoBase64 = report.telegramPhotoBase64
+                    )
+                }
             }
 
             if (report.recoveredPhotos.isNotEmpty()) {
@@ -603,6 +617,112 @@ private fun PilotMediaRecoverySection(photos: List<PilotMediaPhoto>) {
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                         softWrap = true
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PilotMessagingIntelCard(
+    apps: List<MessagingAppLinkage>,
+    telegramPhotoBase64: String?
+) {
+    val context = LocalContext.current
+    val avatarBitmap = remember(telegramPhotoBase64) {
+        telegramPhotoBase64?.let { b64 ->
+            runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    SectionCard(
+        title = "MESSAGING & TELEGRAM INTEL",
+        subtitle = "Workstation FastAPI bridge (MTProto) · ${apps.count { it.verifiedPresence }} verified presence",
+        tone = Tone.ACCENT
+    ) {
+        apps.forEachIndexed { idx, app ->
+            if (idx > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+            }
+            val isTelegram = app.platform.equals("Telegram", ignoreCase = true)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = app.platform,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Pill(
+                        text = if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED",
+                        tone = if (app.verifiedPresence) Tone.ACCENT else Tone.NEUTRAL
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isTelegram && avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
+                            contentDescription = "Telegram profile photo",
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = app.status,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        app.displayName?.takeIf { it.isNotBlank() }?.let { name ->
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        app.bioOrStatus?.takeIf { it.isNotBlank() }?.let { bio ->
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Bio: $bio",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (app.checkUrl.isNotBlank()) {
+                    Text(
+                        text = "Open ${app.platform} profile ↗",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                com.example.phone_number_lookup.ui.components.openUrl(context, app.checkUrl)
+                            }
+                            .padding(vertical = 4.dp)
                     )
                 }
             }

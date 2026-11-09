@@ -153,6 +153,16 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
 
+        if (rep.messagingApps.isNotEmpty()) {
+            sections += PdfSection(
+                heading = "Messaging & Telegram Intelligence (FastAPI Bridge)",
+                lines = rep.messagingApps.map { app ->
+                    val profile = app.displayName?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                    "${app.platform} [${if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED"}]: ${app.status}$profile (${app.checkUrl})"
+                }
+            )
+        }
+
         if (rep.breachRecords.isNotEmpty()) {
             sections += PdfSection(
                 heading = "Breach Intelligence Records",
