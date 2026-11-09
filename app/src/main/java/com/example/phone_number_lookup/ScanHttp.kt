@@ -11,11 +11,13 @@ import java.net.URLEncoder
 data class HttpResponse(
     val code: Int,
     val body: String,
-    val finalUrl: String = ""
+    val finalUrl: String = "",
+    val isNetworkError: Boolean = (code == -1)
 ) {
-    val isNetworkError: Boolean get() = code == -1
     val isOk: Boolean get() = code in 200..299
 }
+
+typealias ScanResponse = HttpResponse
 
 object ScanHttp {
 
@@ -29,6 +31,8 @@ object ScanHttp {
 
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    const val DEFAULT_UA = USER_AGENT
 
     private const val MAX_REDIRECTS = 5
 
@@ -54,6 +58,15 @@ object ScanHttp {
         }
         return request("POST", url, body, timeoutMs, merged, maxBodyChars)
     }
+
+    fun execute(
+        method: String,
+        targetUrl: String,
+        body: String? = null,
+        timeoutMs: Int = 12_000,
+        headers: Map<String, String> = emptyMap(),
+        maxBodyChars: Int = DEFAULT_MAX_BODY_CHARS
+    ): HttpResponse = request(method, targetUrl, body, timeoutMs, headers, maxBodyChars)
 
     fun request(
         method: String,

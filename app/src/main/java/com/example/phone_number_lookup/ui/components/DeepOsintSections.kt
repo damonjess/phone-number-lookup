@@ -911,7 +911,7 @@ private fun AttributedRow(label: String, value: String) {
 }
 
 @Composable
-private fun OsintCardContainer(
+fun OsintCardContainer(
     title: String,
     badge: String,
     tone: Tone,

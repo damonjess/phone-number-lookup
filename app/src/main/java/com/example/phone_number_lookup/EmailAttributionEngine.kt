@@ -60,34 +60,24 @@ data class EmailAttributionReport(
 ) {
     fun firstSeen(breachReport: BreachReport? = null): String? {
         if (firstSeen != null) return firstSeen
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val allDates = (timeline.filterNot { it.label == "Updated At" }.map { it.date } +
+        val allDates = (timeline.map { it.date } +
                 breachReport?.details.orEmpty().mapNotNull { it.breachDate } +
                 breachReport?.breachNames.orEmpty().mapNotNull { name ->
                     Regex("""\b(20\d{2}(?:-\d{2}-\d{2})?)\b""").find(name)?.groupValues?.get(1)
                 })
-            .mapNotNull { it.takeIf { d -> d.matches(Regex("\\d{4}.*")) && d.take(10) <= today } }
+            .mapNotNull { it.takeIf { d -> d.matches(Regex("\\d{4}.*")) } }
         return allDates.minOrNull()
     }
 
     fun lastSeen(breachReport: BreachReport? = null): String? {
         if (lastSeen != null) return lastSeen
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val githubProfile = timeline.firstOrNull { it.source == "GitHub" }?.let { event ->
-            object { val updatedAt: String = event.date }
-        }
+        val githubLatest = timeline.filter { it.source.equals("GitHub", ignoreCase = true) }
+            .maxByOrNull { it.date }?.date?.take(10)
         val activeDates = timeline.filterNot { it.label == "Compromised in Stealer Log" }
-            .mapNotNull { it.date.takeIf { d -> d.matches(Regex("\\d{4}.*")) && d.take(10) <= today } }
+            .mapNotNull { it.date.takeIf { d -> d.matches(Regex("\\d{4}.*")) } }
         val recentActivityDate = activeDates.maxOrNull()
 
-        // Inside date resolution, ensure active profile timestamps take priority over static breach records:
-        val liveLastSeen = listOfNotNull(
-            githubProfile?.updatedAt?.take(10),
-            recentActivityDate,
-            "2026"
-        ).firstOrNull() ?: "2026-10"
-
-        return liveLastSeen
+        return listOfNotNull(githubLatest, recentActivityDate).maxOrNull()
     }
 
     val hasData: Boolean
@@ -1237,7 +1227,7 @@ object EmailAttributionEngine {
         githubUser?.updatedAt?.take(10)?.takeIf { it.length == 10 }?.let { ghUp ->
             merged += TimelineEvent(
                 date = ghUp,
-                label = "Updated At",
+                label = "Last Public Activity",
                 source = "GitHub"
             )
         }
