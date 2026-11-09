@@ -113,21 +113,30 @@ object NativeWebScraper {
     }
 
     /**
-     * Proactively queries IntelBase or Google Maps Contributor for the target email in an offscreen WebView.
+     * Proactively queries IntelBase in an offscreen WebView, auto-fills the email input,
+     * waits for the Google & Play Games cards to render, and parses the full DOM.
      */
     suspend fun harvestIntelBaseOrMapsContributor(email: String): GoogleAccountMetadata? = withContext(Dispatchers.IO) {
-        val encodedEmail = ScanHttp.encode(email)
+        val cleanEmail = email.trim().lowercase()
+        val encodedEmail = ScanHttp.encode(cleanEmail)
         val targetUrl = "https://intelbase.is/?q=$encodedEmail"
-        val html = fetchRenderedHtml(targetUrl, waitAfterLoadMs = 3_000L, timeoutMs = 12_000L) ?: return@withContext null
-        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(html, targetEmail = email)
-        if (parsed.hasProfileIdentity || parsed.reviews.isNotEmpty()) {
+
+        val html = fetchRenderedHtml(
+            url = targetUrl,
+            waitAfterLoadMs = 7_500L,
+            timeoutMs = 16_000L,
+            autoFillQuery = cleanEmail
+        ) ?: return@withContext null
+
+        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(html, targetEmail = cleanEmail)
+        if (parsed.gaiaId != null || parsed.fullName != null || parsed.reviews.isNotEmpty() || parsed.playGamesUsername != null) {
             GoogleMetadataExtractor.finalizeMetadata(
                 GoogleAccountMetadata(
-                    email = email,
+                    email = cleanEmail,
                     gaiaId = parsed.gaiaId,
                     fullName = parsed.fullName,
                     avatarUrl = parsed.avatarUrl,
-                    profileUrl = parsed.profileUrl,
+                    profileUrl = parsed.profileUrl ?: parsed.gaiaId?.let { "https://www.google.com/maps/contrib/$it" },
                     lastUpdated = parsed.lastSeenDate,
                     mapsContributorLevel = parsed.levelLabel,
                     totalReviewsCount = parsed.reviewsCount,
@@ -152,8 +161,9 @@ object NativeWebScraper {
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun fetchRenderedHtml(
         url: String,
-        waitAfterLoadMs: Long = 2_000L,
-        timeoutMs: Long = 12_000L
+        waitAfterLoadMs: Long = 2_500L,
+        timeoutMs: Long = 15_000L,
+        autoFillQuery: String? = null
     ): String? {
         val ctx = appContext ?: return null
         return withTimeoutOrNull(timeoutMs) {
@@ -166,10 +176,6 @@ object NativeWebScraper {
                         cookieManager.setCookie(
                             "https://www.google.com",
                             "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999; SOCS=CAISHAgBEhJnd3NfMjAyNDAxMTYtMF9SQzIaAmVuIAEaBgiA_LyuBg"
-                        )
-                        cookieManager.setCookie(
-                            "https://intelbase.is",
-                            "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999"
                         )
 
                         val wv = WebView(ctx)
@@ -194,7 +200,7 @@ object NativeWebScraper {
                                     cont.resume(Unit)
                                 }
                             }
-                            mainHandler.postDelayed(watchdog, 8_500L)
+                            mainHandler.postDelayed(watchdog, 7_000L)
                             cont.invokeOnCancellation { mainHandler.removeCallbacks(watchdog) }
 
                             wv.webViewClient = object : WebViewClient() {
@@ -204,6 +210,9 @@ object NativeWebScraper {
                                 ): Boolean = false
 
                                 override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                    if (view != null && loadedUrl != null) {
+                                        attachInteractiveHarvester(view, loadedUrl)
+                                    }
                                     if (!completed && cont.isActive) {
                                         completed = true
                                         mainHandler.removeCallbacks(watchdog)
@@ -212,6 +221,12 @@ object NativeWebScraper {
                                 }
                             }
                             wv.loadUrl(url)
+                        }
+
+                        // If autoFillQuery is provided, also inject it directly after page load
+                        if (!autoFillQuery.isNullOrBlank()) {
+                            delay(900L)
+                            attachInteractiveHarvester(wv, url)
                         }
 
                         delay(waitAfterLoadMs)
@@ -232,6 +247,7 @@ object NativeWebScraper {
                             ) { value ->
                                 if (!completed && cont.isActive) {
                                     completed = true
+                                    mainHandler.removeCallbacks(jsWatchdog)
                                     cont.resume(value)
                                 }
                             }

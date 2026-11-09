@@ -441,6 +441,10 @@ fun UsernameAndEmailOsintScreen(
                     val emailLoading = uiState.isRegistrationScanning || uiState.isBreachScanning ||
                         uiState.isEnrichingIdentity || uiState.isAttributionScanning || uiState.isGoogleMetadataScanning
 
+                    val effectiveGoogle = uiState.googleMetadata ?: uiState.attributionReport?.googleMetadata
+                    val resolvedFirstSeen = effectiveGoogle?.firstSeen ?: uiState.attributionReport?.firstSeen
+                    val resolvedLastSeen = effectiveGoogle?.lastUpdated ?: uiState.attributionReport?.lastSeen
+
                     // 1. Primary IntelBase Dashboard (Top of screen, full IntelBase layout)
                     EmailIntelDashboard(
                         target = target,
@@ -451,8 +455,10 @@ fun UsernameAndEmailOsintScreen(
                         isLoading = emailLoading,
                         onOpenUrl = { openUrl(context, it) },
                         unifiedReport = uiState.unifiedEmailReport,
-                        googleMetadata = uiState.googleMetadata,
+                        googleMetadata = effectiveGoogle,
                         enrichedProfiles = uiState.enrichedProfiles,
+                        firstSeen = resolvedFirstSeen,
+                        lastSeen = resolvedLastSeen
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 

@@ -335,48 +335,41 @@ object EmailAttributionEngine {
             locations += extractLocationsFromText(hit.snippet, hit.platform)
         }
 
+        // STAGE 2: Run GoogleMetadataExtractor + NativeWebScraper WebView Harvester
         val discoveredLocations = locations.map { it.value }.distinct()
-        var google = runCatching {
-            GoogleMetadataExtractor.extract(
+        val google = runCatching {
+            val extracted = GoogleMetadataExtractor.extract(
                 email = clean,
                 hintNames = discoveredRealNames,
                 hintLocations = discoveredLocations
             )
-        }.getOrNull()
-
-        if (google == null || !google.hasData || (google.fullName.isNullOrBlank() && google.reviews.isEmpty())) {
-            val harvested = runCatching {
-                NativeWebScraper.harvestIntelBaseOrMapsContributor(clean)
-            }.getOrNull()
-            if (harvested != null && harvested.hasData) {
-                google = google?.let { existing ->
-                    GoogleAccountMetadata(
-                        email = existing.email,
-                        gaiaId = harvested.gaiaId ?: existing.gaiaId,
-                        fullName = harvested.fullName ?: existing.fullName,
-                        avatarUrl = harvested.avatarUrl ?: existing.avatarUrl,
-                        profileUrl = harvested.profileUrl ?: existing.profileUrl,
-                        lastUpdated = harvested.lastUpdated ?: existing.lastUpdated,
-                        mapsContributorLevel = harvested.mapsContributorLevel ?: existing.mapsContributorLevel,
-                        totalReviewsCount = harvested.totalReviewsCount ?: existing.totalReviewsCount,
-                        totalRatingsCount = harvested.totalRatingsCount ?: existing.totalRatingsCount,
-                        totalPhotosCount = harvested.totalPhotosCount ?: existing.totalPhotosCount,
-                        reviews = (existing.reviews + harvested.reviews).distinctBy { "${it.title}_${it.address}" },
-                        photos = (existing.photos + harvested.photos).distinctBy { it.url },
-                        playGamesUsername = harvested.playGamesUsername ?: existing.playGamesUsername,
-                        playGamesId = harvested.playGamesId ?: existing.playGamesId,
-                        playGamesTitle = harvested.playGamesTitle ?: existing.playGamesTitle,
-                        playGamesAvatarUrl = harvested.playGamesAvatarUrl ?: existing.playGamesAvatarUrl,
-                        playGamesBannerUrl = harvested.playGamesBannerUrl ?: existing.playGamesBannerUrl,
-                        playGamesLastGame = harvested.playGamesLastGame ?: existing.playGamesLastGame,
-                        playGamesLastActive = harvested.playGamesLastActive ?: existing.playGamesLastActive,
-                        playGamesLastLevelUp = harvested.playGamesLastLevelUp ?: existing.playGamesLastLevelUp,
-                        playGamesLevel = harvested.playGamesLevel ?: existing.playGamesLevel,
-                        playGamesXp = harvested.playGamesXp ?: existing.playGamesXp
+            if (extracted.gaiaId == null || extracted.reviews.isEmpty()) {
+                val harvested = NativeWebScraper.harvestIntelBaseOrMapsContributor(clean)
+                if (harvested != null) {
+                    extracted.copy(
+                        gaiaId = harvested.gaiaId ?: extracted.gaiaId,
+                        fullName = harvested.fullName ?: extracted.fullName,
+                        avatarUrl = harvested.avatarUrl ?: extracted.avatarUrl,
+                        profileUrl = harvested.profileUrl ?: extracted.profileUrl,
+                        lastUpdated = harvested.lastUpdated ?: extracted.lastUpdated,
+                        reviews = (harvested.reviews + extracted.reviews).distinctBy { it.title.lowercase() },
+                        photos = (harvested.photos + extracted.photos).distinctBy { it.url.substringBefore('=') },
+                        locationEstimate = harvested.locationEstimate ?: extracted.locationEstimate,
+                        playGamesUsername = harvested.playGamesUsername ?: extracted.playGamesUsername,
+                        playGamesId = harvested.playGamesId ?: extracted.playGamesId,
+                        playGamesTitle = harvested.playGamesTitle ?: extracted.playGamesTitle,
+                        playGamesLastGame = harvested.playGamesLastGame ?: extracted.playGamesLastGame,
+                        playGamesLastActive = harvested.playGamesLastActive ?: extracted.playGamesLastActive,
+                        playGamesLastLevelUp = harvested.playGamesLastLevelUp ?: extracted.playGamesLastLevelUp,
+                        playGamesLevel = harvested.playGamesLevel ?: extracted.playGamesLevel
                     )
-                } ?: harvested
+                } else {
+                    extracted
+                }
+            } else {
+                extracted
             }
-        }
+        }.getOrNull()
 
         if (google != null) {
             sanitizePersonName(google.fullName)?.let { gName ->

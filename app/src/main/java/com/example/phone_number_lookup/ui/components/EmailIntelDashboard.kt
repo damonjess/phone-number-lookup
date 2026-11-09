@@ -88,6 +88,8 @@ fun EmailIntelDashboard(
     unifiedReport: UnifiedEmailOsintReport? = null,
     googleMetadata: GoogleAccountMetadata? = null,
     enrichedProfiles: List<EnrichedProfileCard> = emptyList(),
+    firstSeen: String? = null,
+    lastSeen: String? = null,
 ) {
     val context = LocalContext.current
     var sourceFilter by remember(target) { mutableStateOf("") }
@@ -301,17 +303,30 @@ fun EmailIntelDashboard(
             .sortedByDescending { it.date }
     }
 
+    val computedFirstSeen = remember(attribution, breachReport, allTimeline) {
+        attribution?.firstSeen(breachReport)
+            ?: allTimeline.lastOrNull()?.date?.let { formatIntelBaseDate(it) }
+    }
+    val computedLastSeen = remember(attribution, breachReport, allTimeline, effectiveGoogle) {
+        effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(it) }
+            ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
+            ?: attribution?.lastSeen(breachReport)
+            ?: allTimeline.firstOrNull()?.date?.let { formatIntelBaseDate(it) }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. INTELBASE HEADER BANNER WITH 3D ISOMETRIC LOGO
+        // 1. INTELBASE HEADER BANNER WITH 3D ISOMETRIC LOGO + FIRST/LAST SEEN
         IntelBaseBrandHeader(
             target = target,
             confirmedCount = allServiceEntries.size,
             locationCount = allLocations.size,
             timelineCount = allTimeline.size,
-            isLoading = isLoading
+            isLoading = isLoading,
+            firstSeen = computedFirstSeen,
+            lastSeen = computedLastSeen
         )
 
         // 2. REGISTRATIONS ICON GRID
@@ -676,7 +691,9 @@ fun IntelBaseBrandHeader(
     confirmedCount: Int,
     locationCount: Int,
     timelineCount: Int,
-    isLoading: Boolean
+    isLoading: Boolean,
+    firstSeen: String? = null,
+    lastSeen: String? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -768,6 +785,31 @@ fun IntelBaseBrandHeader(
                         modifier = Modifier.size(22.dp),
                         strokeWidth = 2.5.dp,
                         color = IbBlueAccent
+                    )
+                }
+            }
+
+            // FIRST SEEN & LAST SEEN BANNER
+            if (!firstSeen.isNullOrBlank() || !lastSeen.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(IbInnerRowBg)
+                        .border(1.dp, IbInnerRowBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "First seen: ${firstSeen ?: "Unknown"}",
+                        color = IbMutedText,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        text = "Last seen: ${lastSeen ?: "Recent"}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
