@@ -61,10 +61,10 @@ data class EmailAttributionReport(
     fun firstSeen(breachReport: BreachReport? = null): String? {
         if (firstSeen != null) return firstSeen
         val allDates = (timeline.map { it.date } +
-                breachReport?.details.orEmpty().mapNotNull { it.breachDate } +
-                breachReport?.breachNames.orEmpty().mapNotNull { name ->
-                    Regex("""\b(20\d{2}(?:-\d{2}-\d{2})?)\b""").find(name)?.groupValues?.get(1)
-                })
+            breachReport?.details.orEmpty().mapNotNull { it.breachDate } +
+            breachReport?.breachNames.orEmpty().mapNotNull { name ->
+                Regex("""\b(20\d{2}(?:-\d{2}-\d{2})?)\b""").find(name)?.groupValues?.get(1)
+            })
             .mapNotNull { it.takeIf { d -> d.matches(Regex("\\d{4}.*")) } }
         return allDates.minOrNull()
     }
@@ -102,13 +102,11 @@ object EmailAttributionEngine {
 
         val handle = clean.substringBefore('@')
         val localPart = handle
-        // Generate likely handle variants (e.g., john.smith89 -> johnsmith89, john_smith89, johnsmith)
         val handleVariants = buildList {
             add(handle)
             addAll(UsernameVariants.fromHandle(handle))
         }.filter { isDistinctiveHandle(it) }.distinctBy { it.lowercase() }.take(3)
 
-        // STAGE 1: Fast primary identity & account lookups
         val githubDef = async { lookupGitHubByEmail(clean) }
         val duolingoDef = async { lookupDuolingoByEmail(clean) }
         val gravatarDef = async { lookupGravatarByEmail(clean) }
@@ -135,12 +133,17 @@ object EmailAttributionEngine {
         val avatars = mutableListOf<String>()
         val timeline = mutableListOf<TimelineEvent>()
 
+        // Seed name tokens split from email local-part if it resolves to a 2-part given + surname
+        val localNameTokens = extractNameTokensFromIdentifier(localPart)
+        if (localNameTokens.size >= 2) {
+            names += AttributedValue("${localNameTokens[0]} ${localNameTokens[1]}", "Email Handle")
+        }
+
         instaPhoneDef.await()?.let { phones += it }
 
-        // 1. GitHub Attribution (Author/Committer Email + Public Push Events)
         githubDef.await()?.let { gh ->
-            gh.fullName?.let { names += AttributedValue(it, "GitHub") }
-            gh.extraNames.forEach { n -> names += AttributedValue(n, "GitHub Commits") }
+            sanitizePersonName(gh.fullName)?.let { names += AttributedValue(it, "GitHub") }
+            gh.extraNames.mapNotNull { sanitizePersonName(it) }.forEach { n -> names += AttributedValue(n, "GitHub Commits") }
             usernames += AttributedValue(gh.login, "GitHub")
             links += AttributedProfileLink(gh.login, "GitHub", gh.profileUrl)
             gh.location?.let { locations += AttributedValue(it, "GitHub") }
@@ -154,9 +157,8 @@ object EmailAttributionEngine {
             gh.updatedAt?.let { timeline += TimelineEvent(it, "Last Public Activity", "GitHub") }
         }
 
-        // 2. Keybase Attribution
         keybaseDef.await()?.let { kb ->
-            kb.fullName?.let { names += AttributedValue(it, "Keybase") }
+            sanitizePersonName(kb.fullName)?.let { names += AttributedValue(it, "Keybase") }
             usernames += AttributedValue(kb.username, "Keybase")
             kb.location?.let { locations += AttributedValue(it, "Keybase") }
             kb.bio?.let { bio ->
@@ -167,7 +169,6 @@ object EmailAttributionEngine {
             links += kb.proofs
         }
 
-        // 3. OpenPGP & ProtonMail Keyserver Attribution
         openPgpDef.await()?.let { pgp ->
             links += AttributedProfileLink(pgp.email, "OpenPGP Key", pgp.profileUrl)
             timeline += TimelineEvent("Public Key Verified", "OpenPGP Key Found", "OpenPGP Keyserver")
@@ -176,31 +177,29 @@ object EmailAttributionEngine {
             record.createdDate?.let { timeline += TimelineEvent(it, "PGP Key Created", "Ubuntu OpenPGP") }
             record.uids.forEach { uid ->
                 extractNameFromPgpUid(uid)?.let { name ->
-                    names += AttributedValue(name, "OpenPGP Key")
+                    sanitizePersonName(name)?.let { names += AttributedValue(it, "OpenPGP Key") }
                 }
             }
         }
         protonPksDef.await()?.let { (createdDate, uidName) ->
             createdDate?.let { timeline += TimelineEvent(it, "ProtonMail Encryption Key Created", "ProtonMail PKS") }
-            uidName?.let { names += AttributedValue(it, "ProtonMail PKS") }
+            sanitizePersonName(uidName)?.let { names += AttributedValue(it, "ProtonMail PKS") }
         }
 
-        // 4. npm Maintainer Attribution
         npmEmailDef.await().forEach { npm ->
             usernames += AttributedValue(npm.username, "npm Registry")
             links += AttributedProfileLink(npm.username, "npm (${npm.packageName})", "https://www.npmjs.com/~${npm.username}")
-            npm.authorName?.let { names += AttributedValue(it, "npm Registry") }
+            sanitizePersonName(npm.authorName)?.let { names += AttributedValue(it, "npm Registry") }
         }
 
-        // 5. MyFitnessPal Handle Check
-        mfpDef.await()?.let { mfpHandle ->
+        mfpDef.await()?.let { (mfpHandle, lastActiveDate) ->
             usernames += AttributedValue(mfpHandle, "MyFitnessPal")
             links += AttributedProfileLink(mfpHandle, "MyFitnessPal", "https://www.myfitnesspal.com/profile/$mfpHandle")
+            lastActiveDate?.let { timeline += TimelineEvent(it, "Last Active", "MyFitnessPal") }
         }
 
-        // 6. Duolingo Attribution
         duolingoDef.await()?.let { duo ->
-            duo.fullName?.let { names += AttributedValue(it, "Duolingo") }
+            sanitizePersonName(duo.fullName)?.let { names += AttributedValue(it, "Duolingo") }
             duo.username?.let { u ->
                 usernames += AttributedValue(u, "Duolingo")
                 links += AttributedProfileLink(u, "Duolingo", "https://www.duolingo.com/profile/$u")
@@ -210,9 +209,8 @@ object EmailAttributionEngine {
             duo.createdDate?.let { timeline += TimelineEvent(it, "Joined", "Duolingo") }
         }
 
-        // 7. Gravatar Attribution
         gravatarDef.await()?.let { grav ->
-            grav.displayName?.let { names += AttributedValue(it, "Gravatar") }
+            sanitizePersonName(grav.displayName)?.let { names += AttributedValue(it, "Gravatar") }
             grav.username?.let { u ->
                 usernames += AttributedValue(u, "Gravatar")
                 links += AttributedProfileLink(u, "Gravatar", grav.profileUrl ?: "https://gravatar.com/$u")
@@ -226,7 +224,6 @@ object EmailAttributionEngine {
             links += grav.verifiedAccounts
         }
 
-        // 8. Multi-Engine Public Web Search Results for Email & Handle
         val webReport = runCatching { webSearchDef.await() }.getOrNull()
         if (webReport != null) {
             phones += webReport.extractedPhones
@@ -238,9 +235,8 @@ object EmailAttributionEngine {
             }
         }
 
-        // 9. Public profiles for the email's handle & variants
         handleDef?.await().orEmpty().forEach { profile ->
-            profile.name?.let { names += AttributedValue(it, profile.platform) }
+            sanitizePersonName(profile.name)?.let { names += AttributedValue(it, profile.platform) }
             usernames += AttributedValue(profile.username, profile.platform)
             links += AttributedProfileLink(profile.username, profile.platform, profile.profileUrl)
             profile.location?.let { locations += AttributedValue(it, profile.platform) }
@@ -249,7 +245,6 @@ object EmailAttributionEngine {
             profile.lastActive?.let { timeline += TimelineEvent(it, "Last Active", profile.platform) }
         }
 
-        // 10. HudsonRock Infostealer Profile (All stealer entries + Masked IP Geolocation)
         val stealer = hudsonDef.await()
         if (stealer != null) {
             stealer.allUsernames.forEach { u ->
@@ -267,7 +262,6 @@ object EmailAttributionEngine {
             }
         }
 
-        // 11. SECOND-HOP PIVOT: Scrape discovered usernames for profiles, bios, repos & locations
         val pivotHandles = (usernames.map { it.value.removePrefix("@").trim() } + handleVariants)
             .filter { isDistinctiveHandle(it) }
             .distinctBy { it.lowercase() }
@@ -287,7 +281,7 @@ object EmailAttributionEngine {
                 }
 
                 dossierJobs.awaitAll().flatten().forEach { card ->
-                    card.displayName?.let { names += AttributedValue(it, card.platform) }
+                    sanitizePersonName(card.displayName)?.let { names += AttributedValue(it, card.platform) }
                     card.location?.let { locations += AttributedValue(it, "${card.platform} (@${card.handle})") }
                     card.avatarUrl?.let { avatars += it }
                     card.discoveredPhones.forEach { p ->
@@ -317,8 +311,7 @@ object EmailAttributionEngine {
             }
         }
 
-        // STAGE 1B: Major Social Media Search (Facebook, Instagram, LinkedIn, TikTok, X, Threads, YouTube)
-        val discoveredRealNames = names.map { it.value }.filter { ' ' in it && it.length >= 5 }.distinct()
+        val discoveredRealNames = names.mapNotNull { sanitizePersonName(it.value) }.distinct()
         val socialHits = runCatching {
             SocialMediaEmailScraper.scanForEmail(
                 email = clean,
@@ -335,7 +328,6 @@ object EmailAttributionEngine {
                 platform = hit.platform,
                 url = hit.url
             )
-            // Capture both full phone numbers and masked recovery hints (e.g. "+44*******579")
             Regex("""(?:\+?\d[\d\s*()-]{6,18}\d)""").findAll(hit.snippet).forEach { m ->
                 phones += AttributedValue(m.value.trim(), "${hit.platform} Recovery Hint")
             }
@@ -343,9 +335,8 @@ object EmailAttributionEngine {
             locations += extractLocationsFromText(hit.snippet, hit.platform)
         }
 
-        // STAGE 2: Run GoogleMetadataExtractor WITH the discovered real names & locations!
         val discoveredLocations = locations.map { it.value }.distinct()
-        val google = runCatching {
+        var google = runCatching {
             GoogleMetadataExtractor.extract(
                 email = clean,
                 hintNames = discoveredRealNames,
@@ -353,8 +344,42 @@ object EmailAttributionEngine {
             )
         }.getOrNull()
 
+        if (google == null || !google.hasData || (google.fullName.isNullOrBlank() && google.reviews.isEmpty())) {
+            val harvested = runCatching {
+                NativeWebScraper.harvestIntelBaseOrMapsContributor(clean)
+            }.getOrNull()
+            if (harvested != null && harvested.hasData) {
+                google = google?.let { existing ->
+                    GoogleAccountMetadata(
+                        email = existing.email,
+                        gaiaId = harvested.gaiaId ?: existing.gaiaId,
+                        fullName = harvested.fullName ?: existing.fullName,
+                        avatarUrl = harvested.avatarUrl ?: existing.avatarUrl,
+                        profileUrl = harvested.profileUrl ?: existing.profileUrl,
+                        lastUpdated = harvested.lastUpdated ?: existing.lastUpdated,
+                        mapsContributorLevel = harvested.mapsContributorLevel ?: existing.mapsContributorLevel,
+                        totalReviewsCount = harvested.totalReviewsCount ?: existing.totalReviewsCount,
+                        totalRatingsCount = harvested.totalRatingsCount ?: existing.totalRatingsCount,
+                        totalPhotosCount = harvested.totalPhotosCount ?: existing.totalPhotosCount,
+                        reviews = (existing.reviews + harvested.reviews).distinctBy { "${it.title}_${it.address}" },
+                        photos = (existing.photos + harvested.photos).distinctBy { it.url },
+                        playGamesUsername = harvested.playGamesUsername ?: existing.playGamesUsername,
+                        playGamesId = harvested.playGamesId ?: existing.playGamesId,
+                        playGamesTitle = harvested.playGamesTitle ?: existing.playGamesTitle,
+                        playGamesAvatarUrl = harvested.playGamesAvatarUrl ?: existing.playGamesAvatarUrl,
+                        playGamesBannerUrl = harvested.playGamesBannerUrl ?: existing.playGamesBannerUrl,
+                        playGamesLastGame = harvested.playGamesLastGame ?: existing.playGamesLastGame,
+                        playGamesLastActive = harvested.playGamesLastActive ?: existing.playGamesLastActive,
+                        playGamesLastLevelUp = harvested.playGamesLastLevelUp ?: existing.playGamesLastLevelUp,
+                        playGamesLevel = harvested.playGamesLevel ?: existing.playGamesLevel,
+                        playGamesXp = harvested.playGamesXp ?: existing.playGamesXp
+                    )
+                } ?: harvested
+            }
+        }
+
         if (google != null) {
-            google.fullName?.takeIf { it.isNotBlank() }?.let { gName ->
+            sanitizePersonName(google.fullName)?.let { gName ->
                 names += AttributedValue(gName, "Google")
             }
             google.avatarUrl?.takeIf { it.isNotBlank() }?.let { gAvatar ->
@@ -370,7 +395,6 @@ object EmailAttributionEngine {
                 )
             }
 
-            // Push Google Last Seen Date into the timeline so Last Seen resolves to 2026-11-03
             google.lastUpdated?.takeIf { it.isNotBlank() }?.let { lastSeen ->
                 timeline += TimelineEvent(
                     date = normalizeDateToIso(lastSeen),
@@ -379,7 +403,21 @@ object EmailAttributionEngine {
                 )
             }
 
-            // Add every Google Maps review street address into locationsFound (matching IntelBase)
+            google.playGamesLastActive?.takeIf { it.isNotBlank() }?.let { pgActive ->
+                timeline += TimelineEvent(
+                    date = normalizeDateToIso(pgActive),
+                    label = "Last Active",
+                    source = "Google Play Games"
+                )
+            }
+            google.playGamesLastLevelUp?.takeIf { it.isNotBlank() }?.let { pgLvl ->
+                timeline += TimelineEvent(
+                    date = normalizeDateToIso(pgLvl),
+                    label = "Last Level Up",
+                    source = "Google Play Games"
+                )
+            }
+
             google.reviews.forEach { rev ->
                 if (rev.address.isNotBlank() && rev.address != "Google Maps") {
                     val formattedAddr = if (rev.address.contains("United Kingdom", ignoreCase = true) ||
@@ -402,7 +440,6 @@ object EmailAttributionEngine {
             }
         }
 
-        // 12. Infer UK Area Locations from any discovered UK landline numbers
         phones.forEach { pv ->
             val norm = PhoneNumberUtils.normalize(pv.value)
             val area = PhoneNumberUtils.getAreaInfo(norm)
@@ -412,7 +449,7 @@ object EmailAttributionEngine {
         }
 
         val filteredNames = names
-            .filterNot { it.value.startsWith("DESKTOP-", ignoreCase = true) || it.value.startsWith("LAPTOP-", ignoreCase = true) }
+            .mapNotNull { attr -> sanitizePersonName(attr.value)?.let { AttributedValue(it, attr.source) } }
             .distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
 
         val filteredPhones = phones
@@ -449,6 +486,40 @@ object EmailAttributionEngine {
         )
     }
 
+    /**
+     * Cleans page title suffixes (e.g. " | Substack", " - GIPHY") and rejects non-human titles
+     * or single-token handles so only real Full Names appear in Resolved Identity Markers.
+     */
+    internal fun sanitizePersonName(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val stripped = raw
+            .substringBefore(" | ")
+            .substringBefore(" - ")
+            .substringBefore(" – ")
+            .substringBefore(" — ")
+            .substringBefore(" • ")
+            .trim()
+
+        if (stripped.length !in 5..40 || ' ' !in stripped) return null
+        if (stripped.startsWith("DESKTOP-", true) || stripped.startsWith("LAPTOP-", true)) return null
+
+        val lower = stripped.lowercase()
+        val noiseKeywords = listOf(
+            "giphy", "animated", "gifs", "substack", "profile", "github", "overview",
+            "page not found", "sign in", "log in", "welcome", "official", "channel",
+            "youtube", "instagram", "facebook", "twitter", "tiktok", "reddit"
+        )
+        if (noiseKeywords.any { lower.contains(it) }) return null
+
+        val parts = stripped.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.size !in 2..4) return null
+        if (!parts.all { part -> part.all { c -> c.isLetter() || c == '-' || c == '\'' } }) return null
+
+        return parts.joinToString(" ") { p ->
+            p.lowercase().replaceFirstChar { it.titlecase() }
+        }
+    }
+
     private data class NpmEmailHit(val username: String, val authorName: String?, val packageName: String)
 
     private fun lookupNpmByEmail(email: String): List<NpmEmailHit> {
@@ -475,10 +546,6 @@ object EmailAttributionEngine {
         }.getOrDefault(emptyList())
     }
 
-    /**
-     * Queries ProtonMail's public keyserver (`api.protonmail.ch/pks/lookup?op=index&search=`)
-     * to extract the exact PGP key creation date and display name for ProtonMail/custom Proton addresses.
-     */
     private fun lookupProtonMailKeyCreation(email: String): Pair<String?, String?>? {
         val url = "https://api.protonmail.ch/pks/lookup?op=index&search=${ScanHttp.encode(email)}"
         val resp = ScanHttp.get(url, timeoutMs = 8_000)
@@ -564,14 +631,16 @@ object EmailAttributionEngine {
         return null
     }
 
-    private fun lookupMyFitnessPalHandle(handle: String): String? {
+    private fun lookupMyFitnessPalHandle(handle: String): Pair<String, String?>? {
         if (handle.length < 3) return null
         val url = "https://www.myfitnesspal.com/profile/${ScanHttp.encode(handle)}"
         val resp = ScanHttp.get(url, timeoutMs = 8_000)
         if (resp.isOk && !resp.body.contains("This Username Is Invalid", true) &&
             resp.body.contains(handle, ignoreCase = true)
         ) {
-            return handle
+            val lastActive = Regex("""Last\s+Active[:\s]+([A-Za-z0-9 ,-]+202\d)""", RegexOption.IGNORE_CASE)
+                .find(resp.body)?.groupValues?.get(1)?.let { normalizeDateToIso(it) }
+            return handle to lastActive
         }
         return null
     }
@@ -596,7 +665,6 @@ object EmailAttributionEngine {
         var commitTzLocation: String? = null
         val extraNames = LinkedHashSet<String>()
 
-        // Search both author-email and committer-email
         for (qualifier in listOf("author-email", "committer-email")) {
             val commitResp = ScanHttp.get(
                 "https://api.github.com/search/commits?per_page=5&q=$qualifier:$encoded",
@@ -653,7 +721,6 @@ object EmailAttributionEngine {
 
         val resolvedLogin = login ?: return null
 
-        // Also inspect public push events to extract real commit author names
         var latestEventDate: String? = null
         val eventsResp = ScanHttp.get(
             "https://api.github.com/users/${ScanHttp.encode(resolvedLogin)}/events/public?per_page=30",
@@ -778,7 +845,6 @@ object EmailAttributionEngine {
             val thumbnail = entry.optString("thumbnailUrl").takeIf { it.isNotBlank() }
             val location = entry.optString("currentLocation").takeIf { it.isNotBlank() }
 
-            // Extract Job Title & Company from Gravatar organizations[]
             val orgs = entry.optJSONArray("organizations")
             val jobSummary = if (orgs != null && orgs.length() > 0) {
                 val firstOrg = orgs.optJSONObject(0)
@@ -827,11 +893,6 @@ object EmailAttributionEngine {
         RegexOption.IGNORE_CASE
     )
 
-    /**
-     * Cross-matches masked recovery phone hints (e.g., "+44*******579") against all full phone numbers
-     * discovered across open web, GitHub, Gravatar, and public records. If a full number matches the
-     * visible prefix and trailing digits of a masked hint, the masked entry is upgraded to the full number.
-     */
     internal fun resolveAndUnmaskPhones(rawPhones: List<AttributedValue>): List<AttributedValue> {
         val fullPhones = rawPhones.filter { !it.value.contains('*') }
         val maskedPhones = rawPhones.filter { it.value.contains('*') }
@@ -915,17 +976,18 @@ object EmailAttributionEngine {
     }
 
     private val KNOWN_NAME_PARTS = listOf(
-        "david", "daniel", "taylor", "jessica", "alex", "alexander", "john", "smith",
-        "david", "james", "michael", "robert", "william", "chris", "christopher", "matthew",
-        "thomas", "andrew", "joshua", "ryan", "LIAM", "jack", "harry", "oliver", "CHARLIE",
-        "george", "lucas", "henry", "lewis", "scott", "adam", "LUKE", "nathan", "connor",
+        "david", "daniel", "damon", "dylan", "darren", "dean", "declan", "dominic",
+        "taylor", "jessica", "jess", "alex", "alexander", "john", "smith", "kirby",
+        "james", "michael", "robert", "william", "chris", "christopher", "matthew",
+        "thomas", "andrew", "joshua", "ryan", "liam", "jack", "harry", "oliver", "charlie",
+        "george", "lucas", "henry", "lewis", "scott", "adam", "luke", "nathan", "connor",
         "callum", "aaron", "benjamin", "samuel", "joseph", "edward", "peter", "paul", "mark",
         "steven", "stephen", "kevin", "brian", "jason", "jeff", "gary", "timothy", "jose",
         "larry", "jeffrey", "frank", "eric", "anna", "sarah", "emma", "laura", "hannah",
-        "SOPHIE", "chloe", "emily", "grace", "alice", "rachel", "rebecca", "katie", "amy",
+        "sophie", "chloe", "emily", "grace", "alice", "rachel", "rebecca", "katie", "amy",
         "claire", "helen", "nicola", "lisa", "karen", "michelle", "amanda", "melissa",
-        "jones", "williams", "brown", "taylor", "davies", "wilson", "evans", "johnson",
-        "roBERTS", "walker", "wright", "robinson", "thompson", "white", "hughes", "edwards",
+        "jones", "williams", "brown", "davies", "wilson", "evans", "johnson",
+        "roberts", "walker", "wright", "robinson", "thompson", "white", "hughes", "edwards",
         "green", "hall", "wood", "harris", "martin", "jackson", "clarke", "clark", "turner",
         "hill", "moore", "cooper", "ward", "morris", "king", "watson", "baker", "harrison"
     ).map { it.lowercase() }.distinct().sortedByDescending { it.length }
@@ -1134,10 +1196,6 @@ object EmailAttributionEngine {
         return null
     }
 
-    /**
-     * Extracts a clean username or URL slug for social links so full page titles
-     * are never displayed as (@Page Title...) in the UI.
-     */
     internal fun extractCleanSocialHandle(
         url: String,
         matchedIdentifier: String,
@@ -1157,10 +1215,6 @@ object EmailAttributionEngine {
         return if ('@' in idClean || ' ' in idClean) fallbackLocalPart else idClean
     }
 
-    /**
-     * Converts relative or human-readable dates ("10 months ago", "Edited 2 years ago",
-     * "3 Nov 2026", "Feb 15, 2025") into sortable ISO "yyyy-MM-dd" strings.
-     */
     internal fun normalizeDateToIso(raw: String): String {
         val clean = raw.trim()
             .removePrefix("Edited ")
@@ -1170,7 +1224,6 @@ object EmailAttributionEngine {
             return clean.take(10)
         }
 
-        // Handle relative dates like "10 months ago" or "2 years ago"
         val relMatch = Regex("""^(\d+|a|an)\s+(day|week|month|year)s?\s+ago$""", RegexOption.IGNORE_CASE)
             .find(clean)
         if (relMatch != null) {
@@ -1214,7 +1267,6 @@ object EmailAttributionEngine {
         val merged = mutableListOf<TimelineEvent>()
         merged.addAll(rawTimeline)
 
-        // 1. Google Last Seen Date
         google?.lastUpdated?.takeIf { it.isNotBlank() }?.let { gLast ->
             merged += TimelineEvent(
                 date = normalizeDateToIso(gLast),
@@ -1223,7 +1275,6 @@ object EmailAttributionEngine {
             )
         }
 
-        // 2. GitHub Creation & Updated Dates
         githubUser?.updatedAt?.take(10)?.takeIf { it.length == 10 }?.let { ghUp ->
             merged += TimelineEvent(
                 date = ghUp,
@@ -1262,10 +1313,6 @@ object EmailAttributionEngine {
         return Triple(normalized, firstSeenStr, lastSeenStr)
     }
 
-    /**
-     * Computes true chronological (firstSeen, lastSeen) across all timeline events
-     * and Google metadata, returning formatted dates (e.g., "Nov 3, 2026").
-     */
     internal fun resolveFirstAndLastSeen(
         timeline: List<TimelineEvent>,
         googleLastUpdated: String? = null

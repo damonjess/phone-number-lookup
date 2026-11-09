@@ -887,7 +887,7 @@ fun ApifyStyleEmailSummaryCard(
 }
 
 @Composable
-private fun AttributedRow(label: String, value: String) {
+fun AttributedRow(label: String, value: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()

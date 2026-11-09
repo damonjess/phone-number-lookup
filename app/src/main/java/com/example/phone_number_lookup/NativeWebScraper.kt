@@ -37,7 +37,6 @@ object NativeWebScraper {
     private val _browserRequest = MutableStateFlow<InAppBrowserRequest?>(null)
     val browserRequest: StateFlow<InAppBrowserRequest?> = _browserRequest.asStateFlow()
 
-    // Live callback invoked whenever the user views a page in the In-App Browser so Google results/reviews are captured automatically
     private val _lastCapturedHtml = MutableStateFlow<Pair<String, String>?>(null)
     val lastCapturedHtml: StateFlow<Pair<String, String>?> = _lastCapturedHtml.asStateFlow()
 
@@ -59,10 +58,6 @@ object NativeWebScraper {
         }
     }
 
-    /**
-     * Attaches auto-fill for OSINT portals (IntelBase/Epieos) and multi-stage DOM harvesting
-     * so async React/Google Maps results are captured after they finish rendering.
-     */
     fun attachInteractiveHarvester(webView: WebView, loadedUrl: String) {
         if (loadedUrl.contains("intelbase.is", ignoreCase = true)) {
             val queryParam = runCatching {
@@ -72,12 +67,10 @@ object NativeWebScraper {
             val escaped = queryParam.replace("'", "\\'")
             val intelBaseJs = """
                 (function() {
-                    // 1. Strip any blur filter or Sign-up modal overlay
                     var style = document.createElement('style');
                     style.innerHTML = '* { filter: none !important; -webkit-filter: none !important; backdrop-filter: none !important; } [role="dialog"], [class*="modal" i], [class*="overlay" i] { display: none !important; } body { overflow: auto !important; }';
                     document.head.appendChild(style);
 
-                    // 2. Fill the search input and click ONLY the search icon button next to the input
                     if ('$escaped'.length > 3) {
                         var input = document.querySelector('input[placeholder*="email" i], input[placeholder*="username" i]');
                         if (input && input.value !== '$escaped') {
@@ -91,9 +84,9 @@ object NativeWebScraper {
                                     searchBtn.click();
                                 } else {
                                     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-                                    if (input.form) input.form. dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                                    if (input.form) input.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
                                 }
-                            }, 400);
+                            }, 500);
                         }
                     }
                 })();
@@ -101,11 +94,10 @@ object NativeWebScraper {
 
             mainHandler.postDelayed({
                 runCatching { webView.evaluateJavascript(intelBaseJs, null) }
-            }, 900L)
+            }, 1_200L)
         }
 
-        // Capture rendered DOM at 1.8s, 4.2s, and 7.5s so Google Maps Contrib & SPA cards are harvested
-        listOf(1_800L, 4_200L, 7_500L).forEach { delayMs ->
+        listOf(2_000L, 4_500L, 8_000L).forEach { delayMs ->
             mainHandler.postDelayed({
                 runCatching {
                     webView.evaluateJavascript(
@@ -121,14 +113,47 @@ object NativeWebScraper {
     }
 
     /**
-     * Loads [url] in an offscreen Chromium WebView using a Desktop Chrome User-Agent
-     * (so Google serves standard `<h3>` result blocks) with a strict 4.5s watchdog.
+     * Proactively queries IntelBase or Google Maps Contributor for the target email in an offscreen WebView.
      */
+    suspend fun harvestIntelBaseOrMapsContributor(email: String): GoogleAccountMetadata? = withContext(Dispatchers.IO) {
+        val encodedEmail = ScanHttp.encode(email)
+        val targetUrl = "https://intelbase.is/?q=$encodedEmail"
+        val html = fetchRenderedHtml(targetUrl, waitAfterLoadMs = 3_000L, timeoutMs = 12_000L) ?: return@withContext null
+        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(html, targetEmail = email)
+        if (parsed.hasProfileIdentity || parsed.reviews.isNotEmpty()) {
+            GoogleMetadataExtractor.finalizeMetadata(
+                GoogleAccountMetadata(
+                    email = email,
+                    gaiaId = parsed.gaiaId,
+                    fullName = parsed.fullName,
+                    avatarUrl = parsed.avatarUrl,
+                    profileUrl = parsed.profileUrl,
+                    lastUpdated = parsed.lastSeenDate,
+                    mapsContributorLevel = parsed.levelLabel,
+                    totalReviewsCount = parsed.reviewsCount,
+                    totalRatingsCount = parsed.ratingsCount,
+                    totalPhotosCount = parsed.photosCount,
+                    reviews = parsed.reviews,
+                    photos = parsed.photos,
+                    playGamesUsername = parsed.playGamesUsername,
+                    playGamesId = parsed.playGamesId,
+                    playGamesTitle = parsed.playGamesTitle,
+                    playGamesLastGame = parsed.playGamesLastGame,
+                    playGamesLastActive = parsed.playGamesLastActive,
+                    playGamesLastLevelUp = parsed.playGamesLastLevelUp,
+                    playGamesLevel = parsed.playGamesLevel
+                )
+            )
+        } else {
+            null
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun fetchRenderedHtml(
         url: String,
-        waitAfterLoadMs: Long = 1_500L,
-        timeoutMs: Long = 9_000L
+        waitAfterLoadMs: Long = 2_000L,
+        timeoutMs: Long = 12_000L
     ): String? {
         val ctx = appContext ?: return null
         return withTimeoutOrNull(timeoutMs) {
@@ -143,8 +168,8 @@ object NativeWebScraper {
                             "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999; SOCS=CAISHAgBEhJnd3NfMjAyNDAxMTYtMF9SQzIaAmVuIAEaBgiA_LyuBg"
                         )
                         cookieManager.setCookie(
-                            "https://www.google.co.uk",
-                            "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999; SOCS=CAISHAgBEhJnd3NfMjAyNDAxMTYtMF9SQzIaAmVuIAEaBgiA_LyuBg"
+                            "https://intelbase.is",
+                            "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999"
                         )
 
                         val wv = WebView(ctx)
@@ -169,7 +194,7 @@ object NativeWebScraper {
                                     cont.resume(Unit)
                                 }
                             }
-                            mainHandler.postDelayed(watchdog, 4_500L)
+                            mainHandler.postDelayed(watchdog, 8_500L)
                             cont.invokeOnCancellation { mainHandler.removeCallbacks(watchdog) }
 
                             wv.webViewClient = object : WebViewClient() {
@@ -199,7 +224,7 @@ object NativeWebScraper {
                                     cont.resume(null)
                                 }
                             }
-                            mainHandler.postDelayed(jsWatchdog, 2_000L)
+                            mainHandler.postDelayed(jsWatchdog, 3_000L)
                             cont.invokeOnCancellation { mainHandler.removeCallbacks(jsWatchdog) }
 
                             wv.evaluateJavascript(
@@ -207,7 +232,6 @@ object NativeWebScraper {
                             ) { value ->
                                 if (!completed && cont.isActive) {
                                     completed = true
-                                    mainHandler.removeCallbacks(jsWatchdog)
                                     cont.resume(value)
                                 }
                             }

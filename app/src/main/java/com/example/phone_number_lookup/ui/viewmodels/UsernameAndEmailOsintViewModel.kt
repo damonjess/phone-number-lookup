@@ -30,6 +30,7 @@ import com.example.phone_number_lookup.PythonToolMode
 import com.example.phone_number_lookup.RegistrationHit
 import com.example.phone_number_lookup.ScrapedWebReport
 import com.example.phone_number_lookup.SiteIssue
+import com.example.phone_number_lookup.UnifiedEmailOsintReport
 import com.example.phone_number_lookup.UsernameHit
 import com.example.phone_number_lookup.UsernameScanner
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +89,7 @@ data class UsernameAndEmailOsintUiState(
     val openWebReport: ScrapedWebReport? = null,
     val googleCommentReport: GoogleCommentReport? = null,
     val isCommentScanning: Boolean = false,
+    val unifiedEmailReport: UnifiedEmailOsintReport? = null,
 ) {
     val enrichment: IdentityEnrichmentReport? get() = identityEnrichment
     val isEnriching: Boolean get() = isEnrichingIdentity
@@ -97,6 +99,47 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
     private val _uiState = MutableStateFlow(UsernameAndEmailOsintUiState())
     val uiState: StateFlow<UsernameAndEmailOsintUiState> = _uiState.asStateFlow()
+
+    fun buildUnifiedReport(
+        email: String,
+        registrations: List<RegistrationHit>,
+        breachReport: BreachReport?,
+        attribution: EmailAttributionReport?
+    ): UnifiedEmailOsintReport {
+        val totalBreaches = breachReport?.breachNames?.size ?: 0
+        val score = (totalBreaches * 15).coerceAtMost(100)
+        val grade = when {
+            score >= 60 -> "D"
+            score >= 35 -> "C"
+            score >= 15 -> "B"
+            else -> "A"
+        }
+
+        return UnifiedEmailOsintReport(
+            email = email,
+            riskGrade = grade,
+            riskScore = score,
+            firstSeen = attribution?.googleMetadata?.firstSeen ?: "Unknown",
+            lastSeen = attribution?.googleMetadata?.lastUpdated ?: "Recent",
+            registrations = registrations,
+            breaches = breachReport?.details.orEmpty(),
+            timelineEvents = attribution?.timeline.orEmpty(),
+            locations = attribution?.locationsFound.orEmpty(),
+            googleProfile = attribution?.googleMetadata
+        )
+    }
+
+    private fun updateUnifiedReport(state: UsernameAndEmailOsintUiState): UsernameAndEmailOsintUiState {
+        val target = state.activeTarget ?: return state.copy(unifiedEmailReport = null)
+        if (state.subTabState != 1) return state
+        val report = buildUnifiedReport(
+            email = target,
+            registrations = state.registeredSites,
+            breachReport = state.breachReport,
+            attribution = state.attributionReport
+        )
+        return state.copy(unifiedEmailReport = report)
+    }
 
     private val scans = ScanCoordinator(viewModelScope)
 
@@ -340,7 +383,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             val attribution = EmailAttributionEngine.analyze(target)
             if (!scans.isCurrent(active)) return@start
 
-            _uiState.update { it.copy(attributionReport = attribution, isAttributionScanning = false) }
+            _uiState.update { updateUnifiedReport(it.copy(attributionReport = attribution, isAttributionScanning = false)) }
 
             val cur = _uiState.value
             mergeIntoAttribution(
@@ -454,15 +497,17 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             }
             if (scans.isCurrent(active)) {
                 _uiState.update {
-                    it.copy(
-                        registeredSites = outcome.registered,
-                        registrationSitesTotal = outcome.sitesChecked,
-                        emailUnreachable = outcome.unreachable,
-                        registrationFailed = outcome.error != null,
-                        registrationNotice = outcome.error ?: outcome.notice,
-                        registrationDiscarded = outcome.discarded.size,
-                        registrationIssues = outcome.issues,
-                        isRegistrationScanning = false,
+                    updateUnifiedReport(
+                        it.copy(
+                            registeredSites = outcome.registered,
+                            registrationSitesTotal = outcome.sitesChecked,
+                            emailUnreachable = outcome.unreachable,
+                            registrationFailed = outcome.error != null,
+                            registrationNotice = outcome.error ?: outcome.notice,
+                            registrationDiscarded = outcome.discarded.size,
+                            registrationIssues = outcome.issues,
+                            isRegistrationScanning = false,
+                        )
                     )
                 }
             }
@@ -472,7 +517,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         scans.start(token) { active ->
             val report = EmailScanner.check(target)
             if (scans.isCurrent(active)) {
-                _uiState.update { it.copy(breachReport = report, isBreachScanning = false) }
+                _uiState.update { updateUnifiedReport(it.copy(breachReport = report, isBreachScanning = false)) }
             }
         }
 
@@ -600,14 +645,13 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 .distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
             val mergedUsernames = (base.usernamesFound + extraUsernames)
                 .distinctBy { it.value.removePrefix("@").lowercase() }
-            state.copy(
-                attributionReport = base.copy(
-                    phonesFound = mergedPhones,
-                    locationsFound = mergedLocations,
-                    namesFound = mergedNames,
-                    usernamesFound = mergedUsernames
-                )
+            val updatedAttr = base.copy(
+                phonesFound = mergedPhones,
+                locationsFound = mergedLocations,
+                namesFound = mergedNames,
+                usernamesFound = mergedUsernames
             )
+            updateUnifiedReport(state.copy(attributionReport = updatedAttr))
         }
     }
 

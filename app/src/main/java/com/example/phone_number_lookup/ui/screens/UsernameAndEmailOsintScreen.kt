@@ -440,117 +440,8 @@ fun UsernameAndEmailOsintScreen(
                 1 -> {
                     val emailLoading = uiState.isRegistrationScanning || uiState.isBreachScanning ||
                         uiState.isEnrichingIdentity || uiState.isAttributionScanning || uiState.isGoogleMetadataScanning
-                    val profileSummary = remember(
-                        target,
-                        uiState.attributionReport,
-                        uiState.registeredSites,
-                        uiState.liveHits,
-                        uiState.breachReport,
-                    ) {
-                        EmailProfileSummaryBuilder.email(
-                            email = target,
-                            attribution = uiState.attributionReport,
-                            registrations = uiState.registeredSites,
-                            handleHits = uiState.liveHits,
-                            breachReport = uiState.breachReport,
-                        )
-                    }
-                    EmailProfileSummaryCard(
-                        summary = profileSummary,
-                        registrationCount = uiState.registeredSites.count { it.verificationStatus == "Registered response" },
-                        breachCount = uiState.breachReport?.breachNames.orEmpty().distinct().size,
-                        isLoading = emailLoading,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    EmailProfileStatsRow(
-                        registrations = uiState.registeredSites,
-                        handleHits = uiState.liveHits,
-                        breachReport = uiState.breachReport,
-                        attribution = uiState.attributionReport,
-                        isLoading = emailLoading,
-                    )
-                    val apifySummary = remember(
-                        target,
-                        uiState.registeredSites,
-                        uiState.registrationChecked,
-                        uiState.registrationIssues,
-                        uiState.liveHits,
-                        uiState.attributionReport,
-                        uiState.breachReport,
-                        uiState.domainReport,
-                        uiState.enrichedProfiles
-                    ) {
-                        com.example.phone_number_lookup.ApifyStyleEmailIntel.buildSummary(
-                            email = target,
-                            registrations = uiState.registeredSites,
-                            registrationChecked = uiState.registrationChecked,
-                            registrationIssues = uiState.registrationIssues,
-                            handleHits = uiState.liveHits,
-                            attribution = uiState.attributionReport,
-                            breachReport = uiState.breachReport,
-                            domainReport = uiState.domainReport,
-                            enrichedProfiles = uiState.enrichedProfiles
-                        )
-                    }
-                    com.example.phone_number_lookup.ui.components.ApifyStyleEmailSummaryCard(
-                        summary = apifySummary,
-                        attribution = uiState.attributionReport,
-                        breachReport = uiState.breachReport,
-                        domainReport = uiState.domainReport,
-                        onOpenUrl = { openUrl(context, it) },
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    com.example.phone_number_lookup.ui.components.IntelBaseLocationsCard(
-                        attribution = uiState.attributionReport,
-                        onOpenUrl = { openUrl(context, it) },
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    com.example.phone_number_lookup.ui.components.IntelBaseActivityTimelineCard(
-                        attribution = uiState.attributionReport,
-                        breachReport = uiState.breachReport,
-                        enrichedProfiles = uiState.enrichedProfiles,
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    com.example.phone_number_lookup.ui.components.IntelBaseGoogleProfileCard(
-                        google = uiState.attributionReport?.googleMetadata ?: uiState.googleMetadata,
-                        onOpenUrl = { openUrl(context, it) },
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    EmailIdentitySummarySection(
-                        attribution = uiState.attributionReport,
-                        isLoading = emailLoading,
-                        onOpenUrl = { openUrl(context, it) },
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    EmailActivityTimelineSection(
-                        attribution = uiState.attributionReport,
-                        breachDetails = uiState.breachReport?.details.orEmpty(),
-                        isLoading = emailLoading,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    val linkedAccounts = remember(target, uiState.registeredSites, uiState.liveHits, uiState.attributionReport) {
-                        EmailLinkedAccounts.build(
-                            email = target,
-                            registrations = uiState.registeredSites,
-                            handleHits = uiState.liveHits,
-                            attribution = uiState.attributionReport,
-                        )
-                    }
-                    EmailLinkedAccountsSection(
-                        accounts = linkedAccounts,
-                        email = target,
-                        isLoading = emailLoading,
-                        onOpenUrl = { openUrl(context, it) },
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    EmailBreachDetailsSection(
-                        details = uiState.breachReport?.details.orEmpty(),
-                        onOpenUrl = { openUrl(context, it) },
-                    )
-                    if (uiState.breachReport?.details.orEmpty().isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
+
+                    // 1. Primary IntelBase Dashboard (Top of screen, full IntelBase layout)
                     EmailIntelDashboard(
                         target = target,
                         attribution = uiState.attributionReport,
@@ -559,29 +450,18 @@ fun UsernameAndEmailOsintScreen(
                         breachReport = uiState.breachReport,
                         isLoading = emailLoading,
                         onOpenUrl = { openUrl(context, it) },
+                        unifiedReport = uiState.unifiedEmailReport,
+                        googleMetadata = uiState.googleMetadata,
+                        enrichedProfiles = uiState.enrichedProfiles,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    // 2. Scraped Google & Public Web Comments
                     GoogleCommentsSection(
                         report = uiState.googleCommentReport,
                         isLoading = uiState.isCommentScanning,
                         onOpenUrl = { openUrl(context, it) },
                         modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    EmailIntelBaseReport(
-                        target = target,
-                        attribution = uiState.attributionReport,
-                        registrations = uiState.registeredSites,
-                        handleHits = uiState.liveHits,
-                        breachReport = uiState.breachReport,
-                        domainReport = uiState.domainReport,
-                        googleMetadata = uiState.googleMetadata,
-                        isLoading = emailLoading,
-                        onOpenUrl = { openUrl(context, it) },
-                        googleCommentReport = uiState.googleCommentReport,
-                        isCommentScraping = uiState.isCommentScanning,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
