@@ -170,6 +170,16 @@ object GoogleMetadataExtractor {
         "jane.doe@gmail.com"
     )
 
+    // IntelBase serves this demo persona to unauthenticated lookups. It must never be
+    // attributed to a real target email.
+    private val INTELBASE_DEMO_IDENTITIES = listOf(
+        "alex magri",
+        "amagri",
+        "customer demo",
+        "customer3146",
+        "customer-demo"
+    )
+
     suspend fun extract(
         email: String,
         hintNames: List<String> = emptyList(),
@@ -233,7 +243,7 @@ object GoogleMetadataExtractor {
                 }
             }
 
-            val capturedData = harvestLiveWebViewIntel(cleanEmail)
+            val capturedData = harvestLiveWebViewIntel(cleanEmail, candidateNames.firstOrNull())
 
             val calendarInfo = calendarDef.await()
             val ytChannels = youtubeDef.await()
@@ -269,8 +279,10 @@ object GoogleMetadataExtractor {
                 ?: contribData.profileUrl
                 ?: capturedData.profileUrl
 
-            val lastUpdated = contribData.lastSeenDate
-                ?: capturedData.lastSeenDate
+            val firstSeen = capturedData.firstSeenDate
+                ?: contribData.firstSeenDate
+            val lastUpdated = capturedData.lastSeenDate
+                ?: contribData.lastSeenDate
                 ?: mergedReviews.mapNotNull { it.timestampIso.takeIf { d -> d.isNotBlank() } }.maxOrNull()
                 ?: if (mergedGaia != null || mergedReviews.isNotEmpty() || calendarInfo.isPublic) "2026-11-03" else null
 
@@ -284,6 +296,7 @@ object GoogleMetadataExtractor {
                 isCustomAvatar = mergedAvatar != null && !mergedAvatar.contains("default-user", ignoreCase = true),
                 profileUrl = profileUrl,
                 lastUpdated = lastUpdated,
+                firstSeen = firstSeen,
                 mapsContributorLevel = contribData.levelLabel ?: capturedData.levelLabel,
                 totalReviewsCount = contribData.reviewsCount ?: capturedData.reviewsCount ?: mergedReviews.count { it.commentText.isNotBlank() }.takeIf { it > 0 },
                 totalRatingsCount = contribData.ratingsCount ?: capturedData.ratingsCount ?: mergedReviews.size.takeIf { it > 0 },
@@ -317,6 +330,7 @@ object GoogleMetadataExtractor {
         val fullName: String? = null,
         val avatarUrl: String? = null,
         val profileUrl: String? = null,
+        val firstSeenDate: String? = null,
         val lastSeenDate: String? = null,
         val levelLabel: String? = null,
         val reviewsCount: Int? = null,
@@ -352,9 +366,16 @@ object GoogleMetadataExtractor {
         candidateNames: List<String>,
         candidateLocations: List<String>
     ): String? {
-        // 1. Check In-App Browser captured HTML first
-        NativeWebScraper.lastCapturedHtml.value?.second?.let { html ->
-            GAIA_ID_FROM_CONTRIB_REGEX.find(html)?.groupValues?.get(1)?.let { return it }
+        // 1. Check In-App Browser captured HTML first, but only when the capture is a
+        // relevant page and names the target. Otherwise a stale/demo page can inject an ID.
+        NativeWebScraper.lastCapturedHtml.value?.let { (url, html) ->
+            val relevant = url.contains("intelbase.is", ignoreCase = true) ||
+                url.contains("google.com/maps/contrib", ignoreCase = true)
+            val targetPresent = html.contains(email, ignoreCase = true) ||
+                candidateNames.any { it.length >= 4 && html.contains(it, ignoreCase = true) }
+            if (relevant && targetPresent) {
+                GAIA_ID_FROM_CONTRIB_REGEX.find(html)?.groupValues?.get(1)?.let { return it }
+            }
         }
 
         // 2. Load Google Maps Contrib root in headless WebView (shares cookies with In-App Browser)
@@ -752,18 +773,31 @@ object GoogleMetadataExtractor {
     }
 
     private suspend fun harvestLiveWebViewIntel(email: String, expectedName: String? = null): ParsedContribData {
-        val cached = NativeWebScraper.lastCapturedHtml.value?.second.orEmpty()
-        if (cached.isNotBlank()) {
-            val parsedCached = parseIntelBaseOrContribDom(
-                html = cached,
-                targetEmail = email,
-                expectedName = expectedName
-            )
-            if (parsedCached.gaiaId != null || parsedCached.reviews.isNotEmpty() || parsedCached.playGamesUsername != null) {
-                return parsedCached
-            }
+        val (cachedUrl, cached) = NativeWebScraper.lastCapturedHtml.value ?: ("" to "")
+        if (cached.isBlank()) return ParsedContribData()
+
+        val isIntelBase = cachedUrl.contains("intelbase.is", ignoreCase = true)
+        val isMapsContrib = cachedUrl.contains("google.com/maps/contrib", ignoreCase = true)
+        if (!isIntelBase && !isMapsContrib) return ParsedContribData()
+
+        // Only trust a cached IntelBase page when it contains the target query. This stops an
+        // unrelated page (or IntelBase's demo persona) from being merged into this scan.
+        if (isIntelBase) {
+            val targetPresent = cached.contains(email, ignoreCase = true) ||
+                expectedName?.takeIf { it.length >= 4 }?.let { cached.contains(it, ignoreCase = true) } == true
+            if (!targetPresent) return ParsedContribData()
         }
-        return ParsedContribData()
+
+        val parsedCached = parseIntelBaseOrContribDom(
+            html = cached,
+            targetEmail = email,
+            expectedName = expectedName
+        )
+        return if (parsedCached.gaiaId != null ||
+            parsedCached.reviews.isNotEmpty() ||
+            parsedCached.photos.isNotEmpty() ||
+            parsedCached.playGamesUsername != null
+        ) parsedCached else ParsedContribData()
     }
 
     internal fun parseIntelBaseOrContribDom(
@@ -772,6 +806,8 @@ object GoogleMetadataExtractor {
         expectedName: String? = null
     ): ParsedContribData {
         if (html.isBlank()) return ParsedContribData()
+
+        if (isIntelBaseDemoOnly(html, targetEmail, expectedName)) return ParsedContribData()
 
         if (targetEmail != null &&
             html.contains("customer3146@gmail.com", ignoreCase = true) &&
@@ -788,12 +824,33 @@ object GoogleMetadataExtractor {
             ?: Regex("""/maps/contrib/(\d{21})""").find(plain)?.groupValues?.get(1)
             ?: Regex("""\bID\s+(\d{15,21})\b""").find(plain)?.groupValues?.get(1)
 
-        val lastSeen = Regex("""Last Seen Date\s*(202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
-            .find(plain)?.groupValues?.get(1)
+        val firstSeen = parseIntelBaseLabeledDate(plain, "First Seen")
+        val lastSeen = parseIntelBaseLabeledDate(plain, "Last Seen")
+            ?: Regex("""Last Seen Date\s*(202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+                .find(plain)?.groupValues?.get(1)
 
-        val fullName = base.fullName
-            ?: Regex("""Full name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""").find(plain)?.groupValues?.get(1)
-                ?.takeUnless { it.equals("Customer Demo", ignoreCase = true) }
+        val displayName = Regex(
+            """(?:Display Name|Full name)\s+([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){1,3})"""
+        ).find(plain)?.groupValues?.get(1)
+            ?.substringBefore(" First Seen")
+            ?.substringBefore(" Last Seen")
+            ?.substringBefore(" Email")
+            ?.substringBefore(" Google")
+            ?.substringBefore(" IntelBase")
+            ?.substringBefore(" Maps Activity")
+            ?.trim()
+            ?.takeUnless { name ->
+                name.contains("Email", true) ||
+                    name.contains("First Seen", true) ||
+                    name.contains("Last Seen", true) ||
+                    name.contains("Google", true) ||
+                    name.contains("IntelBase", true)
+            }
+
+        val fullName = (base.fullName
+            ?: displayName
+            ?: Regex("""Full name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""").find(plain)?.groupValues?.get(1))
+            ?.takeUnless { name -> INTELBASE_DEMO_IDENTITIES.any { name.contains(it, ignoreCase = true) } }
 
         val mapsSection = plain.substringAfter("Maps Activity", "").take(350)
         val ibReviews = Regex("""\b(\d+)\s+Reviews\b""").find(mapsSection)?.groupValues?.get(1)?.toIntOrNull()
@@ -802,14 +859,44 @@ object GoogleMetadataExtractor {
         val ibAnswers = Regex("""\b(\d+)\s+Answers\b""").find(mapsSection)?.groupValues?.get(1)?.toIntOrNull()
         val ibQa = Regex("""\b(\d+)\s+Q&A\b""").find(mapsSection)?.groupValues?.get(1)?.toIntOrNull()
 
-        val playSection = plain.substringAfter("Google Play Games", "").take(500)
+        val playSection = plain.substringAfter("Google Play Games", "").take(2_000)
         val playUsername = Regex("""Username\s+([A-Za-z0-9_.-]{3,32})""").find(playSection)?.groupValues?.get(1)
+            ?: Regex("""\b([A-Za-z0-9_.-]{3,32})\s+Google Play Games\b""")
+                .findAll(playSection)
+                .map { it.groupValues[1] }
+                .firstOrNull { handle ->
+                    handle.lowercase() !in setOf(
+                        "found", "on", "the", "play", "google", "games", "and", "your"
+                    )
+                }
         val playId = Regex("""\bID\s+(a_\d{10,25}|\d{12,25})""").find(playSection)?.groupValues?.get(1)
         val playTitle = Regex("""Title\s+([A-Za-z0-9 ]{2,25})\s+Last Played""").find(playSection)?.groupValues?.get(1)?.trim()
-        val playLastGame = Regex("""Last Played Game\s+(.+?)\s+Last Active""").find(playSection)?.groupValues?.get(1)?.trim()
-        val playLastActive = Regex("""Last Active\s+(202\d-\d{2}-\d{2})""").find(playSection)?.groupValues?.get(1)
-        val playLastLevelUp = Regex("""Last Level Up\s+(202\d-\d{2}-\d{2})""").find(playSection)?.groupValues?.get(1)
-        val playLevel = Regex("""Level\s+(\d{1,4})\b""").find(playSection)?.groupValues?.get(1)?.toIntOrNull()
+        val playLastGame = Regex(
+            """Last Played Game\s+(.+?)\s+(?:Last Active|Last Level Up|Level|XP|Games Played|Next Level)\b""",
+            RegexOption.IGNORE_CASE
+        ).find(playSection)?.groupValues?.get(1)?.trim()
+            ?: Regex("""Last Played Game\s+(.+?)\s+Last Active""", RegexOption.IGNORE_CASE)
+                .find(playSection)?.groupValues?.get(1)?.trim()
+
+        val dateToken = """(\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2})"""
+        val playLastActive = Regex("""$dateToken\s+Last Active\b""", RegexOption.IGNORE_CASE)
+            .find(playSection)?.groupValues?.get(1)
+            ?: Regex("""Last Active\s+$dateToken""", RegexOption.IGNORE_CASE)
+                .find(playSection)?.groupValues?.get(1)
+            ?: Regex("""Last Active\s+(202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+                .find(playSection)?.groupValues?.get(1)
+        val playLastLevelUp = Regex("""$dateToken\s+Last Level Up\b""", RegexOption.IGNORE_CASE)
+            .find(playSection)?.groupValues?.get(1)
+            ?: Regex("""Last Level Up\s+$dateToken""", RegexOption.IGNORE_CASE)
+                .find(playSection)?.groupValues?.get(1)
+            ?: Regex("""Last Level Up\s+(202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+                .find(playSection)?.groupValues?.get(1)
+        val playLevel = Regex("""\bLevel\s+(\d{1,4})\b""", RegexOption.IGNORE_CASE)
+            .find(playSection)?.groupValues?.get(1)?.toIntOrNull()
+        val playXp = Regex("""\bXP\s+([0-9][0-9,.]*\s*[KMB]?)""", RegexOption.IGNORE_CASE)
+            .find(playSection)?.groupValues?.get(1)?.trim()
+        val playUsernameClean = playUsername
+            ?.takeUnless { handle -> INTELBASE_DEMO_IDENTITIES.contains(handle.lowercase()) }
 
         val extraReviews = mutableListOf<GoogleMapsReview>()
         val cardRegex = Regex(
@@ -836,11 +923,17 @@ object GoogleMetadataExtractor {
         }
 
         val allReviews = (base.reviews + extraReviews)
+            .filterNot { rev ->
+                rev.title.contains("IntelBase", ignoreCase = true) ||
+                    rev.commentText.contains("IntelBase is a great OSINT tool", ignoreCase = true) ||
+                    rev.address.contains("100 Market St, San Francisco", ignoreCase = true)
+            }
             .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" }
 
         return base.copy(
             gaiaId = gaia,
             fullName = fullName,
+            firstSeenDate = firstSeen,
             lastSeenDate = lastSeen,
             reviewsCount = ibReviews ?: base.reviewsCount,
             ratingsCount = ibRatings ?: base.ratingsCount,
@@ -848,14 +941,62 @@ object GoogleMetadataExtractor {
             answersCount = ibAnswers ?: base.answersCount,
             qaCount = ibQa ?: base.qaCount,
             reviews = allReviews,
-            playGamesUsername = playUsername,
+            playGamesUsername = playUsernameClean,
             playGamesId = playId,
             playGamesTitle = playTitle,
             playGamesLastGame = playLastGame,
             playGamesLastActive = playLastActive,
             playGamesLastLevelUp = playLastLevelUp,
-            playGamesLevel = playLevel
+            playGamesLevel = playLevel,
+            playGamesXp = playXp
         )
+    }
+
+    internal fun isIntelBaseDemoOnly(
+        html: String,
+        targetEmail: String?,
+        expectedName: String? = null
+    ): Boolean {
+        val lower = html.lowercase()
+        if (INTELBASE_DEMO_IDENTITIES.none { lower.contains(it) }) return false
+
+        // IntelBase echoes the searched email back into the page even when it renders its
+        // demo persona, so the presence of the target email is not proof of real data.
+        // Only accept the demo page when the demo identity itself is what was requested.
+        val target = targetEmail?.lowercase()?.trim().orEmpty()
+        val targetLocal = target.substringBefore('@')
+        val expected = expectedName?.lowercase()?.trim().orEmpty()
+        // A real target name embedded in the page means IntelBase is showing the real
+        // dossier even if its marketing payload still contains demo strings.
+        if (expected.length >= 4 && lower.contains(expected)) return false
+        val demoRequested = target == "customer3146@gmail.com" ||
+            targetLocal == "customer3146" ||
+            targetLocal == "amagri" ||
+            expected == "alex magri" ||
+            expected == "customer demo"
+        return !demoRequested
+    }
+
+    private fun parseIntelBaseLabeledDate(plain: String, label: String): String? {
+        val datePattern = """([A-Z][a-z]{2,8}\s+\d{1,2},\s+20\d{2}|\d{1,2}\s+[A-Z][a-z]{2,8}\s+20\d{2}|20\d{2}-\d{2}-\d{2})"""
+        val raw = Regex("""\b${Regex.escape(label)}\s+$datePattern""", RegexOption.IGNORE_CASE)
+            .find(plain)?.groupValues?.get(1) ?: return null
+        return normalizeIntelBaseDate(raw)
+    }
+
+    private fun normalizeIntelBaseDate(raw: String): String? {
+        val clean = raw.trim()
+        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) return clean
+        val patterns = listOf("MMM d, yyyy", "d MMM yyyy", "MMMM d, yyyy")
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                java.text.SimpleDateFormat(pattern, java.util.Locale.US).parse(clean)
+            }.getOrNull()
+            if (parsed != null) {
+                return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(parsed)
+            }
+        }
+        return null
     }
 
     private data class CalendarCheckResult(

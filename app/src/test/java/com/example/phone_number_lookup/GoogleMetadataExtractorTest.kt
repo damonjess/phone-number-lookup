@@ -50,6 +50,96 @@ class GoogleMetadataExtractorTest {
     }
 
     @Test
+    fun intelBaseDemoPersonaIsRejectedEvenWhenTargetEmailIsEchoed() {
+        val html = """
+            <html><body>
+            Full name Alex Magri
+            <input value="jordan.blake@example.com">
+            amagri customer3146 customer-demo Customer Demo
+            IntelBase HQ 100 Market St, San Francisco
+            IntelBase is a great OSINT tool!
+            </body></html>
+        """.trimIndent()
+
+        assertTrue(
+            GoogleMetadataExtractor.isIntelBaseDemoOnly(
+                html = html,
+                targetEmail = "jordan.blake@example.com"
+            )
+        )
+
+        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+            html = html,
+            targetEmail = "jordan.blake@example.com"
+        )
+        assertEquals(null, parsed.fullName)
+        assertTrue(parsed.reviews.isEmpty())
+        assertTrue(parsed.playGamesUsername.isNullOrBlank())
+    }
+
+    @Test
+    fun intelBaseDemoPersonaIsAllowedWhenDemoAccountItselfIsRequested() {
+        val html = "Full name Alex Magri · amagri · customer3146 · customer-demo"
+
+        assertFalse(
+            GoogleMetadataExtractor.isIntelBaseDemoOnly(
+                html = html,
+                targetEmail = "customer3146@gmail.com"
+            )
+        )
+    }
+
+    @Test
+    fun parseIntelBaseHeaderFirstAndLastSeenDates() {
+        val html = """
+            <html><body>
+            <div>FIRST SEEN</div><div>Aug 1, 2023</div>
+            <div>LAST SEEN</div><div>Nov 9, 2026</div>
+            <div>Display Name Alex Morgan</div>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+            html = html,
+            targetEmail = "jordan.blake@example.com",
+            expectedName = "Alex Morgan"
+        )
+
+        assertEquals("2023-08-01", parsed.firstSeenDate)
+        assertEquals("2026-11-09", parsed.lastSeenDate)
+    }
+
+    @Test
+    fun parseIntelBaseLivePlayGamesCardFormat() {
+        val html = """
+            <html><body>
+            <div>Display Name Alex Morgan</div>
+            <a href="https://www.google.com/maps/contrib/123456789012345678901">Google Maps</a>
+            <div>Found on Google Play Games</div>
+            <button>demo_player_86 Google Play Games</button>
+            <div>9 Nov 2026 Last Active · Google Play Games</div>
+            <div>3 Sept 2026 Last Level Up · Google Play Games</div>
+            <div>Level 42</div>
+            <div>XP 12,345</div>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+            html = html,
+            targetEmail = "jordan.blake@example.com",
+            expectedName = "Alex Morgan"
+        )
+
+        assertEquals("Alex Morgan", parsed.fullName)
+        assertEquals("123456789012345678901", parsed.gaiaId)
+        assertEquals("demo_player_86", parsed.playGamesUsername)
+        assertEquals("9 Nov 2026", parsed.playGamesLastActive)
+        assertEquals("3 Sept 2026", parsed.playGamesLastLevelUp)
+        assertEquals(42, parsed.playGamesLevel)
+        assertEquals("12,345", parsed.playGamesXp)
+    }
+
+    @Test
     fun parseLocationHistoryMasJsonExtractsReviewsCommentsAndLocations() {
         // Build a representative `)]}'\n[...]` JSON structure matching `/locationhistory/preview/mas`
         val root = org.json.JSONArray()

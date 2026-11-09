@@ -59,6 +59,7 @@ import com.example.phone_number_lookup.EmailAttributionEngine
 import com.example.phone_number_lookup.EmailAttributionReport
 import com.example.phone_number_lookup.EnrichedProfileCard
 import com.example.phone_number_lookup.GoogleAccountMetadata
+import com.example.phone_number_lookup.GoogleCommentReport
 import com.example.phone_number_lookup.RegistrationHit
 import com.example.phone_number_lookup.TimelineEvent
 import com.example.phone_number_lookup.UnifiedEmailOsintReport
@@ -90,6 +91,8 @@ fun EmailIntelDashboard(
     enrichedProfiles: List<EnrichedProfileCard> = emptyList(),
     firstSeen: String? = null,
     lastSeen: String? = null,
+    googleCommentReport: GoogleCommentReport? = null,
+    isCommentScanning: Boolean = false,
 ) {
     val context = LocalContext.current
     var sourceFilter by remember(target) { mutableStateOf("") }
@@ -109,6 +112,7 @@ fun EmailIntelDashboard(
                 avatarUrl = g1.avatarUrl ?: g2.avatarUrl,
                 profileUrl = g1.profileUrl ?: g2.profileUrl,
                 lastUpdated = g1.lastUpdated ?: g2.lastUpdated,
+                firstSeen = g1.firstSeen ?: g2.firstSeen,
                 mapsContributorLevel = g1.mapsContributorLevel ?: g2.mapsContributorLevel,
                 reviews = (g1.reviews + g2.reviews).distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" },
                 photos = (g1.photos + g2.photos).distinctBy { it.url.substringBefore('=') },
@@ -121,7 +125,8 @@ fun EmailIntelDashboard(
                 playGamesLastGame = g1.playGamesLastGame ?: g2.playGamesLastGame,
                 playGamesLastActive = g1.playGamesLastActive ?: g2.playGamesLastActive,
                 playGamesLastLevelUp = g1.playGamesLastLevelUp ?: g2.playGamesLastLevelUp,
-                playGamesLevel = g1.playGamesLevel ?: g2.playGamesLevel
+                playGamesLevel = g1.playGamesLevel ?: g2.playGamesLevel,
+                playGamesXp = g1.playGamesXp ?: g2.playGamesXp
             )
             else -> g1 ?: g2
         }
@@ -303,14 +308,19 @@ fun EmailIntelDashboard(
             .sortedByDescending { it.date }
     }
 
-    val computedFirstSeen = remember(attribution, breachReport, allTimeline) {
-        attribution?.firstSeen(breachReport)
+    val computedFirstSeen = remember(attribution, breachReport, allTimeline, effectiveGoogle) {
+        effectiveGoogle?.firstSeen?.let { formatIntelBaseDate(it) }
+            ?: attribution?.firstSeen(breachReport)
             ?: allTimeline.lastOrNull()?.date?.let { formatIntelBaseDate(it) }
     }
     val computedLastSeen = remember(attribution, breachReport, allTimeline, effectiveGoogle) {
-        effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(it) }
-            ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
-            ?: attribution?.lastSeen(breachReport)
+        // IntelBase's own Last Seen header is authoritative for this banner. Only fall back
+        // to Google Maps/Play Games/attribution dates when that header is unavailable.
+        effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
+            ?: listOfNotNull(
+                effectiveGoogle?.playGamesLastActive,
+                attribution?.lastSeen(breachReport)
+            ).mapNotNull { normalizeDashboardDate(it) }.maxOrNull()?.let { formatIntelBaseDate(it) }
             ?: allTimeline.firstOrNull()?.date?.let { formatIntelBaseDate(it) }
     }
 
@@ -329,7 +339,15 @@ fun EmailIntelDashboard(
             lastSeen = computedLastSeen
         )
 
-        // 2. REGISTRATIONS ICON GRID
+        // 2. FREE GOOGLE & PUBLIC WEB COMMENTS
+        GoogleCommentsSection(
+            report = googleCommentReport,
+            isLoading = isCommentScanning,
+            onOpenUrl = onOpenUrl,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        // 3. REGISTRATIONS ICON GRID
         if (allServiceEntries.isNotEmpty() || isLoading) {
             IntelBaseSectionCard(
                 title = "Registrations",
@@ -503,23 +521,29 @@ fun EmailIntelDashboard(
             }
         }
 
-        // 5. GOOGLE FULL DOSSIER CARD (Profile, Reviews, Photos & Location Centroid)
-        effectiveGoogle?.let { google ->
-            IntelBaseGoogleFullCard(
-                google = google,
-                showAllReviews = showAllReviews,
-                onToggleReviews = { showAllReviews = !showAllReviews },
-                showAllPhotos = showAllPhotos,
-                onTogglePhotos = { showAllPhotos = !showAllPhotos },
-                onOpenUrl = onOpenUrl,
-                onOpenLocation = { addr -> openLocationSafely(context, addr, onOpenUrl) }
-            )
+        // 5. GOOGLE MAPS & PLAY GAMES DOSSIER
+        // Always render both cards for an email target. When public data is unavailable we
+        // show an explicit empty state plus the IntelBase lookup action instead of silently
+        // hiding the dossier.
+        val googleDossier = effectiveGoogle ?: GoogleAccountMetadata(email = target)
+        val intelbaseLookupUrl = "https://intelbase.is/?q=${Uri.encode(target)}"
+        IntelBaseGoogleFullCard(
+            google = googleDossier,
+            showAllReviews = showAllReviews,
+            onToggleReviews = { showAllReviews = !showAllReviews },
+            showAllPhotos = showAllPhotos,
+            onTogglePhotos = { showAllPhotos = !showAllPhotos },
+            onOpenUrl = onOpenUrl,
+            onOpenLocation = { addr -> openLocationSafely(context, addr, onOpenUrl) },
+            intelbaseLookupUrl = intelbaseLookupUrl
+        )
 
-            // 5B. GOOGLE PLAY GAMES CARD (Matches Screenshot 9)
-            if (!google.playGamesUsername.isNullOrBlank()) {
-                IntelBasePlayGamesCard(google = google)
-            }
-        }
+        // 5B. GOOGLE PLAY GAMES CARD
+        IntelBasePlayGamesCard(
+            google = googleDossier,
+            intelbaseLookupUrl = intelbaseLookupUrl,
+            onOpenUrl = onOpenUrl
+        )
 
         // 6. PER-SERVICE PROFILE DOSSIER CARDS (GitHub, Duolingo, Strava, MyFitnessPal, etc.)
         val combinedPlatformLinks = remember(attribution, enrichedProfiles) {
@@ -832,7 +856,8 @@ private fun IntelBaseGoogleFullCard(
     showAllPhotos: Boolean,
     onTogglePhotos: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onOpenLocation: (String) -> Unit
+    onOpenLocation: (String) -> Unit,
+    intelbaseLookupUrl: String
 ) {
     val profileUrl = google.profileUrl
         ?: google.gaiaId?.let { "https://www.google.com/maps/contrib/$it" }
@@ -856,7 +881,7 @@ private fun IntelBaseGoogleFullCard(
                 FaviconCircle(domain = "google.com", label = "G", sizeDp = 36)
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "Google",
+                    text = "Google Maps",
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -876,6 +901,23 @@ private fun IntelBaseGoogleFullCard(
                         }
                     }
                 }
+            }
+
+            if (google.fullName.isNullOrBlank() &&
+                profileUrl.isNullOrBlank() &&
+                google.gaiaId.isNullOrBlank() &&
+                google.avatarUrl.isNullOrBlank()
+            ) {
+                Text(
+                    text = "No public Google Maps contributor profile was resolved for ${google.email}.",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "IntelBase may expose the contributor reviews, photos and location when its lookup page is signed in.",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
 
             if (!google.fullName.isNullOrBlank() || !profileUrl.isNullOrBlank() || !google.avatarUrl.isNullOrBlank()) {
@@ -1088,6 +1130,12 @@ private fun IntelBaseGoogleFullCard(
                         }
                     }
                 }
+            } else {
+                Text(
+                    text = "No Google Maps reviews were returned from public sources.",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
             }
 
             if (google.photos.isNotEmpty()) {
@@ -1242,6 +1290,12 @@ private fun IntelBaseGoogleFullCard(
                     )
                 }
             }
+
+            IntelBaseLookupRow(
+                label = "Open IntelBase Google Maps lookup",
+                url = intelbaseLookupUrl,
+                onOpenUrl = onOpenUrl
+            )
         }
     }
 }
@@ -1250,7 +1304,20 @@ private fun IntelBaseGoogleFullCard(
  * Matches Screenshot 9: Google Play Games card with Username, ID, Title, Last Played Game, Last Active, Level.
  */
 @Composable
-private fun IntelBasePlayGamesCard(google: GoogleAccountMetadata) {
+private fun IntelBasePlayGamesCard(
+    google: GoogleAccountMetadata,
+    intelbaseLookupUrl: String,
+    onOpenUrl: (String) -> Unit
+) {
+    val hasPlayGamesData = !google.playGamesUsername.isNullOrBlank() ||
+        !google.playGamesId.isNullOrBlank() ||
+        !google.playGamesTitle.isNullOrBlank() ||
+        !google.playGamesLastGame.isNullOrBlank() ||
+        !google.playGamesLastActive.isNullOrBlank() ||
+        !google.playGamesLastLevelUp.isNullOrBlank() ||
+        google.playGamesLevel != null ||
+        !google.playGamesXp.isNullOrBlank()
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -1277,6 +1344,19 @@ private fun IntelBasePlayGamesCard(google: GoogleAccountMetadata) {
                 )
             }
 
+            if (!hasPlayGamesData) {
+                Text(
+                    text = "No public Google Play Games profile was returned for ${google.email}.",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "Open the IntelBase lookup below to load the Play Games dossier when signed in.",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
             if (!google.playGamesBannerUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = google.playGamesBannerUrl,
@@ -1297,8 +1377,8 @@ private fun IntelBasePlayGamesCard(google: GoogleAccountMetadata) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Username", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        text = google.playGamesUsername.orEmpty(),
-                        color = Color.White,
+                        text = google.playGamesUsername?.takeIf { it.isNotBlank() } ?: "Not found",
+                        color = if (google.playGamesUsername.isNullOrBlank()) IbMutedText else Color.White,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1390,7 +1470,56 @@ private fun IntelBasePlayGamesCard(google: GoogleAccountMetadata) {
                         )
                     }
                 }
+                if (!google.playGamesXp.isNullOrBlank()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("XP", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = google.playGamesXp,
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
+
+            IntelBaseLookupRow(
+                label = "Open IntelBase Play Games lookup",
+                url = intelbaseLookupUrl,
+                onOpenUrl = onOpenUrl
+            )
+        }
+    }
+}
+
+@Composable
+private fun IntelBaseLookupRow(
+    label: String,
+    url: String,
+    onOpenUrl: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenUrl(url) },
+        shape = RoundedCornerShape(14.dp),
+        color = IbInnerRowBg,
+        border = BorderStroke(1.dp, IbInnerRowBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Text("↗", color = IbMutedText, fontSize = 14.sp)
         }
     }
 }
@@ -1695,8 +1824,21 @@ private fun extractDomain(url: String, siteFallback: String): String {
     }
 }
 
+private fun normalizeDashboardDate(raw: String): String? {
+    val clean = raw.trim()
+    if (Regex("""^\d{4}-\d{2}-\d{2}""").containsMatchIn(clean)) return clean.take(10)
+    val patterns = listOf("d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy", "MMMM d, yyyy")
+    for (pattern in patterns) {
+        val parsed = runCatching {
+            SimpleDateFormat(pattern, Locale.UK).parse(clean)
+        }.getOrNull()
+        if (parsed != null) return SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(parsed)
+    }
+    return null
+}
+
 private fun formatIntelBaseDate(raw: String): String {
-    val clean = raw.trim().take(10)
+    val clean = normalizeDashboardDate(raw) ?: raw.trim().take(10)
     return runCatching {
         val parser = SimpleDateFormat("yyyy-MM-dd", Locale.UK)
         val parsed = parser.parse(clean)

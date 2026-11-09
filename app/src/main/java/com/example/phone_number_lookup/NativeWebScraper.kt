@@ -19,14 +19,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
+import java.io.File
 import kotlin.coroutines.resume
 
 data class InAppBrowserRequest(
     val url: String,
     val title: String = "In-App OSINT Viewer"
-)
+)object NativeWebScraper {
 
-object NativeWebScraper {
+    private const val INTELBASE_CACHE_PREFIX = "intelbase_live_"
+    private const val INTELBASE_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
 
     @Volatile
     private var appContext: Context? = null
@@ -43,6 +45,41 @@ object NativeWebScraper {
     fun init(context: Context) {
         appContext = context.applicationContext
     }
+
+    // The signed-in in-app page is the only source of IntelBase's real header. Persist that
+    // page briefly so later scans do not fall back to the unauthenticated demo page.
+    fun cacheIntelBasePage(email: String, html: String) {
+        val ctx = appContext ?: return
+        if (html.length < 500) return
+        runCatching {
+            File(ctx.filesDir, intelBaseCacheName(email)).writeText(html)
+        }
+    }
+
+    fun hasFreshIntelBasePage(email: String): Boolean {
+        val ctx = appContext ?: return false
+        val file = File(ctx.filesDir, intelBaseCacheName(email))
+        return file.isFile &&
+            System.currentTimeMillis() - file.lastModified() <= INTELBASE_CACHE_TTL_MS
+    }
+
+    private fun loadCachedIntelBasePage(email: String): String? {
+        val ctx = appContext ?: return null
+        return runCatching {
+            val file = File(ctx.filesDir, intelBaseCacheName(email))
+            if (!file.isFile ||
+                System.currentTimeMillis() - file.lastModified() > INTELBASE_CACHE_TTL_MS
+            ) {
+                return@runCatching null
+            }
+            file.readText().takeIf {
+                it.length > 500 && it.contains(email, ignoreCase = true)
+            }
+        }.getOrNull()
+    }
+
+    private fun intelBaseCacheName(email: String): String =
+        INTELBASE_CACHE_PREFIX + Integer.toHexString(email.trim().lowercase().hashCode()) + ".html"
 
     fun openInApp(url: String, title: String = "In-App OSINT Viewer") {
         _browserRequest.value = InAppBrowserRequest(url = url, title = title)
@@ -116,20 +153,71 @@ object NativeWebScraper {
      * Proactively queries IntelBase in an offscreen WebView, auto-fills the email input,
      * waits for the Google & Play Games cards to render, and parses the full DOM.
      */
-    suspend fun harvestIntelBaseOrMapsContributor(email: String): GoogleAccountMetadata? = withContext(Dispatchers.IO) {
+    suspend fun harvestIntelBaseOrMapsContributor(
+        email: String,
+        expectedName: String? = null
+    ): GoogleAccountMetadata? = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
         val encodedEmail = ScanHttp.encode(cleanEmail)
         val targetUrl = "https://intelbase.is/?q=$encodedEmail"
 
-        val html = fetchRenderedHtml(
-            url = targetUrl,
-            waitAfterLoadMs = 7_500L,
-            timeoutMs = 16_000L,
-            autoFillQuery = cleanEmail
-        ) ?: return@withContext null
+        // Reuse an already-captured, target-matching IntelBase page first. The in-app lookup
+        // often has a signed-in session with richer data than a fresh offscreen fetch.
+        val liveCapture = lastCapturedHtml.value
+            ?.takeIf { (url, html) ->
+                url.contains("intelbase.is", ignoreCase = true) &&
+                    html.contains(cleanEmail, ignoreCase = true)
+            }
+        val cachedPage = liveCapture
+            ?: loadCachedIntelBasePage(cleanEmail)?.let { html ->
+                "https://intelbase.is/?q=$encodedEmail" to html
+            }
+        val cachedParsed = cachedPage
+            ?.let { (_, html) ->
+                GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+                    html = html,
+                    targetEmail = cleanEmail,
+                    expectedName = expectedName
+                )
+            }
 
-        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(html, targetEmail = cleanEmail)
-        if (parsed.gaiaId != null || parsed.fullName != null || parsed.reviews.isNotEmpty() || parsed.playGamesUsername != null) {
+        val html = if (cachedParsed?.hasProfileIdentity == true ||
+            cachedParsed?.playGamesUsername != null ||
+            cachedParsed?.firstSeenDate != null ||
+            cachedParsed?.lastSeenDate != null
+        ) {
+            null
+        } else {
+            fetchRenderedHtml(
+                url = targetUrl,
+                waitAfterLoadMs = 7_500L,
+                timeoutMs = 16_000L,
+                autoFillQuery = cleanEmail
+            )
+        }
+
+        val parsed = cachedParsed
+            ?.takeIf {
+                it.hasProfileIdentity || it.playGamesUsername != null || it.reviews.isNotEmpty() ||
+                    it.firstSeenDate != null || it.lastSeenDate != null
+            }
+            ?: html?.let {
+                GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+                    html = it,
+                    targetEmail = cleanEmail,
+                    expectedName = expectedName
+                )
+            }
+            ?: return@withContext null
+
+        if (parsed.gaiaId != null || parsed.fullName != null || parsed.reviews.isNotEmpty() ||
+            parsed.photos.isNotEmpty() || parsed.playGamesUsername != null ||
+            parsed.firstSeenDate != null || parsed.lastSeenDate != null
+        ) {
+            html?.takeIf {
+                parsed.gaiaId != null || parsed.playGamesUsername != null ||
+                    parsed.firstSeenDate != null || parsed.lastSeenDate != null
+            }?.let { cacheIntelBasePage(cleanEmail, it) }
             GoogleMetadataExtractor.finalizeMetadata(
                 GoogleAccountMetadata(
                     email = cleanEmail,
@@ -137,6 +225,7 @@ object NativeWebScraper {
                     fullName = parsed.fullName,
                     avatarUrl = parsed.avatarUrl,
                     profileUrl = parsed.profileUrl ?: parsed.gaiaId?.let { "https://www.google.com/maps/contrib/$it" },
+                    firstSeen = parsed.firstSeenDate,
                     lastUpdated = parsed.lastSeenDate,
                     mapsContributorLevel = parsed.levelLabel,
                     totalReviewsCount = parsed.reviewsCount,
@@ -147,10 +236,13 @@ object NativeWebScraper {
                     playGamesUsername = parsed.playGamesUsername,
                     playGamesId = parsed.playGamesId,
                     playGamesTitle = parsed.playGamesTitle,
+                    playGamesAvatarUrl = parsed.playGamesAvatarUrl,
+                    playGamesBannerUrl = parsed.playGamesBannerUrl,
                     playGamesLastGame = parsed.playGamesLastGame,
                     playGamesLastActive = parsed.playGamesLastActive,
                     playGamesLastLevelUp = parsed.playGamesLastLevelUp,
-                    playGamesLevel = parsed.playGamesLevel
+                    playGamesLevel = parsed.playGamesLevel,
+                    playGamesXp = parsed.playGamesXp
                 )
             )
         } else {

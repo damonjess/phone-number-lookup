@@ -343,14 +343,21 @@ object EmailAttributionEngine {
                 hintNames = discoveredRealNames,
                 hintLocations = discoveredLocations
             )
-            if (extracted.gaiaId == null || extracted.reviews.isEmpty()) {
-                val harvested = NativeWebScraper.harvestIntelBaseOrMapsContributor(clean)
+            if (extracted.gaiaId == null || extracted.reviews.isEmpty() ||
+                extracted.firstSeen == null || extracted.lastUpdated == null ||
+                NativeWebScraper.hasFreshIntelBasePage(clean)
+            ) {
+                val harvested = NativeWebScraper.harvestIntelBaseOrMapsContributor(
+                    clean,
+                    expectedName = discoveredRealNames.firstOrNull()
+                )
                 if (harvested != null) {
                     extracted.copy(
                         gaiaId = harvested.gaiaId ?: extracted.gaiaId,
                         fullName = harvested.fullName ?: extracted.fullName,
                         avatarUrl = harvested.avatarUrl ?: extracted.avatarUrl,
                         profileUrl = harvested.profileUrl ?: extracted.profileUrl,
+                        firstSeen = harvested.firstSeen ?: extracted.firstSeen,
                         lastUpdated = harvested.lastUpdated ?: extracted.lastUpdated,
                         reviews = (harvested.reviews + extracted.reviews).distinctBy { it.title.lowercase() },
                         photos = (harvested.photos + extracted.photos).distinctBy { it.url.substringBefore('=') },
@@ -358,10 +365,13 @@ object EmailAttributionEngine {
                         playGamesUsername = harvested.playGamesUsername ?: extracted.playGamesUsername,
                         playGamesId = harvested.playGamesId ?: extracted.playGamesId,
                         playGamesTitle = harvested.playGamesTitle ?: extracted.playGamesTitle,
+                        playGamesAvatarUrl = harvested.playGamesAvatarUrl ?: extracted.playGamesAvatarUrl,
+                        playGamesBannerUrl = harvested.playGamesBannerUrl ?: extracted.playGamesBannerUrl,
                         playGamesLastGame = harvested.playGamesLastGame ?: extracted.playGamesLastGame,
                         playGamesLastActive = harvested.playGamesLastActive ?: extracted.playGamesLastActive,
                         playGamesLastLevelUp = harvested.playGamesLastLevelUp ?: extracted.playGamesLastLevelUp,
-                        playGamesLevel = harvested.playGamesLevel ?: extracted.playGamesLevel
+                        playGamesLevel = harvested.playGamesLevel ?: extracted.playGamesLevel,
+                        playGamesXp = harvested.playGamesXp ?: extracted.playGamesXp
                     )
                 } else {
                     extracted

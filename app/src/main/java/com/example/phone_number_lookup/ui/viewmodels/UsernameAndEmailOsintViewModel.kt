@@ -146,14 +146,28 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
     init {
         viewModelScope.launch(Dispatchers.IO) {
             com.example.phone_number_lookup.NativeWebScraper.lastCapturedHtml.collect { pair ->
-                val (_, html) = pair ?: return@collect
+                val (url, html) = pair ?: return@collect
+                val isIntelBase = url.contains("intelbase.is", ignoreCase = true)
+                val isMapsContrib = url.contains("google.com/maps/contrib", ignoreCase = true)
+                if (!isIntelBase && !isMapsContrib) return@collect
                 val currentAttr = _uiState.value.attributionReport ?: return@collect
+                if (isIntelBase && !html.contains(currentAttr.email, ignoreCase = true)) return@collect
                 val parsed = com.example.phone_number_lookup.GoogleMetadataExtractor.parseIntelBaseOrContribDom(
                     html = html,
                     targetEmail = currentAttr.email,
                     expectedName = currentAttr.namesFound.firstOrNull()?.value
                 )
-                if (parsed.gaiaId != null || parsed.reviews.isNotEmpty() || parsed.photos.isNotEmpty()) {
+                val hasIntelBaseData = parsed.gaiaId != null || parsed.reviews.isNotEmpty() ||
+                    parsed.photos.isNotEmpty() || parsed.playGamesUsername != null ||
+                    parsed.playGamesId != null || parsed.firstSeenDate != null ||
+                    parsed.lastSeenDate != null
+                if (hasIntelBaseData) {
+                    if (isIntelBase) {
+                        com.example.phone_number_lookup.NativeWebScraper.cacheIntelBasePage(
+                            currentAttr.email,
+                            html
+                        )
+                    }
                     val existingGoogle = currentAttr.googleMetadata
                         ?: com.example.phone_number_lookup.GoogleAccountMetadata(email = currentAttr.email)
                     val updatedGoogle = com.example.phone_number_lookup.GoogleMetadataExtractor.finalizeMetadata(
@@ -162,14 +176,24 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                             fullName = parsed.fullName ?: existingGoogle.fullName,
                             avatarUrl = parsed.avatarUrl ?: existingGoogle.avatarUrl,
                             profileUrl = parsed.profileUrl ?: existingGoogle.profileUrl,
+                            firstSeen = parsed.firstSeenDate ?: existingGoogle.firstSeen,
                             lastUpdated = parsed.lastSeenDate ?: existingGoogle.lastUpdated,
                             totalReviewsCount = parsed.reviewsCount ?: existingGoogle.totalReviewsCount,
                             totalRatingsCount = parsed.ratingsCount ?: existingGoogle.totalRatingsCount,
                             totalPhotosCount = parsed.photosCount ?: existingGoogle.totalPhotosCount,
                             totalAnswersCount = parsed.answersCount ?: existingGoogle.totalAnswersCount,
                             totalQaCount = parsed.qaCount ?: existingGoogle.totalQaCount,
+                            mapsContributorLevel = parsed.levelLabel ?: existingGoogle.mapsContributorLevel,
                             reviews = (parsed.reviews + existingGoogle.reviews).distinctBy { it.title.lowercase() },
-                            photos = (parsed.photos + existingGoogle.photos).distinctBy { it.url.substringBefore('=') }
+                            photos = (parsed.photos + existingGoogle.photos).distinctBy { it.url.substringBefore('=') },
+                            playGamesUsername = parsed.playGamesUsername ?: existingGoogle.playGamesUsername,
+                            playGamesId = parsed.playGamesId ?: existingGoogle.playGamesId,
+                            playGamesTitle = parsed.playGamesTitle ?: existingGoogle.playGamesTitle,
+                            playGamesLastGame = parsed.playGamesLastGame ?: existingGoogle.playGamesLastGame,
+                            playGamesLastActive = parsed.playGamesLastActive ?: existingGoogle.playGamesLastActive,
+                            playGamesLastLevelUp = parsed.playGamesLastLevelUp ?: existingGoogle.playGamesLastLevelUp,
+                            playGamesLevel = parsed.playGamesLevel ?: existingGoogle.playGamesLevel,
+                            playGamesXp = parsed.playGamesXp ?: existingGoogle.playGamesXp
                         )
                     )
                     val extraLocations = updatedGoogle.reviews.mapNotNull { rev ->
@@ -439,8 +463,17 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
                 val commentReport = commentsDef.await()
                 if (scans.isCurrent(active)) {
+                    val report = commentReport ?: GoogleCommentReport(
+                        email = target,
+                        handle = target.substringBefore('@'),
+                        googleDirectStatus = "Free comment scan returned no data. Open a free search below.",
+                        dorkLinks = GoogleCommentScraper.buildCommentDorkLinks(
+                            target,
+                            target.substringBefore('@')
+                        )
+                    )
                     _uiState.update {
-                        it.copy(googleCommentReport = commentReport, isCommentScanning = false)
+                        it.copy(googleCommentReport = report, isCommentScanning = false)
                     }
                 }
             }

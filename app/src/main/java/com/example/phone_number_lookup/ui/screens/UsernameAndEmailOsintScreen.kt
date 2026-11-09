@@ -69,7 +69,6 @@ import com.example.phone_number_lookup.ui.components.EmailLinkedAccountsSection
 import com.example.phone_number_lookup.ui.components.EmailProfileStatsRow
 import com.example.phone_number_lookup.ui.components.EmailProfileSummaryCard
 import com.example.phone_number_lookup.ui.components.EnrichedProfilesSection
-import com.example.phone_number_lookup.ui.components.GoogleCommentsSection
 import com.example.phone_number_lookup.ui.components.IssuesSection
 import com.example.phone_number_lookup.ui.components.LoadingRow
 import com.example.phone_number_lookup.ui.components.Notice
@@ -458,16 +457,9 @@ fun UsernameAndEmailOsintScreen(
                         googleMetadata = effectiveGoogle,
                         enrichedProfiles = uiState.enrichedProfiles,
                         firstSeen = resolvedFirstSeen,
-                        lastSeen = resolvedLastSeen
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // 2. Scraped Google & Public Web Comments
-                    GoogleCommentsSection(
-                        report = uiState.googleCommentReport,
-                        isLoading = uiState.isCommentScanning,
-                        onOpenUrl = { openUrl(context, it) },
-                        modifier = Modifier.padding(vertical = 6.dp)
+                        lastSeen = resolvedLastSeen,
+                        googleCommentReport = uiState.googleCommentReport,
+                        isCommentScanning = uiState.isCommentScanning
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 

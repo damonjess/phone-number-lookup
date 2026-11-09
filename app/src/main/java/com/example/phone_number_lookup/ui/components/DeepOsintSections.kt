@@ -635,6 +635,8 @@ fun GoogleCommentsSection(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showAllComments by remember(report) { mutableStateOf(false) }
+
     if (report == null && !isLoading) return
 
     Column(
@@ -642,18 +644,30 @@ fun GoogleCommentsSection(
         verticalArrangement = Arrangement.spacedBy(Space.md)
     ) {
         OsintCardContainer(
-            title = "GOOGLE & PUBLIC WEB COMMENTS SCRAPED",
-            badge = if (isLoading && report == null) "SCANNING…" else "${report?.comments?.size ?: 0} FOUND",
+            title = "GOOGLE & PUBLIC WEB COMMENTS",
+            badge = when {
+                isLoading && report == null -> "SCANNING…"
+                report != null -> "${report.comments.size} FOUND · FREE"
+                else -> "FREE"
+            },
             tone = Tone.ACCENT
         ) {
             if (isLoading && report == null) {
-                LoadingRow("Scraping Google Search, Google Maps Reviews, Reddit, GitHub, HackerNews & forums for comments…")
+                LoadingRow("Scraping free Google, Reddit, HackerNews, GitHub & StackOverflow comment indexes…")
             } else if (report != null) {
                 Notice(report.googleDirectStatus, tone = if (report.comments.isNotEmpty()) Tone.ACCENT else Tone.INFO)
+                Text(
+                    text = "Free sources: Google Search, Reddit, Hacker News, GitHub, Stack Overflow — no API key required.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
 
                 if (report.comments.isNotEmpty()) {
+                    val visibleComments = if (showAllComments) report.comments else report.comments.take(5)
                     Spacer(Modifier.height(6.dp))
-                    report.comments.take(35).forEachIndexed { idx, hit ->
+                    visibleComments.forEachIndexed { idx, hit ->
                         if (idx > 0) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(vertical = 8.dp),
@@ -662,13 +676,16 @@ fun GoogleCommentsSection(
                         }
                         CommentHitBlock(hit = hit, onClick = { onOpenUrl(hit.url) })
                     }
-                    if (report.comments.size > 35) {
+                    if (report.comments.size > 5) {
                         Text(
-                            text = "+ ${report.comments.size - 35} more comments included in PDF export",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = if (showAllComments) "Show fewer comments" else "Show all ${report.comments.size} comments",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
                             softWrap = true,
-                            modifier = Modifier.padding(top = 6.dp)
+                            modifier = Modifier
+                                .padding(top = 8.dp)
+                                .clickable { showAllComments = !showAllComments }
                         )
                     }
                 }
@@ -677,8 +694,8 @@ fun GoogleCommentsSection(
 
         if (report != null && report.dorkLinks.isNotEmpty()) {
             DorkLauncherCard(
-                title = "Live Google Comment & Review Dorks",
-                subtitle = "Open targeted Google comment searches directly in your browser",
+                title = "Free Google Comment & Review Searches",
+                subtitle = "Open targeted public comment searches directly in your browser",
                 dorks = report.dorkLinks
             )
         }
