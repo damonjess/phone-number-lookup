@@ -201,14 +201,35 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                             com.example.phone_number_lookup.AttributedValue("${rev.address}, United Kingdom", "Google")
                         } else null
                     }
+                    val mapsCommentHits = com.example.phone_number_lookup.GoogleCommentScraper.googleMapsCommentHits(updatedGoogle)
                     _uiState.update { state ->
+                        val existingComments = state.googleCommentReport
+                        val updatedCommentReport = if (mapsCommentHits.isNotEmpty()) {
+                            val baseReport = existingComments ?: com.example.phone_number_lookup.GoogleCommentReport(
+                                email = currentAttr.email,
+                                handle = currentAttr.email.substringBefore('@'),
+                                dorkLinks = com.example.phone_number_lookup.GoogleCommentScraper.buildCommentDorkLinks(
+                                    currentAttr.email,
+                                    currentAttr.email.substringBefore('@')
+                                )
+                            )
+                            val mergedList = (mapsCommentHits + baseReport.comments)
+                                .distinctBy { "${it.url.lowercase()}|${it.commentSnippet.lowercase()}" }
+                            baseReport.copy(
+                                comments = mergedList,
+                                googleDirectStatus = "Loaded ${mapsCommentHits.size} Google Maps review(s) & ${mergedList.size} total public comment(s)"
+                            )
+                        } else {
+                            existingComments
+                        }
                         state.copy(
                             attributionReport = currentAttr.copy(
                                 googleMetadata = updatedGoogle,
                                 locationsFound = (currentAttr.locationsFound + extraLocations)
                                     .distinctBy { it.value.lowercase().trim() }
                             ),
-                            googleMetadata = updatedGoogle
+                            googleMetadata = updatedGoogle,
+                            googleCommentReport = updatedCommentReport
                         )
                     }
                 }
@@ -298,7 +319,13 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
     }
 
     private fun runUsernameScan(target: String, depth: Int, mode: PythonToolMode, token: Int) {
-        _uiState.update { it.copy(isLiveScanning = true, isEnrichingIdentity = true) }
+        _uiState.update {
+            it.copy(
+                isLiveScanning = true,
+                isEnrichingIdentity = true,
+                isCommentScanning = true
+            )
+        }
 
         scans.start(token) { active ->
             val limit = UsernameScanner.limitForDepth(depth)
@@ -309,7 +336,8 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     _uiState.update {
                         it.copy(
                             liveError = "Embedded Python scan failed: ${e.message ?: "unknown error"}",
-                            isLiveScanning = false
+                            isLiveScanning = false,
+                            isCommentScanning = false
                         )
                     }
                 }
@@ -351,16 +379,31 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                         OpenWebOsintScraper.scrapeAll(listOf(target))
                     }.getOrNull()
                 }
+                val commentsDef = async {
+                    val dossiers = dossiersDef.await()
+                    val names = dossiers.mapNotNull { it.displayName }.distinct()
+                    val locs = dossiers.mapNotNull { it.location }.distinct()
+                    runCatching {
+                        GoogleCommentScraper.scrapeForUsername(
+                            username = target,
+                            knownDisplayNames = names,
+                            knownLocations = locs
+                        )
+                    }.getOrNull()
+                }
 
                 val dossiers = dossiersDef.await()
                 val webMentions = webMentionsDef.await()
+                val commentReport = commentsDef.await()
 
                 if (!scans.isCurrent(active)) return@coroutineScope
 
                 _uiState.update { state ->
                     state.copy(
                         enrichedProfiles = dossiers,
-                        openWebReport = webMentions
+                        openWebReport = webMentions,
+                        googleCommentReport = commentReport,
+                        isCommentScanning = false
                     )
                 }
             }
@@ -409,6 +452,26 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
             _uiState.update { updateUnifiedReport(it.copy(attributionReport = attribution, isAttributionScanning = false)) }
 
+            val attributionGoogle = attribution.googleMetadata
+            if (attributionGoogle != null) {
+                val initialMapsComments = GoogleCommentScraper.googleMapsCommentHits(attributionGoogle)
+                _uiState.update { state ->
+                    val provisionalReport = if (initialMapsComments.isNotEmpty() && state.googleCommentReport == null) {
+                        GoogleCommentReport(
+                            email = target,
+                            handle = target.substringBefore('@'),
+                            comments = initialMapsComments,
+                            googleDirectStatus = "Loaded ${initialMapsComments.size} Google Maps review(s); scanning web comments…",
+                            dorkLinks = GoogleCommentScraper.buildCommentDorkLinks(target, target.substringBefore('@'))
+                        )
+                    } else state.googleCommentReport
+                    state.copy(
+                        googleMetadata = attributionGoogle,
+                        googleCommentReport = provisionalReport
+                    )
+                }
+            }
+
             val cur = _uiState.value
             mergeIntoAttribution(
                 extraPhones = cur.openWebReport?.extractedPhones.orEmpty() +
@@ -416,22 +479,58 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 extraLocations = cur.enrichedProfiles.mapNotNull { c -> c.location?.let { AttributedValue(it, c.platform) } }
             )
 
-            val discoveredNames = _uiState.value.attributionReport?.namesFound.orEmpty().map { it.value }.distinct()
-            val discoveredHandles = _uiState.value.attributionReport?.usernamesFound.orEmpty()
-                .map { it.value.removePrefix("@") }
+            val latestAttr = _uiState.value.attributionReport
+            val discoveredNames = (latestAttr?.namesFound.orEmpty().map { it.value } +
+                _uiState.value.enrichedProfiles.mapNotNull { it.displayName })
                 .distinct()
-            val discoveredLocations = _uiState.value.attributionReport?.locationsFound.orEmpty().map { it.value }.distinct()
+            val discoveredHandles = (latestAttr?.usernamesFound.orEmpty().map { it.value.removePrefix("@") } +
+                latestAttr?.profileLinks.orEmpty().map { it.handle.removePrefix("@") } +
+                _uiState.value.enrichedProfiles.map { it.handle.removePrefix("@") })
+                .filter { it.isNotBlank() }
+                .distinct()
+            val discoveredLocations = latestAttr?.locationsFound.orEmpty().map { it.value }.distinct()
 
             coroutineScope {
                 val metaDef = async {
                     try {
-                        GoogleMetadataExtractor.extract(
+                        val extracted = GoogleMetadataExtractor.extract(
                             email = target,
                             hintNames = discoveredNames,
                             hintLocations = discoveredLocations
                         )
+                        val base = attributionGoogle
+                        if (base != null) {
+                            GoogleMetadataExtractor.finalizeMetadata(
+                                extracted.copy(
+                                    gaiaId = base.gaiaId ?: extracted.gaiaId,
+                                    fullName = base.fullName ?: extracted.fullName,
+                                    avatarUrl = base.avatarUrl ?: extracted.avatarUrl,
+                                    profileUrl = base.profileUrl ?: extracted.profileUrl,
+                                    firstSeen = base.firstSeen ?: extracted.firstSeen,
+                                    lastUpdated = base.lastUpdated ?: extracted.lastUpdated,
+                                    totalReviewsCount = base.totalReviewsCount ?: extracted.totalReviewsCount,
+                                    totalRatingsCount = base.totalRatingsCount ?: extracted.totalRatingsCount,
+                                    totalPhotosCount = base.totalPhotosCount ?: extracted.totalPhotosCount,
+                                    totalAnswersCount = base.totalAnswersCount ?: extracted.totalAnswersCount,
+                                    totalQaCount = base.totalQaCount ?: extracted.totalQaCount,
+                                    mapsContributorLevel = base.mapsContributorLevel ?: extracted.mapsContributorLevel,
+                                    reviews = (base.reviews + extracted.reviews).distinctBy { it.title.lowercase() },
+                                    photos = (base.photos + extracted.photos).distinctBy { it.url.substringBefore('=') },
+                                    playGamesUsername = base.playGamesUsername ?: extracted.playGamesUsername,
+                                    playGamesId = base.playGamesId ?: extracted.playGamesId,
+                                    playGamesTitle = base.playGamesTitle ?: extracted.playGamesTitle,
+                                    playGamesLastGame = base.playGamesLastGame ?: extracted.playGamesLastGame,
+                                    playGamesLastActive = base.playGamesLastActive ?: extracted.playGamesLastActive,
+                                    playGamesLastLevelUp = base.playGamesLastLevelUp ?: extracted.playGamesLastLevelUp,
+                                    playGamesLevel = base.playGamesLevel ?: extracted.playGamesLevel,
+                                    playGamesXp = base.playGamesXp ?: extracted.playGamesXp
+                                )
+                            )
+                        } else {
+                            extracted
+                        }
                     } catch (e: Exception) {
-                        GoogleMetadataReport(
+                        attributionGoogle ?: GoogleMetadataReport(
                             email = target,
                             accountStatus = "Google account status is unknown",
                             error = "Public calendar check failed: ${e.message ?: "unknown error"}"
@@ -440,20 +539,29 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 }
 
                 val commentsDef = async {
+                    val resolvedMeta = metaDef.await()
                     runCatching {
                         GoogleCommentScraper.scrapeForEmail(
                             email = target,
                             knownDisplayNames = discoveredNames,
                             knownHandles = discoveredHandles,
-                            knownLocations = discoveredLocations
+                            knownLocations = discoveredLocations,
+                            knownGoogleMetadata = resolvedMeta
                         )
                     }.getOrNull()
                 }
 
                 val meta = metaDef.await()
                 if (scans.isCurrent(active)) {
-                    _uiState.update {
-                        it.copy(googleMetadata = meta, isGoogleMetadataScanning = false)
+                    _uiState.update { state ->
+                        val updatedAttr = state.attributionReport?.copy(googleMetadata = meta)
+                        updateUnifiedReport(
+                            state.copy(
+                                attributionReport = updatedAttr,
+                                googleMetadata = meta,
+                                isGoogleMetadataScanning = false
+                            )
+                        )
                     }
                     mergeIntoAttribution(
                         extraLocations = meta.mappedLocations.map { AttributedValue(it, "Google Maps") },
@@ -463,14 +571,27 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
                 val commentReport = commentsDef.await()
                 if (scans.isCurrent(active)) {
-                    val report = commentReport ?: GoogleCommentReport(
+                    val rawReport = commentReport ?: GoogleCommentReport(
                         email = target,
                         handle = target.substringBefore('@'),
                         googleDirectStatus = "Free comment scan returned no data. Open a free search below.",
                         dorkLinks = GoogleCommentScraper.buildCommentDorkLinks(
                             target,
-                            target.substringBefore('@')
+                            discoveredHandles.ifEmpty { listOf(target.substringBefore('@')) },
+                            discoveredNames
                         )
+                    )
+                    val mapsComments = GoogleCommentScraper.googleMapsCommentHits(meta)
+                    val mergedComments = (mapsComments + rawReport.comments)
+                        .distinctBy { "${it.url.lowercase()}|${it.commentSnippet.lowercase()}" }
+                    val status = if (rawReport.comments.isEmpty() && mergedComments.isNotEmpty()) {
+                        "Loaded ${mapsComments.size} Google Maps review(s) from the public contributor profile."
+                    } else {
+                        rawReport.googleDirectStatus
+                    }
+                    val report = rawReport.copy(
+                        comments = mergedComments,
+                        googleDirectStatus = status
                     )
                     _uiState.update {
                         it.copy(googleCommentReport = report, isCommentScanning = false)

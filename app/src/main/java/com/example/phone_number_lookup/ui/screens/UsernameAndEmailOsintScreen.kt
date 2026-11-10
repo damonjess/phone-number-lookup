@@ -69,6 +69,7 @@ import com.example.phone_number_lookup.ui.components.EmailLinkedAccountsSection
 import com.example.phone_number_lookup.ui.components.EmailProfileStatsRow
 import com.example.phone_number_lookup.ui.components.EmailProfileSummaryCard
 import com.example.phone_number_lookup.ui.components.EnrichedProfilesSection
+import com.example.phone_number_lookup.ui.components.GoogleCommentsSection
 import com.example.phone_number_lookup.ui.components.IssuesSection
 import com.example.phone_number_lookup.ui.components.LoadingRow
 import com.example.phone_number_lookup.ui.components.Notice
@@ -256,6 +257,16 @@ fun UsernameAndEmailOsintScreen(
                         onOpenUrl = { openUrl(context, it) },
                     )
                     Spacer(Modifier.height(16.dp))
+
+                    if (uiState.googleCommentReport != null || uiState.isCommentScanning) {
+                        GoogleCommentsSection(
+                            report = uiState.googleCommentReport,
+                            isLoading = uiState.isCommentScanning,
+                            onOpenUrl = { openUrl(context, it) },
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
 
                     if (uiState.enrichedProfiles.isNotEmpty()) {
                         EnrichedProfilesSection(

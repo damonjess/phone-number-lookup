@@ -60,24 +60,27 @@ data class EmailAttributionReport(
 ) {
     fun firstSeen(breachReport: BreachReport? = null): String? {
         if (firstSeen != null) return firstSeen
-        val allDates = (timeline.map { it.date } +
+        val allDates = timeline.map { it.date } +
             breachReport?.details.orEmpty().mapNotNull { it.breachDate } +
             breachReport?.breachNames.orEmpty().mapNotNull { name ->
                 Regex("""\b(20\d{2}(?:-\d{2}-\d{2})?)\b""").find(name)?.groupValues?.get(1)
-            })
-            .mapNotNull { it.takeIf { d -> d.matches(Regex("\\d{4}.*")) } }
-        return allDates.minOrNull()
+            }
+        return allDates.mapNotNull { raw ->
+            EmailAttributionEngine.emailDateSortKey(raw)?.let { key -> raw to key }
+        }.minByOrNull { it.second }?.first
     }
 
     fun lastSeen(breachReport: BreachReport? = null): String? {
         if (lastSeen != null) return lastSeen
         val githubLatest = timeline.filter { it.source.equals("GitHub", ignoreCase = true) }
-            .maxByOrNull { it.date }?.date?.take(10)
-        val activeDates = timeline.filterNot { it.label == "Compromised in Stealer Log" }
-            .mapNotNull { it.date.takeIf { d -> d.matches(Regex("\\d{4}.*")) } }
-        val recentActivityDate = activeDates.maxOrNull()
+            .maxByOrNull { EmailAttributionEngine.emailDateSortKey(it.date) ?: "" }
+            ?.date?.take(10)
+        val recentActivityDate = timeline.filterNot { it.label == "Compromised in Stealer Log" }
+            .maxByOrNull { EmailAttributionEngine.emailDateSortKey(it.date) ?: "" }
+            ?.date
 
-        return listOfNotNull(githubLatest, recentActivityDate).maxOrNull()
+        return listOfNotNull(githubLatest, recentActivityDate)
+            .maxByOrNull { EmailAttributionEngine.emailDateSortKey(it) ?: "" }
     }
 
     val hasData: Boolean
@@ -1260,6 +1263,68 @@ object EmailAttributionEngine {
             }
         }
         return clean
+    }
+
+    private val OSINT_MONTH_NUMBERS = mapOf(
+        "jan" to "01", "january" to "01",
+        "feb" to "02", "february" to "02",
+        "mar" to "03", "march" to "03",
+        "apr" to "04", "april" to "04",
+        "may" to "05",
+        "jun" to "06", "june" to "06",
+        "jul" to "07", "july" to "07",
+        "aug" to "08", "august" to "08",
+        "sep" to "09", "sept" to "09", "september" to "09",
+        "oct" to "10", "october" to "10",
+        "nov" to "11", "november" to "11",
+        "dec" to "12", "december" to "12"
+    )
+
+    /**
+     * Sort key for OSINT dates found in breach catalogues and timelines. Full dates use
+     * ISO form; month-only and year-only values keep deterministic placeholder suffixes so
+     * "2025" still compares after "24 Jun 2021".
+     */
+    internal fun emailDateSortKey(raw: String?): String? {
+        var clean = raw?.trim()
+            ?.removePrefix("Edited ")
+            ?.removePrefix("edited ")
+            ?.trim() ?: return null
+        if (clean.isEmpty()) return null
+        clean = normalizeDateToIso(clean)
+
+        Regex("""^(\d{4})-(\d{1,2})-(\d{1,2})""").find(clean)?.let {
+            val year = it.groupValues[1]
+            val month = it.groupValues[2].toIntOrNull() ?: return null
+            val day = it.groupValues[3].toIntOrNull() ?: return null
+            if (month !in 1..12 || day !in 1..31) return null
+            return "$year-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}"
+        }
+        Regex("""^(\d{4})-(\d{1,2})$""").find(clean)?.let {
+            val month = it.groupValues[2].toIntOrNull() ?: return null
+            if (month !in 1..12) return null
+            return "${it.groupValues[1]}-${month.toString().padStart(2, '0')}-00"
+        }
+        Regex("""^(\d{4})$""").find(clean)?.let { return "${it.groupValues[1]}-00-00" }
+
+        Regex("""^(\d{1,2})[,\s]+([A-Za-z]{3,9})[,\s]+(\d{4})$""").find(clean)?.let {
+            return textDateKey(it.groupValues[1], it.groupValues[2], it.groupValues[3])
+        }
+        Regex("""^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$""").find(clean)?.let {
+            return textDateKey(it.groupValues[2], it.groupValues[1], it.groupValues[3])
+        }
+        Regex("""^([A-Za-z]{3,9})\s+(\d{4})$""").find(clean)?.let {
+            val month = OSINT_MONTH_NUMBERS[it.groupValues[1].lowercase()] ?: return null
+            return "${it.groupValues[2]}-$month-00"
+        }
+        return null
+    }
+
+    private fun textDateKey(dayRaw: String, monthRaw: String, yearRaw: String): String? {
+        val day = dayRaw.toIntOrNull() ?: return null
+        val month = OSINT_MONTH_NUMBERS[monthRaw.lowercase()] ?: return null
+        if (day !in 1..31 || !Regex("""^\d{4}$""").matches(yearRaw)) return null
+        return "$yearRaw-$month-${day.toString().padStart(2, '0')}"
     }
 
     internal fun buildCompleteTimelineAndBounds(

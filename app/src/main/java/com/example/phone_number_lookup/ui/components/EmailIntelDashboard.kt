@@ -305,7 +305,7 @@ fun EmailIntelDashboard(
             }
         }
         list.distinctBy { "${it.date}|${it.label.lowercase()}|${it.source.lowercase()}" }
-            .sortedByDescending { it.date }
+            .sortedByDescending { EmailAttributionEngine.emailDateSortKey(it.date) ?: it.date }
     }
 
     val computedFirstSeen = remember(attribution, breachReport, allTimeline, effectiveGoogle) {
@@ -314,15 +314,36 @@ fun EmailIntelDashboard(
             ?: allTimeline.lastOrNull()?.date?.let { formatIntelBaseDate(it) }
     }
     val computedLastSeen = remember(attribution, breachReport, allTimeline, effectiveGoogle) {
-        // IntelBase's own Last Seen header is authoritative for this banner. Only fall back
-        // to Google Maps/Play Games/attribution dates when that header is unavailable.
+        // IntelBase's own Last Seen header is authoritative for this banner. Otherwise use the
+        // newest date across Play Games, attribution and the merged breach timeline, so the
+        // banner stays consistent with the Activity Timeline section below it.
         effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
-            ?: listOfNotNull(
+            ?: (listOfNotNull(
                 effectiveGoogle?.playGamesLastActive,
                 attribution?.lastSeen(breachReport)
-            ).mapNotNull { normalizeDashboardDate(it) }.maxOrNull()?.let { formatIntelBaseDate(it) }
-            ?: allTimeline.firstOrNull()?.date?.let { formatIntelBaseDate(it) }
+            ) + allTimeline.map { it.date })
+                .mapNotNull { normalizeDashboardDate(it) }
+                .maxOrNull()
+                ?.let { formatIntelBaseDate(it) }
     }
+
+    val identityNames = remember(attribution, effectiveGoogle) {
+        val rawList = mutableListOf<AttributedValue>()
+        effectiveGoogle?.fullName?.let { rawList += AttributedValue(it, "Google") }
+        attribution?.namesFound?.let { rawList += it }
+        rawList.mapNotNull { item ->
+            EmailAttributionEngine.sanitizePersonName(item.value)?.let { clean ->
+                AttributedValue(clean, item.source)
+            }
+        }.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
+    }
+    val identityUsernames = remember(attribution, effectiveGoogle) {
+        val list = mutableListOf<AttributedValue>()
+        effectiveGoogle?.playGamesUsername?.let { list += AttributedValue(it, "Google Play Games") }
+        attribution?.usernamesFound?.let { list += it }
+        list.distinctBy { it.value.lowercase() }
+    }
+    val identityPhones = attribution?.phonesFound.orEmpty().distinctBy { it.value.lowercase() }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -334,18 +355,44 @@ fun EmailIntelDashboard(
             confirmedCount = allServiceEntries.size,
             locationCount = allLocations.size,
             timelineCount = allTimeline.size,
+            namesCount = identityNames.size,
+            usernamesCount = identityUsernames.size,
+            phonesCount = identityPhones.size,
+            commentsCount = googleCommentReport?.comments.orEmpty().size,
+            breachesCount = breachReport?.breachNames.orEmpty().distinct().size,
             isLoading = isLoading,
             firstSeen = computedFirstSeen,
             lastSeen = computedLastSeen
         )
 
-        // 2. FREE GOOGLE & PUBLIC WEB COMMENTS
+        // 2. FREE GOOGLE & PUBLIC WEB COMMENTS (kept right below header so it is immediately visible)
         GoogleCommentsSection(
             report = googleCommentReport,
             isLoading = isCommentScanning,
             onOpenUrl = onOpenUrl,
             modifier = Modifier.fillMaxWidth()
         )
+
+        // 2A. RESOLVED IDENTITY MARKERS
+        if (identityNames.isNotEmpty() || identityUsernames.isNotEmpty() || identityPhones.isNotEmpty()) {
+            IntelBaseSectionCard(
+                title = "Resolved Identity Markers",
+                iconSymbol = "👤",
+                trailingBadge = "${identityNames.size + identityUsernames.size + identityPhones.size} markers"
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    identityNames.forEach { n ->
+                        IntelBaseKeyValueRow(label = "Full Name", value = n.value, source = n.source)
+                    }
+                    identityUsernames.forEach { u ->
+                        IntelBaseKeyValueRow(label = "Username / Handle", value = u.value, source = u.source)
+                    }
+                    identityPhones.forEach { p ->
+                        IntelBaseKeyValueRow(label = "Phone Number", value = p.value, source = p.source)
+                    }
+                }
+            }
+        }
 
         // 3. REGISTRATIONS ICON GRID
         if (allServiceEntries.isNotEmpty() || isLoading) {
@@ -573,44 +620,7 @@ fun EmailIntelDashboard(
             )
         }
 
-        // 7. CLEAN RESOLVED IDENTITY MARKERS (Sanitizes out Giphy/Substack page titles)
-        val cleanNames = remember(attribution, effectiveGoogle) {
-            val rawList = mutableListOf<AttributedValue>()
-            effectiveGoogle?.fullName?.let { rawList += AttributedValue(it, "Google") }
-            attribution?.namesFound?.let { rawList += it }
-            rawList.mapNotNull { item ->
-                EmailAttributionEngine.sanitizePersonName(item.value)?.let { clean ->
-                    AttributedValue(clean, item.source)
-                }
-            }.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
-        }
-        val usernames = remember(attribution, effectiveGoogle) {
-            val list = mutableListOf<AttributedValue>()
-            effectiveGoogle?.playGamesUsername?.let { list += AttributedValue(it, "Google Play Games") }
-            attribution?.usernamesFound?.let { list += it }
-            list.distinctBy { it.value.lowercase() }
-        }
-        val phones = attribution?.phonesFound.orEmpty().distinctBy { it.value.lowercase() }
-
-        if (cleanNames.isNotEmpty() || usernames.isNotEmpty() || phones.isNotEmpty()) {
-            IntelBaseSectionCard(
-                title = "Resolved Identity Markers",
-                iconSymbol = "👤",
-                trailingBadge = "${cleanNames.size + usernames.size + phones.size} markers"
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    cleanNames.forEach { n ->
-                        IntelBaseKeyValueRow(label = "Full Name", value = n.value, source = n.source)
-                    }
-                    usernames.forEach { u ->
-                        IntelBaseKeyValueRow(label = "Username / Handle", value = u.value, source = u.source)
-                    }
-                    phones.forEach { p ->
-                        IntelBaseKeyValueRow(label = "Phone Number", value = p.value, source = p.source)
-                    }
-                }
-            }
-        }
+        // 7. Resolved identity markers are rendered next to the header above.
 
         // 8. BREACH & INFOSTEALER EXPOSURES CARD
         if (breachReport != null && (breachReport.breached || breachReport.breachNames.isNotEmpty())) {
@@ -717,7 +727,12 @@ fun IntelBaseBrandHeader(
     timelineCount: Int,
     isLoading: Boolean,
     firstSeen: String? = null,
-    lastSeen: String? = null
+    lastSeen: String? = null,
+    namesCount: Int = 0,
+    usernamesCount: Int = 0,
+    phonesCount: Int = 0,
+    commentsCount: Int = 0,
+    breachesCount: Int = 0
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -830,7 +845,7 @@ fun IntelBaseBrandHeader(
                         style = MaterialTheme.typography.labelMedium
                     )
                     Text(
-                        text = "Last seen: ${lastSeen ?: "Recent"}",
+                        text = "Last seen: ${lastSeen ?: "Unknown"}",
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
@@ -842,6 +857,16 @@ fun IntelBaseBrandHeader(
                 text = "$confirmedCount registrations · $locationCount locations · $timelineCount timeline events",
                 color = IbMutedText,
                 style = MaterialTheme.typography.labelMedium
+            )
+            Text(
+                text = "$namesCount names · $usernamesCount usernames · $phonesCount phones",
+                color = IbMutedText,
+                style = MaterialTheme.typography.labelSmall
+            )
+            Text(
+                text = "$commentsCount comments · $breachesCount breach exposures",
+                color = IbMutedText,
+                style = MaterialTheme.typography.labelSmall
             )
         }
     }
@@ -1825,16 +1850,8 @@ private fun extractDomain(url: String, siteFallback: String): String {
 }
 
 private fun normalizeDashboardDate(raw: String): String? {
-    val clean = raw.trim()
-    if (Regex("""^\d{4}-\d{2}-\d{2}""").containsMatchIn(clean)) return clean.take(10)
-    val patterns = listOf("d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy", "MMMM d, yyyy")
-    for (pattern in patterns) {
-        val parsed = runCatching {
-            SimpleDateFormat(pattern, Locale.UK).parse(clean)
-        }.getOrNull()
-        if (parsed != null) return SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(parsed)
-    }
-    return null
+    val key = EmailAttributionEngine.emailDateSortKey(raw) ?: return null
+    return key.takeIf { Regex("""^\d{4}-\d{2}-\d{2}$""").matches(it) }
 }
 
 private fun formatIntelBaseDate(raw: String): String {

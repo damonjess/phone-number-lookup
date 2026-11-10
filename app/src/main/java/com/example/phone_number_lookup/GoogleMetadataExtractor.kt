@@ -366,6 +366,16 @@ object GoogleMetadataExtractor {
         candidateNames: List<String>,
         candidateLocations: List<String>
     ): String? {
+        // The in-app browser may have been closed after the signed-in IntelBase lookup.
+        // Reuse the short-lived page cache so the Google Maps contributor ID survives.
+        NativeWebScraper.loadCachedIntelBasePage(email)?.let { cached ->
+            parseIntelBaseOrContribDom(
+                html = cached,
+                targetEmail = email,
+                expectedName = candidateNames.firstOrNull()
+            ).gaiaId?.let { return it }
+        }
+
         // 1. Check In-App Browser captured HTML first, but only when the capture is a
         // relevant page and names the target. Otherwise a stale/demo page can inject an ID.
         NativeWebScraper.lastCapturedHtml.value?.let { (url, html) ->
@@ -466,10 +476,12 @@ object GoogleMetadataExtractor {
             maxBodyChars = 2_000_000
         )
 
+        // The contributor reviews page can take most of ten seconds to finish loading.
+        // A short fixed wait returned the pre-review DOM and left the comments card empty.
         val renderedReviewsHtml = NativeWebScraper.fetchRenderedHtml(
             url = reviewsUrl,
-            waitAfterLoadMs = 2_500L,
-            timeoutMs = 9_500L
+            waitAfterLoadMs = 8_500L,
+            timeoutMs = 22_000L
         )
 
         val combinedReviewsHtml = buildString {
@@ -507,6 +519,9 @@ object GoogleMetadataExtractor {
             domParsed
         }
     }
+
+    internal suspend fun fetchContributorReviewsByGaiaId(gaiaId: String): List<GoogleMapsReview> =
+        fetchContributorByGaiaId(gaiaId).reviews
 
     private suspend fun searchGoogleMapsReviewsByName(
         cleanName: String,
@@ -658,6 +673,55 @@ object GoogleMetadataExtractor {
     internal fun parseReviewsFromContribHtml(html: String, gaiaId: String? = null): List<GoogleMapsReview> {
         val results = mutableListOf<GoogleMapsReview>()
 
+        // Current Google Maps contributor pages use the jftiEf review cards. Parse each
+        // balanced card so the comment, rating date, address and owner reply stay together.
+        val reviewBlocks = extractDivBlocksByClass(html, "jftiEf")
+        for (block in reviewBlocks) {
+            val title = classText(block, "d4r55")
+                ?: Regex("""aria-label=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
+                ?: continue
+            if (title.equals("Google Maps", ignoreCase = true) ||
+                title.startsWith("Response from", ignoreCase = true)
+            ) {
+                continue
+            }
+
+            val address = classText(block, "rR85c")
+                ?: classText(block, "RfnDt")
+                ?: classText(block, "xJVozb")
+                ?: ""
+            val stars = Regex("""aria-label=["'](\d(?:\.\d)?)\s*stars?["']""", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.get(1)?.toDoubleOrNull()?.roundToInt()?.coerceIn(1, 5) ?: 5
+            val dateLabel = classText(block, "rsqaWe")
+                ?: RELATIVE_DATE_REGEX.find(block)?.value.orEmpty()
+            val ownerStart = block.indexOf("Response from the owner", ignoreCase = true)
+            val reviewPart = if (ownerStart > 0) block.substring(0, ownerStart) else block
+            val comment = classText(reviewPart, "wiI7pd").orEmpty()
+            val ownerReply = if (ownerStart > 0) {
+                classText(block.substring(ownerStart), "wiI7pd").orEmpty()
+            } else ""
+            val coords = COORD_PAIR_REGEX.find(block)
+            val lat = coords?.groupValues?.get(1)?.toDoubleOrNull()
+            val lng = coords?.groupValues?.get(2)?.toDoubleOrNull()
+
+            results += GoogleMapsReview(
+                title = title,
+                address = address.ifBlank { "Google Maps" },
+                ratingLabel = "$stars stars",
+                commentText = comment,
+                dateLabel = dateLabel,
+                ownerReply = ownerReply,
+                reviewUrl = gaiaId?.let { "https://www.google.com/maps/contrib/$it/reviews" }.orEmpty(),
+                stars = stars,
+                latitude = lat,
+                longitude = lng
+            )
+        }
+        if (results.isNotEmpty()) {
+            return results.distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" }
+        }
+
         val ariaStarBlockRegex = Regex(
             """<div[^>]*class=["'][^"']*(?:jftiEf|GHT2ce|fontBodyMedium)[^"']*["'][^>]*>(.*?)</div>\s*</div>\s*</div>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -773,7 +837,13 @@ object GoogleMetadataExtractor {
     }
 
     private suspend fun harvestLiveWebViewIntel(email: String, expectedName: String? = null): ParsedContribData {
-        val (cachedUrl, cached) = NativeWebScraper.lastCapturedHtml.value ?: ("" to "")
+        val liveCapture = NativeWebScraper.lastCapturedHtml.value
+        val cachedPage = NativeWebScraper.loadCachedIntelBasePage(email)
+        val (cachedUrl, cached) = when {
+            liveCapture != null && liveCapture.second.isNotBlank() -> liveCapture
+            cachedPage != null -> "https://intelbase.is/?q=${ScanHttp.encode(email)}" to cachedPage
+            else -> "" to ""
+        }
         if (cached.isBlank()) return ParsedContribData()
 
         val isIntelBase = cachedUrl.contains("intelbase.is", ignoreCase = true)
@@ -819,6 +889,16 @@ object GoogleMetadataExtractor {
         val base = parseContributorHtml(html, expectedName = expectedName)
         val plain = cleanHtmlText(html)
 
+        // IntelBase's live dossier exposes "Names Found" chips rather than the old
+        // "Full name" label. Keep the real name even when the demo persona is rejected.
+        val namesFoundSection = Regex(
+            """\bNames Found\b(.*?)(?=\b(?:Emails Found|Usernames Found|Phone Numbers|Locations|Google Maps|Summary)\b|$)""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).find(plain)?.groupValues?.get(1).orEmpty()
+        val namesFoundName = Regex(
+            """([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){1,3})\s+(?:LinkedIn|MapMyWalk|Google|Stealer Log|GitHub|Facebook|Instagram|Twitter|X)\b"""
+        ).find(namesFoundSection)?.groupValues?.get(1)
+
         val gaia = base.gaiaId
             ?: GAIA_ID_FROM_CONTRIB_REGEX.find(html)?.groupValues?.get(1)
             ?: Regex("""/maps/contrib/(\d{21})""").find(plain)?.groupValues?.get(1)
@@ -849,6 +929,7 @@ object GoogleMetadataExtractor {
 
         val fullName = (base.fullName
             ?: displayName
+            ?: namesFoundName
             ?: Regex("""Full name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""").find(plain)?.groupValues?.get(1))
             ?.takeUnless { name -> INTELBASE_DEMO_IDENTITIES.any { name.contains(it, ignoreCase = true) } }
 
@@ -975,6 +1056,50 @@ object GoogleMetadataExtractor {
             expected == "alex magri" ||
             expected == "customer demo"
         return !demoRequested
+    }
+
+    private fun extractDivBlocksByClass(html: String, classToken: String): List<String> {
+        val openRegex = Regex(
+            """<div\b[^>]*class\s*=\s*["'][^"']*\b${Regex.escape(classToken)}\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+        val divTagRegex = Regex("""<div\b[^>]*>|</div\s*>""", RegexOption.IGNORE_CASE)
+        return openRegex.findAll(html).mapNotNull { match ->
+            var depth = 1
+            var end = -1
+            for (tag in divTagRegex.findAll(html, match.range.last + 1)) {
+                if (tag.value.startsWith("</")) depth-- else depth++
+                if (depth == 0) {
+                    end = tag.range.last + 1
+                    break
+                }
+            }
+            if (end > match.range.first) html.substring(match.range.first, end) else null
+        }.toList()
+    }
+
+    private fun classElementHtml(html: String, classToken: String): String? {
+        val openRegex = Regex(
+            """<([a-zA-Z0-9]+)\b[^>]*class\s*=\s*["'][^"']*\b${Regex.escape(classToken)}\b[^"']*["'][^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+        val match = openRegex.find(html) ?: return null
+        val tag = match.groupValues[1].lowercase()
+        val elementTagRegex = Regex("""<$tag\b[^>]*>|</$tag\s*>""", RegexOption.IGNORE_CASE)
+        var depth = 1
+        for (tagMatch in elementTagRegex.findAll(html, match.range.last + 1)) {
+            if (tagMatch.value.startsWith("</")) depth-- else depth++
+            if (depth == 0) {
+                return html.substring(match.range.last + 1, tagMatch.range.first)
+            }
+        }
+        return null
+    }
+
+    private fun classText(html: String, classToken: String): String? {
+        val inner = classElementHtml(html, classToken) ?: return null
+        val leading = cleanHtmlText(inner.substringBefore('<'))
+        return leading.takeIf { it.isNotBlank() } ?: cleanHtmlText(inner).takeIf { it.isNotBlank() }
     }
 
     private fun parseIntelBaseLabeledDate(plain: String, label: String): String? {

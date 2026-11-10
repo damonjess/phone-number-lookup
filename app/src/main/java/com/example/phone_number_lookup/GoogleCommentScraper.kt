@@ -71,11 +71,102 @@ object GoogleCommentScraper {
         "founders", "founder", "careers", "billing", "security", "press"
     )
 
+    suspend fun scrapeForUsername(
+        username: String,
+        knownDisplayNames: List<String> = emptyList(),
+        knownLocations: List<String> = emptyList()
+    ): GoogleCommentReport = withContext(Dispatchers.IO) {
+        val cleanHandle = username.trim().removePrefix("@")
+        if (cleanHandle.isBlank()) {
+            return@withContext GoogleCommentReport(email = cleanHandle, handle = cleanHandle)
+        }
+        val dorks = buildCommentDorkLinks(cleanHandle, listOf(cleanHandle), knownDisplayNames)
+        val queries = buildList {
+            add("\"$cleanHandle\" (comment OR review OR forum OR reply)")
+            add("\"$cleanHandle\" (site:reddit.com OR site:github.com OR site:youtube.com OR site:disqus.com OR site:news.ycombinator.com OR site:stackoverflow.com)")
+            knownDisplayNames.take(2).forEach { name ->
+                add("site:google.com/maps/contrib \"$name\"")
+                add("\"$name\" \"$cleanHandle\" (comment OR review OR forum)")
+            }
+        }.distinct().take(6)
+
+        coroutineScope {
+            val redditDef = async {
+                runCatching {
+                    scrapeRedditUserComments(cleanHandle) + scrapeRedditCommentsByQuery("\"$cleanHandle\"", "@$cleanHandle")
+                }.getOrDefault(emptyList())
+            }
+            val hnDef = async {
+                runCatching { scrapeHackerNewsComments(cleanHandle, "@$cleanHandle", byAuthor = true) }.getOrDefault(emptyList())
+            }
+            val ghDef = async {
+                runCatching {
+                    scrapeGitHubCommentActivity(cleanHandle, "@$cleanHandle", isAuthorHandle = true) +
+                        scrapeGitHubIssueCommentsOnly(cleanHandle)
+                }.getOrDefault(emptyList())
+            }
+            val soDef = async {
+                runCatching { scrapeStackOverflowUserActivity(cleanHandle) }.getOrDefault(emptyList())
+            }
+            val braveDef = queries.map { q ->
+                async {
+                    runCatching {
+                        HostGate.run("search.brave.com", minGapMs = 300) {
+                            OpenWebOsintScraper.scrapeBraveHtml(q)
+                        }
+                    }.getOrDefault(emptyList())
+                }
+            }
+            val yahooDef = queries.take(3).map { q ->
+                async {
+                    runCatching {
+                        HostGate.run("yahoo.com", minGapMs = 300) {
+                            scrapeYahooSearchHtml(q)
+                        }
+                    }.getOrDefault(emptyList())
+                }
+            }
+
+            val hits = mutableListOf<CommentHit>()
+            hits += redditDef.await()
+            hits += hnDef.await()
+            hits += ghDef.await()
+            hits += soDef.await()
+            braveDef.awaitAll().flatten().forEach { item ->
+                toCommentHit(item, "@$cleanHandle", "Brave Search")?.let { hits += it }
+            }
+            yahooDef.awaitAll().flatten().forEach { item ->
+                toCommentHit(item, "@$cleanHandle", "Yahoo Search")?.let { hits += it }
+            }
+
+            val deduplicated = hits
+                .filter { it.url.startsWith("http") && it.title.isNotBlank() }
+                .filterNot { isLikelySpamOrNoise(it.title, it.commentSnippet, it.url) }
+                .distinctBy { "${normalizeUrlForDedup(it.url)}|${it.title.lowercase()}" }
+
+            val status = if (deduplicated.isNotEmpty()) {
+                "Found ${deduplicated.size} public comment(s), commit messages & forum mentions for @$cleanHandle"
+            } else {
+                "No indexed public comments found for @$cleanHandle — tap the Google Comment Dorks below to search in browser"
+            }
+
+            GoogleCommentReport(
+                email = cleanHandle,
+                handle = cleanHandle,
+                comments = deduplicated,
+                googleDirectStatus = status,
+                queriesRun = queries,
+                dorkLinks = dorks
+            )
+        }
+    }
+
     suspend fun scrapeForEmail(
         email: String,
         knownDisplayNames: List<String> = emptyList(),
         knownHandles: List<String> = emptyList(),
-        knownLocations: List<String> = emptyList()
+        knownLocations: List<String> = emptyList(),
+        knownGoogleMetadata: GoogleAccountMetadata? = null
     ): GoogleCommentReport = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
         val rawHandle = cleanEmail.substringBefore('@').trim()
@@ -148,36 +239,19 @@ object GoogleCommentScraper {
             // 0. Direct Google Maps Contributor Reviews & Comments
             val googleMapsDef = async {
                 runCatching {
-                    val meta = GoogleMetadataExtractor.extract(
+                    val meta = knownGoogleMetadata ?: GoogleMetadataExtractor.extract(
                         email = cleanEmail,
                         hintNames = effectiveDisplayNames,
                         hintLocations = knownLocations
                     )
-                    meta.reviews.map { rev ->
-                        val fallbackUrl = meta.profileUrl
-                            ?: meta.gaiaId?.let { "https://www.google.com/maps/contrib/$it/reviews" }
-                            ?: "https://www.google.co.uk/search?q=${ScanHttp.encode("${rev.title} ${rev.address}")}"
-                        val urlWithAnchor = if (rev.reviewUrl.isNotBlank()) rev.reviewUrl else fallbackUrl
-                        val snippet = buildString {
-                            if (rev.commentText.isNotBlank()) {
-                                append(rev.commentText)
-                            } else {
-                                append("Rated ${rev.ratingLabel} on Google Maps at ${rev.title} (${rev.address})")
-                            }
-                            if (rev.ownerReply.isNotBlank()) {
-                                append(" — Owner reply: \"${rev.ownerReply.take(140)}\"")
-                            }
-                        }
-                        CommentHit(
-                            platform = "Google Maps",
-                            title = "${rev.title} (${rev.ratingLabel}) — ${rev.address}",
-                            commentSnippet = snippet,
-                            url = urlWithAnchor,
-                            authorMatch = meta.fullName ?: cleanEmail,
-                            date = rev.dateLabel.ifBlank { rev.timestampIso },
-                            sourceEngine = "Google Maps Reviews"
-                        )
+                    val reviews = meta.reviews.ifEmpty {
+                        meta.gaiaId?.takeIf { it.isNotBlank() }?.let { gaia ->
+                            runCatching {
+                                GoogleMetadataExtractor.fetchContributorReviewsByGaiaId(gaia)
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
                     }
+                    googleMapsCommentHits(meta.copy(reviews = reviews))
                 }.getOrDefault(emptyList())
             }
 
@@ -420,6 +494,33 @@ object GoogleCommentScraper {
         }
     }
 
+    internal fun googleMapsCommentHits(meta: GoogleAccountMetadata): List<CommentHit> =
+        meta.reviews.map { rev ->
+            val fallbackUrl = meta.profileUrl
+                ?: meta.gaiaId?.let { "https://www.google.com/maps/contrib/$it/reviews" }
+                ?: "https://www.google.co.uk/search?q=${ScanHttp.encode("${rev.title} ${rev.address}")}"
+            val urlWithAnchor = if (rev.reviewUrl.isNotBlank()) rev.reviewUrl else fallbackUrl
+            val snippet = buildString {
+                if (rev.commentText.isNotBlank()) {
+                    append(rev.commentText)
+                } else {
+                    append("Rated ${rev.ratingLabel} on Google Maps at ${rev.title} (${rev.address})")
+                }
+                if (rev.ownerReply.isNotBlank()) {
+                    append(" — Owner reply: \"${rev.ownerReply.take(140)}\"")
+                }
+            }
+            CommentHit(
+                platform = "Google Maps",
+                title = "${rev.title} (${rev.ratingLabel}) — ${rev.address}",
+                commentSnippet = snippet,
+                url = urlWithAnchor,
+                authorMatch = meta.fullName ?: meta.email,
+                date = rev.dateLabel.ifBlank { rev.timestampIso },
+                sourceEngine = "Google Maps Reviews"
+            )
+        }
+
     internal fun matchesExactTargetIdentifier(hit: CommentHit, exactIds: List<String>): Boolean {
         val actualPageContent = "${hit.title} ${hit.commentSnippet} ${hit.url}"
         if (isLikelySpamOrNoise(hit.title, hit.commentSnippet, hit.url)) return false
@@ -549,7 +650,8 @@ object GoogleCommentScraper {
         var crawlCount = 0
         hits.map { hit ->
             val shouldCrawl = hit.sourceEngine.contains("Search") &&
-                (hit.commentSnippet.startsWith("Indexed ") || hit.commentSnippet.length < 90) &&
+                !hit.sourceEngine.contains("API") &&
+                (hit.commentSnippet.startsWith("Indexed ") || hit.commentSnippet.length < 40) &&
                 crawlCount < 6
             if (shouldCrawl) {
                 crawlCount++
@@ -748,23 +850,124 @@ object GoogleCommentScraper {
                     val createdAt = ev.optString("created_at").take(10).takeIf { it.length == 10 }
                     val payload = ev.optJSONObject("payload") ?: continue
 
-                    if (type == "IssueCommentEvent" || type == "CommitCommentEvent" || type == "PullRequestReviewCommentEvent") {
-                        val commentObj = payload.optJSONObject("comment")
-                        val body = commentObj?.optString("body")?.replace(WHITESPACE_REGEX, " ")?.trim()?.take(260).orEmpty()
-                        val htmlUrl = commentObj?.optString("html_url").orEmpty()
-                        if (body.isNotBlank() && htmlUrl.startsWith("http")) {
-                            hits += CommentHit(
-                                platform = "GitHub",
-                                title = "$repoName: Comment by @$clean",
-                                commentSnippet = body,
-                                url = htmlUrl,
-                                authorMatch = "@$clean",
-                                date = createdAt,
-                                sourceEngine = "GitHub Events API"
-                            )
+                    when (type) {
+                        "IssueCommentEvent", "CommitCommentEvent", "PullRequestReviewCommentEvent" -> {
+                            val commentObj = payload.optJSONObject("comment")
+                            val body = commentObj?.optString("body")?.replace(WHITESPACE_REGEX, " ")?.trim()?.take(260).orEmpty()
+                            val htmlUrl = commentObj?.optString("html_url").orEmpty()
+                            if (body.isNotBlank() && htmlUrl.startsWith("http")) {
+                                hits += CommentHit(
+                                    platform = "GitHub",
+                                    title = "$repoName: Comment by @$clean",
+                                    commentSnippet = body,
+                                    url = htmlUrl,
+                                    authorMatch = "@$clean",
+                                    date = createdAt,
+                                    sourceEngine = "GitHub Events API"
+                                )
+                            }
+                        }
+                        "IssuesEvent" -> {
+                            val issueObj = payload.optJSONObject("issue")
+                            val issueTitle = issueObj?.optString("title")?.trim().orEmpty()
+                            val body = issueObj?.optString("body")?.replace(WHITESPACE_REGEX, " ")?.trim()?.take(260).orEmpty()
+                            val htmlUrl = issueObj?.optString("html_url").orEmpty()
+                            if (issueTitle.isNotBlank() && htmlUrl.startsWith("http")) {
+                                hits += CommentHit(
+                                    platform = "GitHub",
+                                    title = "$repoName: Issue \"$issueTitle\"",
+                                    commentSnippet = body.ifBlank { "Opened/updated issue \"$issueTitle\" in $repoName" },
+                                    url = htmlUrl,
+                                    authorMatch = "@$clean",
+                                    date = createdAt,
+                                    sourceEngine = "GitHub Events API"
+                                )
+                            }
+                        }
+                        "PullRequestEvent" -> {
+                            val prObj = payload.optJSONObject("pull_request")
+                            val prTitle = prObj?.optString("title")?.trim().orEmpty()
+                            val body = prObj?.optString("body")?.replace(WHITESPACE_REGEX, " ")?.trim()?.take(260).orEmpty()
+                            val htmlUrl = prObj?.optString("html_url").orEmpty()
+                            if (prTitle.isNotBlank() && htmlUrl.startsWith("http")) {
+                                hits += CommentHit(
+                                    platform = "GitHub",
+                                    title = "$repoName: Pull Request \"$prTitle\"",
+                                    commentSnippet = body.ifBlank { "Submitted pull request \"$prTitle\" in $repoName" },
+                                    url = htmlUrl,
+                                    authorMatch = "@$clean",
+                                    date = createdAt,
+                                    sourceEngine = "GitHub Events API"
+                                )
+                            }
+                        }
+                        "PushEvent" -> {
+                            val commitsArr = payload.optJSONArray("commits")
+                            if (commitsArr != null && commitsArr.length() > 0) {
+                                for (cIdx in 0 until minOf(commitsArr.length(), 2)) {
+                                    val cObj = commitsArr.optJSONObject(cIdx) ?: continue
+                                    val msg = cObj.optString("message").replace(WHITESPACE_REGEX, " ").trim().take(240)
+                                    val sha = cObj.optString("sha").takeIf { it.isNotBlank() }
+                                    if (msg.isNotBlank() && repoName.isNotBlank()) {
+                                        val commitUrl = if (sha != null) "https://github.com/$repoName/commit/$sha" else "https://github.com/$repoName"
+                                        hits += CommentHit(
+                                            platform = "GitHub",
+                                            title = "$repoName: Commit by @$clean",
+                                            commentSnippet = msg,
+                                            url = commitUrl,
+                                            authorMatch = "@$clean",
+                                            date = createdAt,
+                                            sourceEngine = "GitHub Events API"
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     if (hits.size >= 8) break
+                }
+            }
+        }
+
+        // Fallback: if events had fewer than 3 entries (or PushEvent omitted commit messages),
+        // fetch latest commit messages from the user's most recently pushed public repositories.
+        if (hits.size < 3) {
+            val reposUrl = "https://api.github.com/users/${ScanHttp.encode(clean)}/repos?per_page=3&sort=pushed"
+            val reposResp = ScanHttp.get(reposUrl, timeoutMs = 8_000, headers = headers)
+            if (reposResp.isOk && reposResp.body.isNotBlank()) {
+                runCatching {
+                    val reposArr = JSONArray(reposResp.body)
+                    for (rIdx in 0 until minOf(reposArr.length(), 2)) {
+                        val repoObj = reposArr.optJSONObject(rIdx) ?: continue
+                        if (repoObj.optBoolean("fork", false)) continue
+                        val fullName = repoObj.optString("full_name").takeIf { it.isNotBlank() } ?: continue
+                        val commitsUrl = "https://api.github.com/repos/$fullName/commits?per_page=3"
+                        val commitsResp = ScanHttp.get(commitsUrl, timeoutMs = 8_000, headers = headers)
+                        if (commitsResp.isOk && commitsResp.body.isNotBlank()) {
+                            val cArr = JSONArray(commitsResp.body)
+                            for (cIdx in 0 until cArr.length()) {
+                                val cItem = cArr.optJSONObject(cIdx) ?: continue
+                                val htmlUrl = cItem.optString("html_url").takeIf { it.startsWith("http") } ?: continue
+                                val commitObj = cItem.optJSONObject("commit") ?: continue
+                                val msg = commitObj.optString("message").replace(WHITESPACE_REGEX, " ").trim().take(240)
+                                val authorObj = commitObj.optJSONObject("author")
+                                val dateStr = authorObj?.optString("date")?.take(10)?.takeIf { it.length == 10 }
+                                if (msg.isNotBlank()) {
+                                    hits += CommentHit(
+                                        platform = "GitHub",
+                                        title = "$fullName: Commit note by @$clean",
+                                        commentSnippet = msg,
+                                        url = htmlUrl,
+                                        authorMatch = "@$clean",
+                                        date = dateStr,
+                                        sourceEngine = "GitHub Events API"
+                                    )
+                                }
+                                if (hits.size >= 6) break
+                            }
+                        }
+                        if (hits.size >= 6) break
+                    }
                 }
             }
         }
@@ -776,6 +979,7 @@ object GoogleCommentScraper {
         authorMatch: String,
         isAuthorHandle: Boolean
     ): List<CommentHit> {
+        val hits = mutableListOf<CommentHit>()
         val searchQuery = if (isAuthorHandle) "commenter:$query" else query
         val url = "https://api.github.com/search/issues?per_page=10&sort=updated&q=${ScanHttp.encode(searchQuery)}"
         val resp = ScanHttp.get(
@@ -783,8 +987,51 @@ object GoogleCommentScraper {
             timeoutMs = 10_000,
             headers = mapOf("Accept" to "application/vnd.github+json")
         )
-        if (!resp.isOk || resp.body.isBlank()) return emptyList()
-        return parseGitHubIssuesJson(resp.body, authorMatch, isAuthorHandle)
+        if (resp.isOk && resp.body.isNotBlank()) {
+            hits += parseGitHubIssuesJson(resp.body, authorMatch, isAuthorHandle)
+        }
+
+        // Also search public commit messages by author-email when querying an email address
+        val cleanQuery = query.trim().trim('"')
+        if (!isAuthorHandle && '@' in cleanQuery) {
+            val commitUrl = "https://api.github.com/search/commits?per_page=6&sort=author-date&order=desc&q=author-email:${ScanHttp.encode(cleanQuery)}"
+            val commitResp = ScanHttp.get(
+                commitUrl,
+                timeoutMs = 10_000,
+                headers = mapOf("Accept" to "application/vnd.github+json")
+            )
+            if (commitResp.isOk && commitResp.body.isNotBlank()) {
+                runCatching {
+                    val items = JSONObject(commitResp.body).optJSONArray("items")
+                    if (items != null) {
+                        for (i in 0 until items.length()) {
+                            val item = items.optJSONObject(i) ?: continue
+                            val htmlUrl = item.optString("html_url").takeIf { it.startsWith("http") } ?: continue
+                            val repoName = item.optJSONObject("repository")?.optString("full_name")
+                                ?: htmlUrl.removePrefix("https://github.com/").substringBefore("/commit/")
+                            val commitObj = item.optJSONObject("commit") ?: continue
+                            val msg = commitObj.optString("message").replace(WHITESPACE_REGEX, " ").trim().take(240)
+                            val authorObj = commitObj.optJSONObject("author")
+                            val dateStr = authorObj?.optString("date")?.take(10)?.takeIf { it.length == 10 }
+                            val login = item.optJSONObject("author")?.optString("login").orEmpty()
+                            val authorLabel = if (login.isNotBlank()) "@$login ($cleanQuery)" else authorMatch
+                            if (msg.isNotBlank()) {
+                                hits += CommentHit(
+                                    platform = "GitHub",
+                                    title = "$repoName: Commit by ${login.ifBlank { authorObj?.optString("name").orEmpty().ifBlank { cleanQuery } }}",
+                                    commentSnippet = msg,
+                                    url = htmlUrl,
+                                    authorMatch = authorLabel,
+                                    date = dateStr,
+                                    sourceEngine = "GitHub Search API"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return hits
     }
 
     internal fun parseGitHubIssuesJson(

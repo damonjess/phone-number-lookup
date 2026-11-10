@@ -63,7 +63,7 @@ data class InAppBrowserRequest(
             System.currentTimeMillis() - file.lastModified() <= INTELBASE_CACHE_TTL_MS
     }
 
-    private fun loadCachedIntelBasePage(email: String): String? {
+    internal fun loadCachedIntelBasePage(email: String): String? {
         val ctx = appContext ?: return null
         return runCatching {
             val file = File(ctx.filesDir, intelBaseCacheName(email))
@@ -265,10 +265,17 @@ data class InAppBrowserRequest(
                     try {
                         val cookieManager = CookieManager.getInstance()
                         cookieManager.setAcceptCookie(true)
-                        cookieManager.setCookie(
+                        listOf(
                             "https://www.google.com",
-                            "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999; SOCS=CAISHAgBEhJnd3NfMjAyNDAxMTYtMF9SQzIaAmVuIAEaBgiA_LyuBg"
-                        )
+                            "https://www.google.co.uk",
+                            "https://consent.google.com"
+                        ).forEach { origin ->
+                            cookieManager.setCookie(
+                                origin,
+                                "CONSENT=YES+cb.20240116-07-p0.en-GB+FX+999; SOCS=CAISHAgBEhJnd3NfMjAyNDAxMTYtMF9SQzIaAmVuIAEaBgiA_LyuBg"
+                            )
+                        }
+                        cookieManager.flush()
 
                         val wv = WebView(ctx)
                         webView = wv

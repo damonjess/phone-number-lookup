@@ -647,6 +647,7 @@ fun GoogleCommentsSection(
             title = "GOOGLE & PUBLIC WEB COMMENTS",
             badge = when {
                 isLoading && report == null -> "SCANNING…"
+                isLoading && report != null -> "${report.comments.size} FOUND · SCANNING…"
                 report != null -> "${report.comments.size} FOUND · FREE"
                 else -> "FREE"
             },
@@ -655,9 +656,12 @@ fun GoogleCommentsSection(
             if (isLoading && report == null) {
                 LoadingRow("Scraping free Google, Reddit, HackerNews, GitHub & StackOverflow comment indexes…")
             } else if (report != null) {
+                if (isLoading) {
+                    LoadingRow("Enriching with discovered usernames, Google Maps reviews & public comment threads…")
+                }
                 Notice(report.googleDirectStatus, tone = if (report.comments.isNotEmpty()) Tone.ACCENT else Tone.INFO)
                 Text(
-                    text = "Free sources: Google Search, Reddit, Hacker News, GitHub, Stack Overflow — no API key required.",
+                    text = "Free sources: Google Search, Google Maps Reviews, Reddit, Hacker News, GitHub, Stack Overflow — no API key required.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     softWrap = true,

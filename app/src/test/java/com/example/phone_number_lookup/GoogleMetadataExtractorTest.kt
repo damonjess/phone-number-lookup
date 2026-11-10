@@ -90,6 +90,33 @@ class GoogleMetadataExtractorTest {
     }
 
     @Test
+    fun parseIntelBaseNamesFoundSummary() {
+        val html = """
+            <html><body>
+            <div>EMAIL</div><div>jordan.blake@example.com</div>
+            <div>FIRST SEEN</div><div>Aug 1, 2023</div>
+            <div>LAST SEEN</div><div>Nov 9, 2026</div>
+            <div>SUMMARY</div>
+            <div>Names Found</div>
+            <div>Alex Morgan <span>LinkedIn</span></div>
+            <div>Alex Morgan <span>MapMyWalk</span></div>
+            <div>Alex Morgan <span>Google</span></div>
+            <div>Emails Found</div>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+            html = html,
+            targetEmail = "jordan.blake@example.com",
+            expectedName = "Alex Morgan"
+        )
+
+        assertEquals("Alex Morgan", parsed.fullName)
+        assertEquals("2023-08-01", parsed.firstSeenDate)
+        assertEquals("2026-11-09", parsed.lastSeenDate)
+    }
+
+    @Test
     fun parseIntelBaseHeaderFirstAndLastSeenDates() {
         val html = """
             <html><body>
@@ -137,6 +164,36 @@ class GoogleMetadataExtractorTest {
         assertEquals("3 Sept 2026", parsed.playGamesLastLevelUp)
         assertEquals(42, parsed.playGamesLevel)
         assertEquals("12,345", parsed.playGamesXp)
+    }
+
+    @Test
+    fun parseGoogleMapsContributorCardsWithCurrentClasses() {
+        val html = """
+            <div class="jftiEf fontBodyMedium">
+              <div class="d4r55 fontTitleSmall">Example Cafe</div>
+              <div class="RfnDt xJVozb">1 Test Street, Testville TS1 1AA</div>
+              <span class="kvMYJc" role="img" aria-label="4 stars"></span>
+              <span class="rsqaWe">Edited 3 days ago</span>
+              <span class="wiI7pd">Great coffee and quick service.</span>
+              <div class="CDe7pd">
+                <span class="fontTitleSmall">Response from the owner</span>
+                <span class="wiI7pd">Thanks for visiting.</span>
+              </div>
+            </div>
+        """.trimIndent()
+
+        val parsed = GoogleMetadataExtractor.parseReviewsFromContribHtml(
+            html = html,
+            gaiaId = "123456789012345678901"
+        )
+
+        assertEquals(1, parsed.size)
+        assertEquals("Example Cafe", parsed[0].title)
+        assertEquals("1 Test Street, Testville TS1 1AA", parsed[0].address)
+        assertEquals("4 stars", parsed[0].ratingLabel)
+        assertEquals("Edited 3 days ago", parsed[0].dateLabel)
+        assertEquals("Great coffee and quick service.", parsed[0].commentText)
+        assertEquals("Thanks for visiting.", parsed[0].ownerReply)
     }
 
     @Test
