@@ -113,13 +113,22 @@ fun EmailIntelDashboard(
             g1 != null && g2 != null -> g1.copy(
                 gaiaId = g1.gaiaId ?: g2.gaiaId,
                 fullName = g1.fullName ?: g2.fullName,
+                firstName = g1.firstName ?: g2.firstName,
+                lastName = g1.lastName ?: g2.lastName,
                 avatarUrl = g1.avatarUrl ?: g2.avatarUrl,
                 profileUrl = g1.profileUrl ?: g2.profileUrl,
+                firstSeen = g1.firstSeen ?: g2.firstSeen,
                 lastUpdated = g1.lastUpdated ?: g2.lastUpdated,
                 mapsContributorLevel = g1.mapsContributorLevel ?: g2.mapsContributorLevel,
+                totalReviewsCount = g1.totalReviewsCount ?: g2.totalReviewsCount,
+                totalRatingsCount = g1.totalRatingsCount ?: g2.totalRatingsCount,
+                totalPhotosCount = g1.totalPhotosCount ?: g2.totalPhotosCount,
+                totalAnswersCount = g1.totalAnswersCount ?: g2.totalAnswersCount,
+                totalQaCount = g1.totalQaCount ?: g2.totalQaCount,
                 reviews = (g1.reviews + g2.reviews).distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" },
                 photos = (g1.photos + g2.photos).distinctBy { it.url },
                 locationEstimate = g1.locationEstimate ?: g2.locationEstimate,
+                activeGoogleApps = (g1.activeGoogleApps + g2.activeGoogleApps).distinct(),
                 playGamesUsername = g1.playGamesUsername ?: g2.playGamesUsername,
                 playGamesId = g1.playGamesId ?: g2.playGamesId,
                 playGamesTitle = g1.playGamesTitle ?: g2.playGamesTitle,
@@ -128,7 +137,8 @@ fun EmailIntelDashboard(
                 playGamesLastGame = g1.playGamesLastGame ?: g2.playGamesLastGame,
                 playGamesLastActive = g1.playGamesLastActive ?: g2.playGamesLastActive,
                 playGamesLastLevelUp = g1.playGamesLastLevelUp ?: g2.playGamesLastLevelUp,
-                playGamesLevel = g1.playGamesLevel ?: g2.playGamesLevel
+                playGamesLevel = g1.playGamesLevel ?: g2.playGamesLevel,
+                playGamesXp = g1.playGamesXp ?: g2.playGamesXp
             )
             else -> g1 ?: g2
         }
@@ -323,39 +333,109 @@ fun EmailIntelDashboard(
             .sortedByDescending { it.date }
     }
 
-    val (computedFirstSeen, computedLastSeen) = remember(allTimeline, attribution, breachReport, effectiveGoogle, allServiceEntries) {
+    val cleanNames = remember(attribution, effectiveGoogle) {
+        val rawList = mutableListOf<AttributedValue>()
+        effectiveGoogle?.fullName?.takeIf { it.isNotBlank() }?.let {
+            rawList += AttributedValue(it.trim(), "Google")
+        }
+        attribution?.namesFound?.forEach { item ->
+            EmailAttributionEngine.sanitizePersonName(item.value)?.let { clean ->
+                rawList += AttributedValue(clean, item.source)
+            }
+        }
+        rawList.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
+    }
+    val usernames = remember(attribution, effectiveGoogle) {
+        val list = mutableListOf<AttributedValue>()
+        effectiveGoogle?.playGamesUsername?.let { list += AttributedValue(it, "Google Play Games") }
+        attribution?.usernamesFound?.let { list += it }
+        list.distinctBy { it.value.lowercase() }
+    }
+    val phones = remember(attribution) {
+        attribution?.phonesFound.orEmpty().distinctBy { it.value.lowercase() }
+    }
+
+    val (computedFirstSeen, computedLastSeen) = remember(
+        allTimeline,
+        attribution,
+        breachReport,
+        effectiveGoogle,
+        allServiceEntries,
+        firstSeen,
+        lastSeen
+    ) {
         val isoRegex = Regex("""^\d{4}-\d{2}-\d{2}$""")
         val yearRegex = Regex("""^(20\d{2}|19\d{2})$""")
 
-        val allIsoDates = buildList {
-            allTimeline.forEach { ev ->
-                val norm = EmailAttributionEngine.normalizeDateToIso(ev.date.replace("Sept ", "Sep "))
-                when {
-                    isoRegex.matches(norm) -> add(norm)
-                    yearRegex.matches(norm) -> add("$norm-01-01")
+        fun normalizeDashboardDate(raw: String): String {
+            val cleaned = raw.trim().replace(Regex("(?i)\\bSept\\b"), "Sep")
+            val norm = EmailAttributionEngine.normalizeDateToIso(cleaned)
+            if (isoRegex.matches(norm)) return norm
+            if (yearRegex.matches(norm)) return "$norm-01-01"
+            val dmyFormats = listOf("d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy", "MMMM d, yyyy")
+            for (fmt in dmyFormats) {
+                val parsed = runCatching {
+                    val sdf = SimpleDateFormat(fmt, Locale.ENGLISH)
+                    sdf.isLenient = false
+                    sdf.parse(cleaned)
+                }.getOrNull()
+                if (parsed != null) {
+                    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(parsed)
                 }
             }
+            return norm
+        }
+
+        val allIsoDates = buildList {
+            allTimeline.forEach { ev ->
+                val norm = normalizeDashboardDate(ev.date)
+                if (isoRegex.matches(norm)) add(norm)
+            }
             effectiveGoogle?.firstSeen?.let { fs ->
-                val norm = EmailAttributionEngine.normalizeDateToIso(fs.replace("Sept ", "Sep "))
+                val norm = normalizeDashboardDate(fs)
                 if (isoRegex.matches(norm)) add(norm)
             }
             effectiveGoogle?.lastUpdated?.let { lu ->
-                val norm = EmailAttributionEngine.normalizeDateToIso(lu.replace("Sept ", "Sep "))
+                val norm = normalizeDashboardDate(lu)
+                if (isoRegex.matches(norm)) add(norm)
+            }
+            effectiveGoogle?.playGamesLastActive?.let { pa ->
+                val norm = normalizeDashboardDate(pa)
+                if (isoRegex.matches(norm)) add(norm)
+            }
+            effectiveGoogle?.playGamesLastLevelUp?.let { pl ->
+                val norm = normalizeDashboardDate(pl)
+                if (isoRegex.matches(norm)) add(norm)
+            }
+            firstSeen?.takeIf { it.isNotBlank() }?.let { fs ->
+                val norm = normalizeDashboardDate(fs)
+                if (isoRegex.matches(norm)) add(norm)
+            }
+            lastSeen?.takeIf { it.isNotBlank() }?.let { ls ->
+                val norm = normalizeDashboardDate(ls)
                 if (isoRegex.matches(norm)) add(norm)
             }
         }.distinct().sorted()
 
-        val earliest = effectiveGoogle?.firstSeen?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
+        val earliest = effectiveGoogle?.firstSeen?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+            ?: firstSeen?.takeIf { it.isNotBlank() }?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
             ?: allIsoDates.firstOrNull()?.let { formatIntelBaseDate(it) }
-            ?: attribution?.firstSeen(breachReport)?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
+            ?: attribution?.firstSeen(breachReport)?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
 
         val latest = allIsoDates.lastOrNull()?.let { formatIntelBaseDate(it) }
-            ?: effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(it) }
-            ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
-            ?: attribution?.lastSeen(breachReport)?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
-            ?: if (allServiceEntries.isNotEmpty()) "Recent (Active)" else null
+            ?: effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+            ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+            ?: lastSeen?.takeIf { it.isNotBlank() }?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+            ?: attribution?.lastSeen(breachReport)?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+            ?: if (allServiceEntries.isNotEmpty() || effectiveGoogle != null) "Recent (Active)" else null
 
         earliest to latest
+    }
+
+    val totalCommentsCount = remember(googleCommentReport, effectiveGoogle) {
+        val reportCount = googleCommentReport?.comments?.size ?: 0
+        val reviewCount = effectiveGoogle?.reviews?.size ?: 0
+        maxOf(reportCount, reviewCount)
     }
 
     Column(
@@ -369,7 +449,12 @@ fun EmailIntelDashboard(
             timelineCount = allTimeline.size,
             isLoading = isLoading,
             firstSeen = computedFirstSeen,
-            lastSeen = computedLastSeen
+            lastSeen = computedLastSeen,
+            namesCount = cleanNames.size,
+            usernamesCount = usernames.size,
+            phonesCount = phones.size,
+            commentCount = totalCommentsCount,
+            breachCount = breachReport?.breachNames?.size ?: 0
         )
 
         if (allServiceEntries.isNotEmpty() || isLoading) {
@@ -543,21 +628,37 @@ fun EmailIntelDashboard(
             }
         }
 
-        effectiveGoogle?.let { google ->
-            IntelBaseGoogleFullCard(
-                google = google,
-                showAllReviews = showAllReviews,
-                onToggleReviews = { showAllReviews = !showAllReviews },
-                showAllPhotos = showAllPhotos,
-                onTogglePhotos = { showAllPhotos = !showAllPhotos },
-                onOpenUrl = onOpenUrl,
-                onOpenLocation = { addr -> openLocationSafely(context, addr, onOpenUrl) }
-            )
+        val googleForCard = effectiveGoogle ?: GoogleAccountMetadata(email = target)
+        IntelBaseGoogleFullCard(
+            targetEmail = target,
+            google = googleForCard,
+            showAllReviews = showAllReviews,
+            onToggleReviews = { showAllReviews = !showAllReviews },
+            showAllPhotos = showAllPhotos,
+            onTogglePhotos = { showAllPhotos = !showAllPhotos },
+            onOpenUrl = onOpenUrl,
+            onOpenLocation = { addr -> openLocationSafely(context, addr, onOpenUrl) }
+        )
 
-            if (!google.playGamesUsername.isNullOrBlank()) {
-                IntelBasePlayGamesCard(google = google)
-            }
+        if (!googleForCard.playGamesUsername.isNullOrBlank() ||
+            !googleForCard.playGamesId.isNullOrBlank() ||
+            googleForCard.playGamesLevel != null ||
+            !googleForCard.playGamesLastGame.isNullOrBlank() ||
+            !googleForCard.playGamesLastActive.isNullOrBlank()
+        ) {
+            IntelBasePlayGamesCard(
+                targetEmail = target,
+                google = googleForCard
+            )
         }
+
+        GoogleCommentsSection(
+            report = googleCommentReport,
+            isLoading = isCommentScanning,
+            onOpenUrl = onOpenUrl,
+            modifier = Modifier.fillMaxWidth(),
+            mapsReviews = googleForCard.reviews
+        )
 
         val combinedPlatformLinks = remember(attribution, enrichedProfiles) {
             val map = LinkedHashMap<String, AttributedProfileLink>()
@@ -585,26 +686,6 @@ fun EmailIntelDashboard(
                 onOpenUrl = onOpenUrl
             )
         }
-
-        val cleanNames = remember(attribution, effectiveGoogle) {
-            val rawList = mutableListOf<AttributedValue>()
-            effectiveGoogle?.fullName?.takeIf { it.isNotBlank() }?.let {
-                rawList += AttributedValue(it.trim(), "Google")
-            }
-            attribution?.namesFound?.forEach { item ->
-                EmailAttributionEngine.sanitizePersonName(item.value)?.let { clean ->
-                    rawList += AttributedValue(clean, item.source)
-                }
-            }
-            rawList.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
-        }
-        val usernames = remember(attribution, effectiveGoogle) {
-            val list = mutableListOf<AttributedValue>()
-            effectiveGoogle?.playGamesUsername?.let { list += AttributedValue(it, "Google Play Games") }
-            attribution?.usernamesFound?.let { list += it }
-            list.distinctBy { it.value.lowercase() }
-        }
-        val phones = attribution?.phonesFound.orEmpty().distinctBy { it.value.lowercase() }
 
         if (cleanNames.isNotEmpty() || usernames.isNotEmpty() || phones.isNotEmpty()) {
             IntelBaseSectionCard(
@@ -729,7 +810,12 @@ fun IntelBaseBrandHeader(
     timelineCount: Int,
     isLoading: Boolean,
     firstSeen: String? = null,
-    lastSeen: String? = null
+    lastSeen: String? = null,
+    namesCount: Int = 0,
+    usernamesCount: Int = 0,
+    phonesCount: Int = 0,
+    commentCount: Int = 0,
+    breachCount: Int = 0
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -825,38 +911,52 @@ fun IntelBaseBrandHeader(
                 }
             }
 
-            if (!firstSeen.isNullOrBlank() || !lastSeen.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(IbInnerRowBg)
-                        .border(1.dp, IbInnerRowBorder, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(IbInnerRowBg)
+                    .border(1.dp, IbInnerRowBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "First seen: ${firstSeen ?: if (isLoading) "Scanning…" else "Unknown"}",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "Last seen: ${lastSeen ?: if (isLoading) "Scanning…" else "Recent"}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "$confirmedCount registrations · $locationCount locations · $timelineCount timeline events",
+                    color = IbMutedText,
+                    style = MaterialTheme.typography.labelMedium
+                )
+                if (namesCount > 0 || usernamesCount > 0 || phonesCount > 0) {
                     Text(
-                        text = "First seen: ${firstSeen ?: "Unknown"}",
+                        text = "$namesCount names · $usernamesCount usernames · $phonesCount phones",
                         color = IbMutedText,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.weight(1f)
+                        style = MaterialTheme.typography.labelMedium
                     )
-                    Spacer(Modifier.width(12.dp))
+                }
+                if (commentCount > 0 || breachCount > 0) {
                     Text(
-                        text = "Last seen: ${lastSeen ?: "Recent"}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
+                        text = "$commentCount comments · $breachCount breach exposures",
+                        color = IbMutedText,
+                        style = MaterialTheme.typography.labelMedium
                     )
                 }
             }
-
-            Text(
-                text = "$confirmedCount registrations · $locationCount locations · $timelineCount timeline events",
-                color = IbMutedText,
-                style = MaterialTheme.typography.labelMedium
-            )
         }
     }
 }
@@ -864,6 +964,7 @@ fun IntelBaseBrandHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IntelBaseGoogleFullCard(
+    targetEmail: String,
     google: GoogleAccountMetadata,
     showAllReviews: Boolean,
     onToggleReviews: () -> Unit,
@@ -1023,6 +1124,44 @@ private fun IntelBaseGoogleFullCard(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val revCount = google.totalReviewsCount ?: google.reviews.size.takeIf { it > 0 }
+            val ratCount = google.totalRatingsCount ?: google.reviews.size.takeIf { it > 0 }
+            val phoCount = google.totalPhotosCount ?: google.photos.size.takeIf { it > 0 }
+            val ansCount = google.totalAnswersCount
+            val qaCount = google.totalQaCount
+            if (revCount != null || ratCount != null || phoCount != null || ansCount != null || qaCount != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Maps Activity", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val pills = buildList {
+                            if (revCount != null) add("$revCount Reviews")
+                            if (ratCount != null) add("$ratCount Ratings")
+                            if (phoCount != null) add("$phoCount Photos")
+                            if (ansCount != null) add("$ansCount Answers")
+                            if (qaCount != null) add("$qaCount Q&A")
+                        }
+                        pills.forEach { pill ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = IbInnerRowBg,
+                                border = BorderStroke(1.dp, IbInnerRowBorder)
+                            ) {
+                                Text(
+                                    text = pill,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
                         }
@@ -1280,12 +1419,25 @@ private fun IntelBaseGoogleFullCard(
                     )
                 }
             }
+
+            IntelBaseLookupRow(
+                label = if (google.gaiaId != null) {
+                    "Open Live Google Maps Contributor Profile (${google.gaiaId})"
+                } else {
+                    "Search Live Google / Maps Profile for $targetEmail"
+                },
+                url = profileUrl ?: "https://intelbase.is/?q=${Uri.encode(targetEmail)}",
+                title = "Google Contributor (${google.fullName ?: targetEmail})"
+            )
         }
     }
 }
 
 @Composable
-private fun IntelBasePlayGamesCard(google: GoogleAccountMetadata) {
+private fun IntelBasePlayGamesCard(
+    targetEmail: String,
+    google: GoogleAccountMetadata
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -1425,7 +1577,57 @@ private fun IntelBasePlayGamesCard(google: GoogleAccountMetadata) {
                         )
                     }
                 }
+                if (!google.playGamesXp.isNullOrBlank()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("XP", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = google.playGamesXp,
+                            color = Color.White,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
+
+            IntelBaseLookupRow(
+                label = "Verify Play Games Profile (${google.playGamesUsername ?: targetEmail})",
+                url = "https://intelbase.is/?q=${Uri.encode(targetEmail)}",
+                title = "Google Play Games (${google.playGamesUsername ?: targetEmail})"
+            )
+        }
+    }
+}
+
+@Composable
+private fun IntelBaseLookupRow(
+    label: String,
+    url: String,
+    title: String
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { NativeWebScraper.openInApp(url = url, title = title) },
+        shape = RoundedCornerShape(12.dp),
+        color = IbInnerRowBg,
+        border = BorderStroke(1.dp, IbInnerRowBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                color = IbBlueAccent,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Text("↗", color = IbBlueAccent, fontSize = 14.sp)
         }
     }
 }

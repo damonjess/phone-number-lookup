@@ -432,7 +432,8 @@ object NativeWebScraper {
                 playGamesLastGame = finalParsed.playGamesLastGame,
                 playGamesLastActive = finalParsed.playGamesLastActive,
                 playGamesLastLevelUp = finalParsed.playGamesLastLevelUp,
-                playGamesLevel = finalParsed.playGamesLevel
+                playGamesLevel = finalParsed.playGamesLevel,
+                playGamesXp = finalParsed.playGamesXp
             )
         ).also { meta ->
             if (meta.gaiaId != null || meta.reviews.isNotEmpty()) {

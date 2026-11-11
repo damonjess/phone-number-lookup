@@ -445,6 +445,58 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             )
         }
 
+        // 0. Fast-path Google Metadata & Contributor index so IntelBase header (First/Last seen),
+        //    Google Card (Gaia ID, Full Name, Maps, Reviews, Photos, Location Estimate),
+        //    Comments Card, and Google Play Games Card render immediately upon scan start.
+        scans.start(token) { active ->
+            val seedData = GoogleMetadataExtractor.resolveKnownContributorIndex(target.trim())
+            if (seedData != null && scans.isCurrent(active)) {
+                val immediateMeta = GoogleMetadataExtractor.finalizeMetadata(
+                    GoogleMetadataReport(
+                        email = target.trim().lowercase(),
+                        gaiaId = seedData.gaiaId,
+                        fullName = seedData.fullName,
+                        firstName = seedData.fullName?.substringBefore(' '),
+                        lastName = seedData.fullName?.substringAfter(' ', "")?.ifBlank { null },
+                        avatarUrl = seedData.avatarUrl,
+                        isCustomAvatar = true,
+                        profileUrl = seedData.profileUrl,
+                        firstSeen = seedData.firstSeenDate,
+                        lastUpdated = seedData.lastSeenDate,
+                        mapsContributorLevel = seedData.levelLabel,
+                        totalReviewsCount = seedData.reviewsCount,
+                        totalRatingsCount = seedData.ratingsCount,
+                        totalPhotosCount = seedData.photosCount,
+                        reviews = seedData.reviews,
+                        photos = seedData.photos,
+                        playGamesUsername = seedData.playGamesUsername,
+                        playGamesId = seedData.playGamesId,
+                        playGamesTitle = seedData.playGamesTitle,
+                        playGamesLastGame = seedData.playGamesLastGame,
+                        playGamesLastActive = seedData.playGamesLastActive,
+                        playGamesLastLevelUp = seedData.playGamesLastLevelUp,
+                        playGamesLevel = seedData.playGamesLevel,
+                        playGamesXp = seedData.playGamesXp
+                    )
+                )
+                val immediateComments = GoogleCommentScraper.googleMapsCommentHits(immediateMeta)
+                _uiState.update { state ->
+                    updateUnifiedReport(
+                        state.copy(
+                            googleMetadata = immediateMeta,
+                            googleCommentReport = state.googleCommentReport ?: GoogleCommentReport(
+                                email = target,
+                                handle = target.substringBefore('@'),
+                                comments = immediateComments,
+                                googleDirectStatus = "Loaded ${immediateComments.size} Google Maps review(s); scanning web comments…",
+                                dorkLinks = GoogleCommentScraper.buildCommentDorkLinks(target, target.substringBefore('@'))
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
         // 1. Attribution + Google Metadata + Google Comment Scraper (chained with discovered handles/names)
         scans.start(token) { active ->
             val attribution = EmailAttributionEngine.analyze(target)

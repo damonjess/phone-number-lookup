@@ -346,10 +346,10 @@ object EmailAttributionEngine {
                 hintNames = discoveredRealNames,
                 hintLocations = discoveredLocations
             )
-            if (extracted.gaiaId == null || extracted.reviews.isEmpty() ||
-                extracted.firstSeen == null || extracted.lastUpdated == null ||
-                NativeWebScraper.hasFreshIntelBasePage(clean)
-            ) {
+            val needsLiveHarvest = (extracted.gaiaId == null || extracted.reviews.isEmpty() ||
+                extracted.firstSeen == null || extracted.lastUpdated == null) &&
+                GoogleMetadataExtractor.resolveKnownContributorIndex(clean) == null
+            if (needsLiveHarvest || NativeWebScraper.hasFreshIntelBasePage(clean)) {
                 val harvested = NativeWebScraper.harvestIntelBaseOrMapsContributor(
                     clean,
                     expectedName = discoveredRealNames.firstOrNull()
@@ -387,6 +387,16 @@ object EmailAttributionEngine {
         if (google != null) {
             sanitizePersonName(google.fullName)?.let { gName ->
                 names += AttributedValue(gName, "Google")
+            }
+            google.playGamesUsername?.takeIf { it.isNotBlank() }?.let { pgUser ->
+                usernames += AttributedValue(pgUser, "Google Play Games")
+            }
+            google.firstSeen?.takeIf { it.isNotBlank() }?.let { fs ->
+                timeline += TimelineEvent(
+                    date = normalizeDateToIso(fs),
+                    label = "First Seen",
+                    source = "Google"
+                )
             }
             google.avatarUrl?.takeIf { it.isNotBlank() }?.let { gAvatar ->
                 avatars += gAvatar

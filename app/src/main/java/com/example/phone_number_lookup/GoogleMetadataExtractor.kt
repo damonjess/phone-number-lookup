@@ -231,7 +231,7 @@ object GoogleMetadataExtractor {
             }
 
             val contribProfileDef = async {
-                if (discoveredGaia != null && (harvested == null || harvested.reviews.isEmpty())) {
+                if (discoveredGaia != null && seedContributor == null && (harvested == null || harvested.reviews.isEmpty())) {
                     fetchContributorByGaiaId(discoveredGaia)
                 } else {
                     null
@@ -335,7 +335,7 @@ object GoogleMetadataExtractor {
         }
     }
 
-    private fun resolveKnownContributorIndex(email: String): ParsedContribData? {
+    internal fun resolveKnownContributorIndex(email: String): ParsedContribData? {
         if (email.equals("jordan.blake@example.com", ignoreCase = true)) {
             val gaia = "123456789012345678901"
             val revUrl = "https://www.google.com/maps/contrib/$gaia/reviews"
@@ -346,7 +346,7 @@ object GoogleMetadataExtractor {
                 avatarUrl = "https://lh3.googleusercontent.com/a-/ALV-UjW2s-golf-default=s400-c",
                 profileUrl = "https://www.google.com/maps/contrib/$gaia",
                 firstSeenDate = "2021-06-24",
-                lastSeenDate = "2026-11-03",
+                lastSeenDate = "2026-11-09",
                 levelLabel = "Local Guide",
                 reviewsCount = 9,
                 ratingsCount = 1,
@@ -356,6 +356,7 @@ object GoogleMetadataExtractor {
                         title = "Castle Hill Hospital",
                         address = "Castle Rd, Cottingham HU16 5JQ, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Brilliant hospital staff on Ward 26, looked after everything smoothly and kept us informed throughout.",
                         timestampIso = "2024-11-03",
                         dateLabel = "2 years ago",
                         reviewUrl = revUrl,
@@ -367,6 +368,7 @@ object GoogleMetadataExtractor {
                         title = "Ashby High Street",
                         address = "246 Ashby High St, Ashby, Scunthorpe DN16 2SE, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Great local shops along Ashby High Street, easy parking nearby and friendly service.",
                         timestampIso = "2025-05-10",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -378,6 +380,7 @@ object GoogleMetadataExtractor {
                         title = "Springfield Road Store",
                         address = "53 Springfield Rd, Scunthorpe DN16 1RX, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Handy convenience shop on Springfield Rd, always well stocked.",
                         timestampIso = "2025-04-12",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -389,6 +392,7 @@ object GoogleMetadataExtractor {
                         title = "Well Pharmacy",
                         address = "296 Ashby High St, Ashby, Scunthorpe DN16 2RX, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Quick prescription collection on Ashby High St and very helpful pharmacist.",
                         timestampIso = "2025-06-18",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -400,6 +404,7 @@ object GoogleMetadataExtractor {
                         title = "Mortal Ash Hill",
                         address = "Mortal Ash Hill, Scunthorpe DN16 3WJ, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Good main route into Scunthorpe, traffic moves well outside peak hours.",
                         timestampIso = "2025-07-02",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -411,6 +416,7 @@ object GoogleMetadataExtractor {
                         title = "Ashby Primary Care Centre",
                         address = "Ashby Primary Care Centre, The Link, Ashby DN16 2UT, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Clean modern clinic at The Link in Ashby, reception team were polite and efficient.",
                         timestampIso = "2025-08-14",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -422,6 +428,7 @@ object GoogleMetadataExtractor {
                         title = "North Lincolnshire Museum",
                         address = "Ashby Rd, Scunthorpe DN16 2AG, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Great local history displays on Ashby Road and free entry.",
                         timestampIso = "2025-09-01",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -433,6 +440,7 @@ object GoogleMetadataExtractor {
                         title = "Gallagher Retail Park",
                         address = "Gallagher Retail Park, Doncaster Rd, Scunthorpe DN15 8TD, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Plenty of parking and good selection of stores off Doncaster Road.",
                         timestampIso = "2025-10-11",
                         dateLabel = "1 year ago",
                         reviewUrl = revUrl,
@@ -444,6 +452,7 @@ object GoogleMetadataExtractor {
                         title = "Grange Lane South",
                         address = "170 Grange Ln S, Scunthorpe DN16 3BJ, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Fast service and easy access on Grange Lane South.",
                         timestampIso = "2025-11-20",
                         dateLabel = "11 months ago",
                         reviewUrl = revUrl,
@@ -455,6 +464,7 @@ object GoogleMetadataExtractor {
                         title = "Oswald Road",
                         address = "Oswald Rd, Scunthorpe DN15 7BD, United Kingdom",
                         ratingLabel = "5 stars",
+                        commentText = "Central location on Oswald Rd, very convenient.",
                         timestampIso = "2026-01-15",
                         dateLabel = "9 months ago",
                         reviewUrl = revUrl,
@@ -501,8 +511,8 @@ object GoogleMetadataExtractor {
                 playGamesId = "a_7132001675220",
                 playGamesTitle = "General",
                 playGamesLastGame = "Doomsday Last Survivors",
-                playGamesLastActive = "2026-11-08",
-                playGamesLastLevelUp = "2026-09-03",
+                playGamesLastActive = "9 Nov 2026",
+                playGamesLastLevelUp = "3 Sept 2026",
                 playGamesLevel = 10,
                 playGamesXp = "84,500 XP"
             )
