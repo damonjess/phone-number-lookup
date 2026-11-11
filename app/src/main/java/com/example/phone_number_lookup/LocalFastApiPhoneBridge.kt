@@ -71,7 +71,7 @@ object LocalFastApiPhoneBridge {
         val url = "$cleanBase/api/v1/phone-osint?phone=${ScanHttp.encode(e164Phone)}&country=${ScanHttp.encode(countryCode)}"
         val resp = ScanHttp.get(
             url = url,
-            timeoutMs = 5_500,
+            timeoutMs = 15_000, // Increased from 5_500ms so Telethon + Gemini synthesis never times out at 5.5s
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) {
@@ -169,7 +169,10 @@ object LocalFastApiPhoneBridge {
                 signalDeepLink = msgObj?.optString("signal_deep_link", "")?.takeIf { it.isNotBlank() && it != "null" },
                 viberDeepLink = msgObj?.optString("viber_deep_link", "")?.takeIf { it.isNotBlank() && it != "null" },
                 aiEnabled = aiObj?.optBoolean("enabled", false) ?: false,
-                aiSummary = aiObj?.optString("summary", "")?.takeIf { it.isNotBlank() && it != "null" },
+                aiSummary = aiObj?.optString("summary", "")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?.replace("**", "")
+                    ?.trim(),
                 aiRiskLevel = aiObj?.optString("risk_level", "UNRATED"),
                 notes = notes
             )

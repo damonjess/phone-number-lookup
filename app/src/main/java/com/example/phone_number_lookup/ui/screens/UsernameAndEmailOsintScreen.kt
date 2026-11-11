@@ -102,6 +102,9 @@ fun UsernameAndEmailOsintScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.example.phone_number_lookup.NativeWebScraper.init(context)
+    }
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
 
@@ -258,12 +261,38 @@ fun UsernameAndEmailOsintScreen(
                     )
                     Spacer(Modifier.height(16.dp))
 
-                    if (uiState.googleCommentReport != null || uiState.isCommentScanning) {
+                    val mergedCommentReport = remember(uiState.googleCommentReport, uiState.googleMetadata, uiState.attributionReport) {
+                        val base = uiState.googleCommentReport
+                        val gMeta = uiState.googleMetadata ?: uiState.attributionReport?.googleMetadata
+                        val mapReviewHits = gMeta?.reviews.orEmpty().map { rev ->
+                            com.example.phone_number_lookup.CommentHit(
+                                platform = "Google Maps Review",
+                                title = "${rev.title} (${rev.ratingLabel})",
+                                commentSnippet = rev.commentText.ifBlank { "Reviewed ${rev.title} at ${rev.address}" },
+                                url = rev.reviewUrl.ifBlank { gMeta?.profileUrl.orEmpty() },
+                                authorMatch = target,
+                                date = rev.dateLabel.ifBlank { rev.timestampIso },
+                                sourceEngine = "Google Maps Contributor"
+                            )
+                        }
+                        if (base != null) {
+                            base.copy(comments = (mapReviewHits + base.comments).distinctBy { "${it.title}|${it.url}" })
+                        } else if (mapReviewHits.isNotEmpty()) {
+                            com.example.phone_number_lookup.GoogleCommentReport(
+                                email = target,
+                                handle = target.substringBefore('@'),
+                                comments = mapReviewHits,
+                                googleDirectStatus = "Recovered ${mapReviewHits.size} Google Maps review(s)"
+                            )
+                        } else null
+                    }
+
+                    if (mergedCommentReport != null || uiState.isCommentScanning) {
                         GoogleCommentsSection(
-                            report = uiState.googleCommentReport,
+                            report = mergedCommentReport,
                             isLoading = uiState.isCommentScanning,
                             onOpenUrl = { openUrl(context, it) },
-                            modifier = Modifier.padding(vertical = 4.dp)
+                            modifier = Modifier.padding(vertical = 6.dp)
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                     }
@@ -455,6 +484,32 @@ fun UsernameAndEmailOsintScreen(
                     val resolvedFirstSeen = effectiveGoogle?.firstSeen ?: uiState.attributionReport?.firstSeen
                     val resolvedLastSeen = effectiveGoogle?.lastUpdated ?: uiState.attributionReport?.lastSeen
 
+                    val mergedCommentReport = remember(uiState.googleCommentReport, uiState.googleMetadata, uiState.attributionReport) {
+                        val base = uiState.googleCommentReport
+                        val gMeta = uiState.googleMetadata ?: uiState.attributionReport?.googleMetadata
+                        val mapReviewHits = gMeta?.reviews.orEmpty().map { rev ->
+                            com.example.phone_number_lookup.CommentHit(
+                                platform = "Google Maps Review",
+                                title = "${rev.title} (${rev.ratingLabel})",
+                                commentSnippet = rev.commentText.ifBlank { "Reviewed ${rev.title} at ${rev.address}" },
+                                url = rev.reviewUrl.ifBlank { gMeta?.profileUrl.orEmpty() },
+                                authorMatch = target,
+                                date = rev.dateLabel.ifBlank { rev.timestampIso },
+                                sourceEngine = "Google Maps Contributor"
+                            )
+                        }
+                        if (base != null) {
+                            base.copy(comments = (mapReviewHits + base.comments).distinctBy { "${it.title}|${it.url}" })
+                        } else if (mapReviewHits.isNotEmpty()) {
+                            com.example.phone_number_lookup.GoogleCommentReport(
+                                email = target,
+                                handle = target.substringBefore('@'),
+                                comments = mapReviewHits,
+                                googleDirectStatus = "Recovered ${mapReviewHits.size} Google Maps review(s)"
+                            )
+                        } else null
+                    }
+
                     // 1. Primary IntelBase Dashboard (Top of screen, full IntelBase layout)
                     EmailIntelDashboard(
                         target = target,
@@ -469,7 +524,7 @@ fun UsernameAndEmailOsintScreen(
                         enrichedProfiles = uiState.enrichedProfiles,
                         firstSeen = resolvedFirstSeen,
                         lastSeen = resolvedLastSeen,
-                        googleCommentReport = uiState.googleCommentReport,
+                        googleCommentReport = mergedCommentReport,
                         isCommentScanning = uiState.isCommentScanning
                     )
                     Spacer(modifier = Modifier.height(12.dp))

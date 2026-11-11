@@ -326,7 +326,7 @@ fun PhoneLookupScreen(
                 // 1. AI Threat Synthesis Card
                 if (!phoneReport.aiSummary.isNullOrBlank()) {
                     OsintToolSectionCard(
-                        toolTitle = "// AI Threat Synthesis [${phoneReport.aiRiskLevel ?: "INFO"}]",
+                        toolTitle = "AI Threat Synthesis [${phoneReport.aiRiskLevel ?: "INFO"}]",
                         subtitle = "Synthesized threat intelligence from Gemini",
                         containerColor = when (phoneReport.aiRiskLevel?.uppercase()) {
                             "HIGH" -> MaterialTheme.colorScheme.errorContainer

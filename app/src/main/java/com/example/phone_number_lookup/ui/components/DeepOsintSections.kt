@@ -34,6 +34,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.unit.sp
 import com.example.phone_number_lookup.ApifyStyleEmailIntel
 import com.example.phone_number_lookup.ApifyStyleSummary
 import com.example.phone_number_lookup.AttributedValue
@@ -47,6 +51,7 @@ import com.example.phone_number_lookup.EnrichedProfileCard
 import com.example.phone_number_lookup.OsintProfileValidator
 import com.example.phone_number_lookup.GoogleAccountMetadata
 import com.example.phone_number_lookup.GoogleCommentReport
+import com.example.phone_number_lookup.GoogleMapsReview
 import com.example.phone_number_lookup.PhoneAccountHit
 import com.example.phone_number_lookup.ScrapedWebReport
 import com.example.phone_number_lookup.SearchResultItem
@@ -627,17 +632,31 @@ private fun WebMentionItemRow(item: SearchResultItem, onClick: () -> Unit) {
     }
 }
 
+private const val MAPS_REVIEW_ENGINE = "Google Maps Reviews"
+private val ReviewStarGold = Color(0xFFFFB300)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GoogleCommentsSection(
     report: GoogleCommentReport?,
     isLoading: Boolean,
     onOpenUrl: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Structured Maps reviews (stars, address, owner reply). Rendered as IntelBase-style review cards. */
+    mapsReviews: List<GoogleMapsReview> = emptyList()
 ) {
-    var showAllComments by remember(report) { mutableStateOf(false) }
+    // Not keyed on `report`: results stream in, and a keyed state collapsed the list on every update.
+    var showAllComments by rememberSaveable { mutableStateOf(false) }
+    var showAllReviews by rememberSaveable { mutableStateOf(false) }
 
-    if (report == null && !isLoading) return
+    if (report == null && !isLoading && mapsReviews.isEmpty()) return
+
+    // When we hold the structured reviews, don't also list their flattened CommentHit copies.
+    val webComments = remember(report, mapsReviews) {
+        val all = report?.comments.orEmpty()
+        if (mapsReviews.isNotEmpty()) all.filterNot { it.sourceEngine == MAPS_REVIEW_ENGINE } else all
+    }
+    val totalFound = webComments.size + mapsReviews.size
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -646,20 +665,21 @@ fun GoogleCommentsSection(
         OsintCardContainer(
             title = "GOOGLE & PUBLIC WEB COMMENTS",
             badge = when {
-                isLoading && report == null -> "SCANNING…"
-                isLoading && report != null -> "${report.comments.size} FOUND · SCANNING…"
-                report != null -> "${report.comments.size} FOUND · FREE"
-                else -> "FREE"
+                isLoading && totalFound == 0 -> "SCANNING…"
+                isLoading -> "$totalFound FOUND · SCANNING…"
+                else -> "$totalFound FOUND · FREE"
             },
             tone = Tone.ACCENT
         ) {
-            if (isLoading && report == null) {
+            if (isLoading && report == null && mapsReviews.isEmpty()) {
                 LoadingRow("Scraping free Google, Reddit, HackerNews, GitHub & StackOverflow comment indexes…")
-            } else if (report != null) {
+            } else {
                 if (isLoading) {
                     LoadingRow("Enriching with discovered usernames, Google Maps reviews & public comment threads…")
                 }
-                Notice(report.googleDirectStatus, tone = if (report.comments.isNotEmpty()) Tone.ACCENT else Tone.INFO)
+                report?.let {
+                    Notice(it.googleDirectStatus, tone = if (totalFound > 0) Tone.ACCENT else Tone.INFO)
+                }
                 Text(
                     text = "Free sources: Google Search, Google Maps Reviews, Reddit, Hacker News, GitHub, Stack Overflow — no API key required.",
                     style = MaterialTheme.typography.labelSmall,
@@ -668,9 +688,52 @@ fun GoogleCommentsSection(
                     modifier = Modifier.padding(top = 4.dp)
                 )
 
-                if (report.comments.isNotEmpty()) {
-                    val visibleComments = if (showAllComments) report.comments else report.comments.take(5)
+                if (mapsReviews.isNotEmpty()) {
+                    val visibleReviews = if (showAllReviews) mapsReviews else mapsReviews.take(4)
                     Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "GOOGLE MAPS REVIEWS · showing ${visibleReviews.size} of ${mapsReviews.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    visibleReviews.forEach { rev ->
+                        MapsReviewCard(
+                            review = rev,
+                            onClick = {
+                                val target = rev.reviewUrl.ifBlank {
+                                    "https://www.google.com/maps/search/?api=1&query=" +
+                                        java.net.URLEncoder.encode("${rev.title} ${rev.address}".trim(), "UTF-8")
+                                }
+                                onOpenUrl(target)
+                            }
+                        )
+                    }
+                    if (mapsReviews.size > 4) {
+                        Text(
+                            text = if (showAllReviews) "Show fewer reviews" else "Show all ${mapsReviews.size} reviews",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            softWrap = true,
+                            modifier = Modifier
+                                .padding(top = 8.dp)
+                                .clickable { showAllReviews = !showAllReviews }
+                        )
+                    }
+                }
+
+                if (webComments.isNotEmpty()) {
+                    val visibleComments = if (showAllComments) webComments else webComments.take(5)
+                    Spacer(Modifier.height(6.dp))
+                    if (mapsReviews.isNotEmpty()) {
+                        Text(
+                            text = "OTHER PUBLIC COMMENTS & MENTIONS",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     visibleComments.forEachIndexed { idx, hit ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -680,9 +743,9 @@ fun GoogleCommentsSection(
                         }
                         CommentHitBlock(hit = hit, onClick = { onOpenUrl(hit.url) })
                     }
-                    if (report.comments.size > 5) {
+                    if (webComments.size > 5) {
                         Text(
-                            text = if (showAllComments) "Show fewer comments" else "Show all ${report.comments.size} comments",
+                            text = if (showAllComments) "Show fewer comments" else "Show all ${webComments.size} comments",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -702,6 +765,86 @@ fun GoogleCommentsSection(
                 subtitle = "Open targeted public comment searches directly in your browser",
                 dorks = report.dorkLinks
             )
+        }
+    }
+}
+
+/** One Google Maps review, laid out like IntelBase: place, gold stars, address, review text, date. */
+@Composable
+private fun MapsReviewCard(review: GoogleMapsReview, onClick: () -> Unit) {
+    val stars = review.stars.coerceIn(1, 5)
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = review.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "★".repeat(stars) + "☆".repeat(5 - stars),
+                    color = ReviewStarGold,
+                    fontSize = 14.sp
+                )
+            }
+            val meta = listOf(review.category, review.priceRange)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (review.address.isNotBlank() && review.address != "Google Maps") {
+                Text(
+                    text = review.address,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (review.commentText.isNotBlank()) {
+                Text(
+                    text = review.commentText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            if (review.ownerReply.isNotBlank()) {
+                Text(
+                    text = "Owner reply: ${review.ownerReply}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 10.dp)
+                )
+            }
+            val date = review.dateLabel.ifBlank { review.timestampIso }
+            if (date.isNotBlank()) {
+                Text(
+                    text = date,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -1551,7 +1694,7 @@ fun UnifiedPhoneIntelligenceDashboard(
                 StatTile(value = "${report.riskScore}%", label = "THREAT SCORE", tone = riskTone, modifier = Modifier.weight(1f).clickable { selectedTab = 0 })
                 StatTile(value = report.corporateFilings.size.toString(), label = "CO. FILINGS", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 1 })
                 StatTile(value = report.webPages.size.toString(), label = "WEB HITS", tone = Tone.INFO, modifier = Modifier.weight(1f).clickable { selectedTab = 2 })
-                StatTile(value = report.messagingApps.count { it.verifiedPresence }.toString(), label = "MESSAGING", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 3 })
+                StatTile(value = report.messagingApps.count { it.verifiedPresence }.toString(), label = "MSG APPS", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 3 })
             }
 
             Spacer(Modifier.height(8.dp))

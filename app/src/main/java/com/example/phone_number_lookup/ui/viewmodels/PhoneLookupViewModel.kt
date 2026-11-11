@@ -154,39 +154,31 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
 
         scans.start(token) { active ->
             try {
-                val exactQueries = listOf(
+                // Include UK 4+3+4 spacing (for 01/02/03/08 corporate numbers like 0344 481 2812) and 5+6 spacing
+                val cleanLocal = localFormat.filter { it.isDigit() }
+                val fourThreeFour = if (cleanLocal.length == 11 && cleanLocal.startsWith("0")) {
+                    "${cleanLocal.substring(0, 4)} ${cleanLocal.substring(4, 7)} ${cleanLocal.substring(7)}"
+                } else null
+                val fiveSix = if (cleanLocal.length == 11 && cleanLocal.startsWith("0")) {
+                    "${cleanLocal.substring(0, 5)} ${cleanLocal.substring(5)}"
+                } else null
+
+                val exactQueries = listOfNotNull(
                     localFormat,
+                    fourThreeFour,
+                    fiveSix,
                     formats.e164,
                     formats.international,
                     formats.national,
                     formats.rfc3966
                 ).distinct()
-                val primaryResponse = SearchRepository.searchPhoneNumber(exactQueries)
 
-                if (primaryResponse.results.isEmpty() && primaryResponse.error == null) {
-                    val prefixQueries = buildPrefixFallbackQueries(normalized, localFormat)
-                    if (prefixQueries.isNotEmpty()) {
-                        val fallbackResponse = SearchRepository.searchWeb(prefixQueries)
-                        if (scans.isCurrent(active) && fallbackResponse.results.isNotEmpty()) {
-                            _uiState.update { state ->
-                                val merged = (fallbackResponse.results + state.searchResults)
-                                    .distinctBy { it.url.lowercase().trimEnd('/') }
-                                state.copy(
-                                    searchResults = merged,
-                                    searchError = null,
-                                    isSearching = false,
-                                    isPrefixWebFallback = state.searchResults.isEmpty(),
-                                    prefixSearched = if (state.searchResults.isEmpty()) prefixQueries.first() else null
-                                )
-                            }
-                            return@start
-                        }
-                    }
-                }
+                val primaryResponse = SearchRepository.searchPhoneNumber(exactQueries)
+                val verifiedPrimary = cleanAndFilterPhoneResults(primaryResponse.results, normalized, localFormat)
 
                 if (scans.isCurrent(active)) {
                     _uiState.update { state ->
-                        val merged = (primaryResponse.results + state.searchResults)
+                        val merged = (verifiedPrimary + state.searchResults)
                             .distinctBy { it.url.lowercase().trimEnd('/') }
                         state.copy(
                             searchResults = merged,
@@ -242,7 +234,12 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
 
                 if (scans.isCurrent(active)) {
                     _uiState.update { state ->
-                        val mergedSearch = (state.searchResults + (footprint?.extraWebResults.orEmpty()))
+                        val verifiedExtra = cleanAndFilterPhoneResults(
+                            footprint?.extraWebResults.orEmpty(),
+                            normalized,
+                            localFormat
+                        )
+                        val mergedSearch = (state.searchResults + verifiedExtra)
                             .distinctBy { it.url.lowercase().trimEnd('/') }
                         val whoCalledRecovered = footprint?.directoryReports?.firstOrNull {
                             it.source.contains("Who-Called", ignoreCase = true)
@@ -267,7 +264,7 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                             searchError = null,
                             isSearching = false,
                             isDeepFootprintScanning = false,
-                            isPrefixWebFallback = if (footprint?.extraWebResults.orEmpty().isNotEmpty()) false else state.isPrefixWebFallback
+                            isPrefixWebFallback = if (verifiedExtra.isNotEmpty()) false else state.isPrefixWebFallback
                         )
                     }
                     refreshVerdict()
@@ -284,6 +281,65 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         scanPhoneNumber(normalized)
     }
 
+    /**
+     * Decodes numeric HTML entities like &#0183; and &#32; from Bing/web snippets
+     * and keeps only results that actually contain the target phone number digits.
+     */
+    private fun cleanAndFilterPhoneResults(
+        results: List<SearchResultItem>,
+        normalized: String,
+        localFormat: String
+    ): List<SearchResultItem> {
+        val coreDigits = localFormat.filter { it.isDigit() }.removePrefix("0")
+        if (coreDigits.length < 7) return emptyList()
+        val fullLocalDigits = "0$coreDigits"
+        val e164Digits = normalized.filter { it.isDigit() }
+
+        return results.mapNotNull { item ->
+            val cleanTitle = decodeHtmlEntities(item.title)
+            val cleanSnippet = decodeHtmlEntities(item.snippet)
+            val combined = "$cleanTitle $cleanSnippet ${item.url}"
+
+            // Reject CJK (Chinese/Japanese) fallback spam
+            if (combined.count { it.code in 0x3040..0x30FF || it.code in 0x4E00..0x9FFF } > 3) {
+                return@mapNotNull null
+            }
+
+            // Strip formatting separators (spaces, hyphens, parens, dots) and verify the number is actually on the page
+            val collapsedDigits = combined.replace(Regex("""[\s\-().+]+"""), "")
+            val hasExactNumber = collapsedDigits.contains(coreDigits) ||
+                collapsedDigits.contains(fullLocalDigits) ||
+                collapsedDigits.contains(e164Digits)
+
+            if (!hasExactNumber) return@mapNotNull null
+
+            item.copy(
+                title = cleanTitle,
+                snippet = cleanSnippet
+            )
+        }.distinctBy { it.url.lowercase().trimEnd('/') }
+    }
+
+    private fun decodeHtmlEntities(input: String): String {
+        if (input.isBlank()) return input
+        return input
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace(Regex("""&#x([0-9a-fA-F]+);""")) { m ->
+                m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: ""
+            }
+            .replace(Regex("""&#0*(\d+);""")) { m ->
+                m.groupValues[1].toIntOrNull(10)?.toChar()?.toString() ?: ""
+            }
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
     internal fun buildPrefixFallbackQueries(normalized: String, localFormat: String): List<String> {
         val cleanDigits = localFormat.filter { it.isDigit() }
         if (!normalized.startsWith("+44") || cleanDigits.length < 7) return emptyList()
@@ -297,11 +353,6 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 val prefix7 = cleanDigits.take(7)
                 val formattedPrefix = "${cleanDigits.take(4)} ${cleanDigits.substring(4, 7)}"
                 listOf(formattedPrefix, prefix7)
-            }
-            cleanDigits.startsWith("07") && cleanDigits.length >= 6 -> {
-                val prefix6 = cleanDigits.take(6)
-                val prefix5 = cleanDigits.take(5)
-                listOf(prefix6, prefix5)
             }
             else -> emptyList()
         }
