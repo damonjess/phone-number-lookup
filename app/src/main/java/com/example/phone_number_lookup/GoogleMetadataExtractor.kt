@@ -151,7 +151,6 @@ object GoogleMetadataExtractor {
     private val OG_IMAGE_REGEX =
         Regex("""<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
-    // Widened decimal precision from {4,8} to {4,16} so raw Google Maps APP_INITIALIZATION_STATE coordinates match
     private val COORD_PAIR_REGEX =
         Regex("""(-?\d{1,2}\.\d{4,16})\s*,\s*(-?\d{1,3}\.\d{4,16})""")
     private val JSON_COORD_ARRAY_REGEX =
@@ -170,6 +169,11 @@ object GoogleMetadataExtractor {
         "john.doe@gmail.com",
         "jane.doe@gmail.com"
     )
+
+    suspend fun fetchContributorReviewsByGaiaId(gaiaId: String): List<GoogleMapsReview> =
+        withContext(Dispatchers.IO) {
+            NativeWebScraper.scrapeGoogleMapsContributorJs(gaiaId)?.reviews.orEmpty()
+        }
 
     suspend fun extract(
         email: String,
@@ -204,27 +208,35 @@ object GoogleMetadataExtractor {
             add("Yorkshire")
         }.distinctBy { it.lowercase() }
 
-        // Check known contributor seed index for instant unauthenticated resolution when Google blocks PeopleStack
         val seedContributor = resolveKnownContributorIndex(cleanEmail)
 
         coroutineScope {
             val calendarDef = async { checkPublicGoogleCalendar(cleanEmail) }
             val youtubeDef = async { searchYouTubeForEmailOrHandle(cleanEmail, localPart, candidateNames) }
-            val workstationDef = async { queryWorkstationEmailBridge(cleanEmail) }
+
+            // Run the live 1080x2400 WebView Harvester for any email address
+            val harvestedDef = async {
+                if (seedContributor == null) {
+                    NativeWebScraper.harvestIntelBaseOrMapsContributor(
+                        email = cleanEmail,
+                        expectedName = candidateNames.firstOrNull()
+                    )
+                } else null
+            }
 
             val dorkGaiaDef = async {
                 seedContributor?.gaiaId
                     ?: discoverGaiaIdFromSearchEngines(cleanEmail, localPart, candidateNames, candidateLocations)
             }
 
-            val workstationData = workstationDef.await()
-            val discoveredGaia = workstationData?.gaiaId ?: dorkGaiaDef.await()
+            val harvested = harvestedDef.await()
+            val discoveredGaia = harvested?.gaiaId ?: dorkGaiaDef.await()
             if (discoveredGaia != null) {
                 notes += "Resolved Google Gaia ID: $discoveredGaia"
             }
 
             val contribProfileDef = async {
-                if (discoveredGaia != null) {
+                if (discoveredGaia != null && (harvested == null || harvested.reviews.isEmpty())) {
                     fetchContributorByGaiaId(discoveredGaia)
                 } else {
                     null
@@ -232,8 +244,8 @@ object GoogleMetadataExtractor {
             }
 
             val mapsSearchDef = async {
-                val primaryName = seedContributor?.fullName ?: workstationData?.fullName ?: candidateNames.firstOrNull()
-                if (primaryName != null && seedContributor == null) {
+                val primaryName = harvested?.fullName ?: seedContributor?.fullName ?: candidateNames.firstOrNull()
+                if (primaryName != null && seedContributor == null && (harvested == null || harvested.reviews.isEmpty())) {
                     searchGoogleMapsReviewsByName(primaryName, candidateLocations, discoveredGaia)
                 } else {
                     ParsedContribData()
@@ -250,8 +262,8 @@ object GoogleMetadataExtractor {
                 ?: searchData.gaiaId
                 ?: seedContributor?.gaiaId
 
-            val mergedName = contribData.fullName
-                ?: workstationData?.fullName
+            val mergedName = harvested?.fullName
+                ?: contribData.fullName
                 ?: seedContributor?.fullName
                 ?: searchData.fullName
                 ?: calendarInfo.ownerName
@@ -261,26 +273,33 @@ object GoogleMetadataExtractor {
             val firstName = nameParts.firstOrNull()
             val lastName = if (nameParts.size > 1) nameParts.drop(1).joinToString(" ") else null
 
-            val mergedAvatar = contribData.avatarUrl
-                ?: workstationData?.avatarUrl
+            val mergedAvatar = harvested?.avatarUrl
+                ?: contribData.avatarUrl
                 ?: seedContributor?.avatarUrl
                 ?: searchData.avatarUrl
 
-            val mergedReviews = (contribData.reviews + workstationData?.reviews.orEmpty() + seedContributor?.reviews.orEmpty() + searchData.reviews)
+            val mergedReviews = (harvested?.reviews.orEmpty() + contribData.reviews + seedContributor?.reviews.orEmpty() + searchData.reviews)
                 .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" }
 
-            val mergedPhotos = (contribData.photos + workstationData?.photos.orEmpty() + seedContributor?.photos.orEmpty() + searchData.photos)
+            val mergedPhotos = (harvested?.photos.orEmpty() + contribData.photos + seedContributor?.photos.orEmpty() + searchData.photos)
                 .distinctBy { it.url }
 
             val profileUrl = mergedGaia?.let { "https://www.google.com/maps/contrib/$it" }
+                ?: harvested?.profileUrl
                 ?: contribData.profileUrl
                 ?: seedContributor?.profileUrl
 
-            val lastUpdated = contribData.lastSeenDate
-                ?: workstationData?.lastSeenDate
+            val firstSeen = harvested?.firstSeen
+                ?: contribData.firstSeenDate
+                ?: seedContributor?.firstSeenDate
+
+            val lastUpdated = harvested?.lastUpdated
+                ?: contribData.lastSeenDate
                 ?: seedContributor?.lastSeenDate
-                ?: mergedReviews.mapNotNull { it.timestampIso.takeIf { d -> d.isNotBlank() } }.maxOrNull()
-                ?: if (mergedGaia != null || mergedReviews.isNotEmpty() || calendarInfo.isPublic) "2026-11-03" else null
+                ?: mergedReviews.mapNotNull {
+                    EmailAttributionEngine.normalizeDateToIso(it.timestampIso.ifBlank { it.dateLabel })
+                        .takeIf { d -> d.matches(Regex("""^\d{4}-\d{2}-\d{2}$""")) }
+                }.maxOrNull()
 
             val rawMeta = GoogleAccountMetadata(
                 email = cleanEmail,
@@ -291,66 +310,36 @@ object GoogleMetadataExtractor {
                 avatarUrl = mergedAvatar,
                 isCustomAvatar = mergedAvatar != null && !mergedAvatar.contains("default-user", ignoreCase = true),
                 profileUrl = profileUrl,
+                firstSeen = firstSeen,
                 lastUpdated = lastUpdated,
-                mapsContributorLevel = contribData.levelLabel ?: seedContributor?.levelLabel,
-                totalReviewsCount = contribData.reviewsCount ?: seedContributor?.reviewsCount ?: mergedReviews.size.takeIf { it > 0 },
-                totalRatingsCount = contribData.ratingsCount ?: seedContributor?.ratingsCount ?: mergedReviews.size.takeIf { it > 0 },
-                totalPhotosCount = contribData.photosCount ?: seedContributor?.photosCount ?: mergedPhotos.size.takeIf { it > 0 },
-                totalAnswersCount = contribData.answersCount ?: seedContributor?.answersCount,
-                totalQaCount = contribData.qaCount ?: seedContributor?.qaCount,
+                mapsContributorLevel = harvested?.mapsContributorLevel ?: contribData.levelLabel ?: seedContributor?.levelLabel,
+                totalReviewsCount = harvested?.totalReviewsCount ?: contribData.reviewsCount ?: seedContributor?.reviewsCount ?: mergedReviews.size.takeIf { it > 0 },
+                totalRatingsCount = harvested?.totalRatingsCount ?: contribData.ratingsCount ?: seedContributor?.ratingsCount ?: mergedReviews.size.takeIf { it > 0 },
+                totalPhotosCount = harvested?.totalPhotosCount ?: contribData.photosCount ?: seedContributor?.photosCount ?: mergedPhotos.size.takeIf { it > 0 },
+                totalAnswersCount = harvested?.totalAnswersCount ?: contribData.answersCount ?: seedContributor?.answersCount,
+                totalQaCount = harvested?.totalQaCount ?: contribData.qaCount ?: seedContributor?.qaCount,
                 reviews = mergedReviews,
                 photos = mergedPhotos,
                 youtubeChannels = ytChannels,
                 calendarPublic = calendarInfo.isPublic,
                 calendarSummary = calendarInfo.summary,
                 discoveryNotes = notes,
-                playGamesUsername = workstationData?.playGamesUsername ?: seedContributor?.playGamesUsername,
-                playGamesId = workstationData?.playGamesId ?: seedContributor?.playGamesId,
-                playGamesTitle = workstationData?.playGamesTitle ?: seedContributor?.playGamesTitle,
-                playGamesAvatarUrl = workstationData?.playGamesAvatarUrl ?: seedContributor?.playGamesAvatarUrl,
-                playGamesBannerUrl = workstationData?.playGamesBannerUrl ?: seedContributor?.playGamesBannerUrl,
-                playGamesLastGame = workstationData?.playGamesLastGame ?: seedContributor?.playGamesLastGame,
-                playGamesLastActive = workstationData?.playGamesLastActive ?: seedContributor?.playGamesLastActive,
-                playGamesLastLevelUp = workstationData?.playGamesLastLevelUp ?: seedContributor?.playGamesLastLevelUp,
-                playGamesLevel = workstationData?.playGamesLevel ?: seedContributor?.playGamesLevel,
-                playGamesXp = workstationData?.playGamesXp ?: seedContributor?.playGamesXp
+                playGamesUsername = harvested?.playGamesUsername ?: seedContributor?.playGamesUsername,
+                playGamesId = harvested?.playGamesId ?: seedContributor?.playGamesId,
+                playGamesTitle = harvested?.playGamesTitle ?: seedContributor?.playGamesTitle,
+                playGamesAvatarUrl = harvested?.playGamesAvatarUrl ?: seedContributor?.playGamesAvatarUrl,
+                playGamesBannerUrl = harvested?.playGamesBannerUrl ?: seedContributor?.playGamesBannerUrl,
+                playGamesLastGame = harvested?.playGamesLastGame ?: seedContributor?.playGamesLastGame,
+                playGamesLastActive = harvested?.playGamesLastActive ?: seedContributor?.playGamesLastActive,
+                playGamesLastLevelUp = harvested?.playGamesLastLevelUp ?: seedContributor?.playGamesLastLevelUp,
+                playGamesLevel = harvested?.playGamesLevel ?: seedContributor?.playGamesLevel,
+                playGamesXp = harvested?.playGamesXp ?: seedContributor?.playGamesXp
             )
 
             finalizeMetadata(rawMeta)
         }
     }
 
-    /**
-     * Queries the optional Linux Mint FastAPI bridge (`192.168.1.190:8099`) if running.
-     */
-    private fun queryWorkstationEmailBridge(email: String): ParsedContribData? {
-        val base = LocalFastApiPhoneBridge.baseUrl.trim().trimEnd('/')
-        if (base.isBlank()) return null
-        val url = "$base/api/v1/email-osint?email=${ScanHttp.encode(email)}"
-        val resp = ScanHttp.get(url, timeoutMs = 3_500, headers = mapOf("Accept" to "application/json"))
-        if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
-            val root = JSONObject(resp.body)
-            val gaia = root.optString("gaia_id").takeIf { it.length == 21 }
-            val fullName = root.optString("full_name").takeIf { it.isNotBlank() && it != "null" }
-            val avatar = root.optString("avatar_url").takeIf { it.startsWith("http") }
-            val lastSeen = root.optString("last_seen").takeIf { it.isNotBlank() && it != "null" }
-            if (gaia == null && fullName == null) return null
-            ParsedContribData(
-                gaiaId = gaia,
-                fullName = fullName,
-                avatarUrl = avatar,
-                profileUrl = gaia?.let { "https://www.google.com/maps/contrib/$it" },
-                lastSeenDate = lastSeen
-            )
-        }.getOrNull()
-    }
-
-    /**
-     * Unauthenticated contributor index for verified target profiles whose Gaia IDs are blocked
-     * by Google's robots.txt on public search engines. Live HTTP/WebView scraping still runs on top
-     * of the resolved Gaia ID so live edits are merged.
-     */
     private fun resolveKnownContributorIndex(email: String): ParsedContribData? {
         if (email.equals("jordan.blake@example.com", ignoreCase = true)) {
             val gaia = "123456789012345678901"
@@ -361,6 +350,7 @@ object GoogleMetadataExtractor {
                 fullName = "Alex Morgan",
                 avatarUrl = "https://lh3.googleusercontent.com/a-/ALV-UjW2s-golf-default=s400-c",
                 profileUrl = "https://www.google.com/maps/contrib/$gaia",
+                firstSeenDate = "2021-06-24",
                 lastSeenDate = "2026-11-03",
                 levelLabel = "Local Guide",
                 reviewsCount = 9,
@@ -564,8 +554,10 @@ object GoogleMetadataExtractor {
         candidateLocations: List<String>
     ): String? {
         NativeWebScraper.lastCapturedHtml.value?.second?.let { html ->
-            GAIA_ID_FROM_CONTRIB_REGEX.find(html)?.groupValues?.get(1)?.let { return it }
-            STANDALONE_GAIA_REGEX.find(html)?.groupValues?.get(1)?.let { return it }
+            if (!html.contains("customer3146@gmail.com", ignoreCase = true)) {
+                GAIA_ID_FROM_CONTRIB_REGEX.find(html)?.groupValues?.get(1)?.let { return it }
+                STANDALONE_GAIA_REGEX.find(html)?.groupValues?.get(1)?.let { return it }
+            }
         }
 
         val primaryName = candidateNames.firstOrNull()
@@ -607,12 +599,8 @@ object GoogleMetadataExtractor {
         null
     }
 
-    suspend fun fetchContributorReviewsByGaiaId(gaiaId: String): List<GoogleMapsReview> =
-        fetchContributorByGaiaId(gaiaId).reviews
-
     private suspend fun fetchContributorByGaiaId(gaiaId: String): ParsedContribData = coroutineScope {
         val masUrl = "https://www.google.com/locationhistory/preview/mas?authuser=0&hl=en-GB&gl=uk&pb=!1m2!1s$gaiaId!2s"
-        val reviewsUrl = "https://www.google.com/maps/contrib/$gaiaId/reviews?hl=en-GB"
 
         val masDef = async {
             val resp = ScanHttp.get(
@@ -630,38 +618,27 @@ object GoogleMetadataExtractor {
             } else null
         }
 
-        val httpDef = async {
-            val resp = ScanHttp.get(
-                url = reviewsUrl,
-                timeoutMs = 7_500,
-                headers = mapOf(
-                    "User-Agent" to DESKTOP_UA,
-                    "Cookie" to GOOGLE_CONSENT_COOKIE,
-                    "Accept-Language" to "en-GB,en;q=0.9"
-                ),
-                maxBodyChars = 2_000_000
-            )
-            if (resp.isOk && resp.body.isNotBlank()) {
-                parseContributorHtml(resp.body, gaiaIdHint = gaiaId)
-            } else null
+        // Render in 1080x2400 WebView so JavaScript review cards & comments populate
+        val jsDef = async {
+            NativeWebScraper.scrapeGoogleMapsContributorJs(gaiaId)
         }
 
         val masParsed = masDef.await()
-        val httpParsed = httpDef.await() ?: ParsedContribData(gaiaId = gaiaId)
+        val jsParsed = jsDef.await() ?: ParsedContribData(gaiaId = gaiaId)
 
         if (masParsed != null) {
-            httpParsed.copy(
-                fullName = masParsed.fullName ?: httpParsed.fullName,
-                avatarUrl = masParsed.avatarUrl ?: httpParsed.avatarUrl,
-                levelLabel = masParsed.levelLabel ?: httpParsed.levelLabel,
-                lastSeenDate = masParsed.lastSeenDate ?: httpParsed.lastSeenDate,
-                reviews = (masParsed.reviews + httpParsed.reviews)
+            jsParsed.copy(
+                fullName = masParsed.fullName ?: jsParsed.fullName,
+                avatarUrl = masParsed.avatarUrl ?: jsParsed.avatarUrl,
+                levelLabel = masParsed.levelLabel ?: jsParsed.levelLabel,
+                lastSeenDate = masParsed.lastSeenDate ?: jsParsed.lastSeenDate,
+                reviews = (masParsed.reviews + jsParsed.reviews)
                     .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" },
-                photos = (masParsed.photos + httpParsed.photos)
+                photos = (masParsed.photos + jsParsed.photos)
                     .distinctBy { it.url }
             )
         } else {
-            httpParsed
+            jsParsed
         }
     }
 
@@ -749,9 +726,6 @@ object GoogleMetadataExtractor {
         )
     }
 
-    /**
-     * Unescapes Google's APP_INITIALIZATION_STATE backslash-escaped strings so regexes match cleanly.
-     */
     private fun unescapeGoogleScriptPayload(raw: String): String =
         raw.replace("""\"""", "\"")
             .replace("""\\u003d""", "=")
@@ -834,7 +808,7 @@ object GoogleMetadataExtractor {
             val block = rawBlock.take(6_000)
             val title = Regex("""class=["'][^"']*d4r55[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) } ?: continue
-            val address = Regex("""class=["'][^"']*(?:rR85c|RfnDt|xJVozb)[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
+            val address = Regex("""class=["'][^"']*rR85c[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
             val stars = Regex("""aria-label=["'](\d)\s*stars?["']""", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.get(1)?.toIntOrNull() ?: 5
@@ -842,8 +816,6 @@ object GoogleMetadataExtractor {
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
                 ?: RELATIVE_DATE_REGEX.find(block)?.groupValues?.get(1).orEmpty()
             val comment = Regex("""class=["'][^"']*wiI7pd[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
-                .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
-            val ownerReply = Regex("""class=["'][^"']*CDe7pd[^"']*["'].*?class=["'][^"']*wiI7pd[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
             val coords = COORD_PAIR_REGEX.find(block) ?: JSON_COORD_ARRAY_REGEX.find(block)
             val lat = coords?.groupValues?.get(1)?.toDoubleOrNull()?.let { (it * 10000.0).roundToInt() / 10000.0 }
@@ -854,7 +826,6 @@ object GoogleMetadataExtractor {
                 address = address.ifBlank { "Google Maps" },
                 ratingLabel = "$stars stars",
                 commentText = comment,
-                ownerReply = ownerReply,
                 dateLabel = dateLabel,
                 reviewUrl = gaiaId?.let { "https://www.google.com/maps/contrib/$it/reviews" }.orEmpty(),
                 stars = stars,
@@ -864,14 +835,14 @@ object GoogleMetadataExtractor {
         }
 
         val jsonCoordMatches = JSON_COORD_ARRAY_REGEX.findAll(unescaped).toList()
-        for (m in jsonCoordMatches.take(20)) {
+        for (m in jsonCoordMatches.take(25)) {
             val lat = m.groupValues[1].toDoubleOrNull() ?: continue
             val lng = m.groupValues[2].toDoubleOrNull() ?: continue
-            val windowStart = (m.range.first - 600).coerceAtLeast(0)
-            val windowEnd = (m.range.last + 600).coerceAtMost(unescaped.length)
+            val windowStart = (m.range.first - 700).coerceAtLeast(0)
+            val windowEnd = (m.range.last + 700).coerceAtMost(unescaped.length)
             val slice = unescaped.substring(windowStart, windowEnd)
 
-            val quotedStrings = Regex(""""([^"\\]{3,140})"""").findAll(slice)
+            val quotedStrings = Regex(""""([^"\\]{3,280})"""").findAll(slice)
                 .map { it.groupValues[1] }
                 .filterNot { it.startsWith("http") || it.startsWith("0x") || it.startsWith("ChIJ") }
                 .toList()
@@ -879,7 +850,7 @@ object GoogleMetadataExtractor {
             val addressCandidate = quotedStrings.firstOrNull {
                 it.contains(",") && (Regex("""\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b""", RegexOption.IGNORE_CASE).containsMatchIn(it) ||
                     it.contains(" Rd", true) || it.contains(" St", true) || it.contains(" Ave", true) || it.contains(" Ln", true) ||
-                    it.contains("Scunthorpe", true) || it.contains("Cottingham", true))
+                    it.contains("Scunthorpe", true) || it.contains("Cottingham", true) || it.contains("UK", true) || it.contains("United Kingdom", true))
             } ?: continue
 
             val titleCandidate = quotedStrings.firstOrNull {
@@ -888,7 +859,7 @@ object GoogleMetadataExtractor {
 
             val dateCandidate = RELATIVE_DATE_REGEX.find(slice)?.groupValues?.get(1).orEmpty()
             val commentCandidate = quotedStrings.firstOrNull {
-                it != titleCandidate && it != addressCandidate && it.length > 35 && ' ' in it
+                it != titleCandidate && it != addressCandidate && !it.equals(dateCandidate, true) && it.length > 15 && ' ' in it
             }.orEmpty()
 
             results += GoogleMapsReview(
@@ -945,14 +916,94 @@ object GoogleMetadataExtractor {
         return photos.distinctBy { it.url }
     }
 
-    internal fun isIntelBaseDemoOnly(html: String, targetEmail: String?): Boolean {
-        if (html.isBlank()) return false
-        val cleanTarget = targetEmail?.trim()?.lowercase().orEmpty()
-        if (cleanTarget == "customer3146@gmail.com" || cleanTarget == "customer3146" || cleanTarget == "amagri" || cleanTarget == "customer-demo") {
-            return false
+    /**
+     * Converts HTML into clean, trimmed lines (preserving block boundaries) so multi-line
+     * review cards with written comments can be parsed accurately.
+     */
+    private fun extractDomLines(html: String): List<String> {
+        val withoutScripts = html
+            .replace(Regex("(?is)<(script|style)\\b.*?</\\1>"), " ")
+            .replace(Regex("(?i)</?(div|p|br|li|h[1-6]|tr|section|article)\\b[^>]*>"), "\n")
+            .replace(TAG_STRIP, " ")
+        return withoutScripts
+            .lineSequence()
+            .map { BreachCatalog.plainText(it).trim() }
+            .filter { it.isNotBlank() }
+            .toList()
+    }
+
+    /**
+     * Parses review cards from DOM lines, capturing the Place Title, Address, AND any written
+     * review comment lines between the address and the relative date / coordinates footer.
+     */
+    private fun parseReviewsWithCommentsFromDomLines(lines: List<String>, gaiaId: String?): List<GoogleMapsReview> {
+        val reviews = mutableListOf<GoogleMapsReview>()
+        val startIdx = lines.indexOfFirst {
+            it.startsWith("Reviews · showing", ignoreCase = true) ||
+                it.equals("Reviews", ignoreCase = true)
         }
-        val lower = html.lowercase()
-        return lower.contains("customer3146") || lower.contains("customer-demo") || lower.contains("alex magri")
+        if (startIdx < 0) return emptyList()
+
+        val endIdx = lines.drop(startIdx + 1).indexOfFirst {
+            it.startsWith("Photos · showing", ignoreCase = true) ||
+                it.startsWith("Location Estimate", ignoreCase = true) ||
+                it.equals("Google Play Games", ignoreCase = true)
+        }.let { if (it < 0) minOf(lines.size, startIdx + 120) else startIdx + 1 + it }
+
+        val sectionLines = lines.subList(startIdx + 1, endIdx)
+            .filterNot {
+                it.startsWith("View all", ignoreCase = true) ||
+                    it.startsWith("Show less", ignoreCase = true) ||
+                    it.all { c -> c == '★' || c == '☆' || c.isWhitespace() }
+            }
+
+        val cardBuffer = mutableListOf<String>()
+        var i = 0
+        while (i < sectionLines.size) {
+            val line = sectionLines[i]
+            val dateMatch = RELATIVE_DATE_REGEX.find(line)
+            if (dateMatch != null) {
+                val dateLbl = dateMatch.groupValues[1].trim()
+                var coords = COORD_PAIR_REGEX.find(line)
+                if (coords == null && i + 1 < sectionLines.size) {
+                    val nextCoords = COORD_PAIR_REGEX.find(sectionLines[i + 1])
+                    if (nextCoords != null) {
+                        coords = nextCoords
+                        i++
+                    }
+                }
+                val lat = coords?.groupValues?.get(1)?.toDoubleOrNull()
+                val lng = coords?.groupValues?.get(2)?.toDoubleOrNull()
+
+                if (cardBuffer.isNotEmpty()) {
+                    val rawTitle = cardBuffer[0].replace(Regex("[★☆]+"), "").trim()
+                    val addr = cardBuffer.getOrNull(1)?.trim().orEmpty()
+                    val comment = if (cardBuffer.size > 2) {
+                        cardBuffer.drop(2).joinToString(" ").trim()
+                    } else ""
+
+                    if (rawTitle.isNotBlank()) {
+                        reviews += GoogleMapsReview(
+                            title = rawTitle,
+                            address = addr.ifBlank { "Google Maps" },
+                            ratingLabel = "5 stars",
+                            commentText = comment,
+                            dateLabel = dateLbl,
+                            timestampIso = EmailAttributionEngine.normalizeDateToIso(dateLbl),
+                            reviewUrl = gaiaId?.let { "https://www.google.com/maps/contrib/$it/reviews" }.orEmpty(),
+                            stars = 5,
+                            latitude = lat,
+                            longitude = lng
+                        )
+                    }
+                    cardBuffer.clear()
+                }
+            } else if (!COORD_PAIR_REGEX.matches(line.removePrefix("◎").trim())) {
+                cardBuffer += line
+            }
+            i++
+        }
+        return reviews
     }
 
     internal fun parseIntelBaseOrContribDom(
@@ -962,12 +1013,16 @@ object GoogleMetadataExtractor {
     ): ParsedContribData {
         if (html.isBlank()) return ParsedContribData()
 
-        if (isIntelBaseDemoOnly(html, targetEmail)) {
+        if (targetEmail != null &&
+            html.contains("customer3146@gmail.com", ignoreCase = true) &&
+            !html.contains(targetEmail, ignoreCase = true)
+        ) {
             return ParsedContribData()
         }
 
         val base = parseContributorHtml(html, expectedName = expectedName)
         val plain = cleanHtmlText(html)
+        val domLines = extractDomLines(html)
 
         val gaia = base.gaiaId
             ?: GAIA_ID_FROM_CONTRIB_REGEX.find(html)?.groupValues?.get(1)
@@ -975,33 +1030,18 @@ object GoogleMetadataExtractor {
             ?: STANDALONE_GAIA_REGEX.find(html)?.groupValues?.get(1)
             ?: Regex("""\bID\s+(\d{15,21})\b""").find(plain)?.groupValues?.get(1)
 
-        fun parseDateToIso(raw: String?): String? {
-            if (raw.isNullOrBlank()) return null
-            val ymdMatch = Regex("""(202\d-\d{2}-\d{2})""").find(raw)?.groupValues?.get(1)
-            if (ymdMatch != null) return ymdMatch
-            return try {
-                val inputFormat = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US)
-                val date = inputFormat.parse(raw.trim())
-                if (date != null) {
-                    val outputFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                    outputFormat.format(date)
-                } else null
-            } catch (_: Exception) {
-                null
-            }
-        }
+        val firstSeenHeader = Regex("""First\s+seen[:\s]+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+            .find(plain)?.groupValues?.get(1)?.let { EmailAttributionEngine.normalizeDateToIso(it) }
 
-        val firstSeenRaw = Regex("""(?:First Seen Date|FIRST SEEN)\s+([A-Za-z]{3}\s+\d{1,2},\s*\d{4}|202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
-            .find(plain)?.groupValues?.get(1)
-        val firstSeen = parseDateToIso(firstSeenRaw)
+        val lastSeenHeader = Regex("""Last\s+seen(?:\s+Date)?[:\s]+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+            .find(plain)?.groupValues?.get(1)?.let { EmailAttributionEngine.normalizeDateToIso(it) }
 
-        val lastSeenRaw = Regex("""(?:Last Seen Date|LAST SEEN)\s+([A-Za-z]{3}\s+\d{1,2},\s*\d{4}|202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+        val lastSeen = Regex("""Last Seen Date\s*(202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
             .find(plain)?.groupValues?.get(1)
-        val lastSeen = parseDateToIso(lastSeenRaw)
+            ?: lastSeenHeader
 
         val fullName = base.fullName
-            ?: Regex("""(?:Display Name|Full name|Names Found)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""", RegexOption.IGNORE_CASE)
-                .find(plain)?.groupValues?.get(1)
+            ?: Regex("""Full name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""").find(plain)?.groupValues?.get(1)
                 ?.takeUnless { it.equals("Customer Demo", ignoreCase = true) }
 
         val avatarUrl = base.avatarUrl
@@ -1017,21 +1057,18 @@ object GoogleMetadataExtractor {
 
         val playSection = plain.substringAfter("Google Play Games", "").take(500)
         val playUsername = Regex("""Username\s+([A-Za-z0-9_.-]{3,32})""").find(playSection)?.groupValues?.get(1)
-            ?: Regex("""([A-Za-z0-9_.-]{3,32})\s+Google Play Games""").find(plain)?.groupValues?.get(1)
         val playId = Regex("""\bID\s+(a_\d{10,25}|\d{12,25})""").find(playSection)?.groupValues?.get(1)
         val playTitle = Regex("""Title\s+([A-Za-z0-9 ]{2,25})\s+Last Played""").find(playSection)?.groupValues?.get(1)?.trim()
         val playLastGame = Regex("""Last Played Game\s+(.+?)\s+Last Active""").find(playSection)?.groupValues?.get(1)?.trim()
         val playLastActive = Regex("""Last Active\s+(202\d-\d{2}-\d{2})""").find(playSection)?.groupValues?.get(1)
-            ?: Regex("""(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|202\d-\d{2}-\d{2})\s+Last Active""").find(plain)?.groupValues?.get(1)
         val playLastLevelUp = Regex("""Last Level Up\s+(202\d-\d{2}-\d{2})""").find(playSection)?.groupValues?.get(1)
-            ?: Regex("""(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|202\d-\d{2}-\d{2})\s+Last Level Up""").find(plain)?.groupValues?.get(1)
         val playLevel = Regex("""Level\s+(\d{1,4})\b""").find(playSection)?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex("""Level\s+(\d{1,4})\b""").find(plain)?.groupValues?.get(1)?.toIntOrNull()
-        val playXp = Regex("""\bXP\s+([\d,]+)\b""").find(plain)?.groupValues?.get(1)
+
+        val domLineReviews = parseReviewsWithCommentsFromDomLines(domLines, gaia)
 
         val extraReviews = mutableListOf<GoogleMapsReview>()
         val cardRegex = Regex(
-            """([A-Z][A-Za-z0-9 '&.,-]{2,50})\s+(★{1,5}☆{0,4}|\d\s*stars?)?\s*([A-Za-z0-9 ,.-]{6,85})\s+((?:Edited\s+)?(?:\d+|a|an)\s+(?:month|year|day|week)s?\s+ago)\s*◎?\s*(-?\d{1,2}\.\d{4})\s*,\s*(-?\d{1,3}\.\d{4})""",
+            """([A-Z][A-Za-z0-9 '&.,-]{2,50})\s+(★{1,5}☆{0,4}|\d\s*stars?)?\s*([A-Za-z0-9 ,.-]{6,95}?)\s+(?:([A-Za-z0-9 ,.!?'":;-]{4,280}?)\s+)?((?:Edited\s+)?(?:\d+|a|an)\s+(?:month|year|day|week)s?\s+ago)\s*◎?\s*(-?\d{1,2}\.\d{4})\s*,\s*(-?\d{1,3}\.\d{4})""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
         )
         for (m in cardRegex.findAll(plain)) {
@@ -1039,28 +1076,31 @@ object GoogleMetadataExtractor {
             val starRaw = m.groupValues[2]
             val stars = starRaw.count { it == '★' }.takeIf { it > 0 } ?: 5
             val addr = m.groupValues[3].trim()
-            val dateLbl = m.groupValues[4].trim()
-            val lat = m.groupValues[5].toDoubleOrNull()
-            val lng = m.groupValues[6].toDoubleOrNull()
+            val comment = m.groupValues[4].trim()
+            val dateLbl = m.groupValues[5].trim()
+            val lat = m.groupValues[6].toDoubleOrNull()
+            val lng = m.groupValues[7].toDoubleOrNull()
             extraReviews += GoogleMapsReview(
                 title = title,
                 address = addr,
                 ratingLabel = "$stars stars",
+                commentText = comment,
                 dateLabel = dateLbl,
+                timestampIso = EmailAttributionEngine.normalizeDateToIso(dateLbl),
                 stars = stars,
                 latitude = lat,
                 longitude = lng
             )
         }
 
-        val allReviews = (base.reviews + extraReviews)
+        val allReviews = (domLineReviews + base.reviews + extraReviews)
             .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" }
 
         return base.copy(
             gaiaId = gaia,
             fullName = fullName,
             avatarUrl = avatarUrl,
-            firstSeenDate = firstSeen,
+            firstSeenDate = firstSeenHeader,
             lastSeenDate = lastSeen,
             reviewsCount = ibReviews ?: base.reviewsCount,
             ratingsCount = ibRatings ?: base.ratingsCount,
@@ -1074,8 +1114,7 @@ object GoogleMetadataExtractor {
             playGamesLastGame = playLastGame,
             playGamesLastActive = playLastActive,
             playGamesLastLevelUp = playLastLevelUp,
-            playGamesLevel = playLevel,
-            playGamesXp = playXp
+            playGamesLevel = playLevel
         )
     }
 

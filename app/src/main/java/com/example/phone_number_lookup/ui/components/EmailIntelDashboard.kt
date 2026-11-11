@@ -276,21 +276,38 @@ fun EmailIntelDashboard(
         list.distinctBy { it.value.lowercase().trim() }
     }
 
-    val allTimeline = remember(attribution, breachReport, effectiveGoogle) {
+    val allTimeline = remember(attribution, breachReport, effectiveGoogle, enrichedProfiles) {
         val list = mutableListOf<TimelineEvent>()
         effectiveGoogle?.playGamesLastActive?.takeIf { it.isNotBlank() }?.let { d ->
-            list += TimelineEvent(d, "Last Active", "Google Play Games")
+            list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Last Active", "Google Play Games")
         }
         effectiveGoogle?.lastUpdated?.takeIf { it.isNotBlank() }?.let { d ->
-            list += TimelineEvent(d, "Last Seen Date", "Google")
+            list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Last Seen Date", "Google")
+        }
+        effectiveGoogle?.firstSeen?.takeIf { it.isNotBlank() }?.let { d ->
+            list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "First Seen", "Google")
         }
         effectiveGoogle?.playGamesLastLevelUp?.takeIf { it.isNotBlank() }?.let { d ->
-            list += TimelineEvent(d, "Last Level Up", "Google Play Games")
+            list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Last Level Up", "Google Play Games")
         }
-        attribution?.timeline?.forEach { list += it }
+        effectiveGoogle?.reviews?.forEach { rev ->
+            val rawDate = rev.timestampIso.ifBlank { rev.dateLabel }
+            if (rawDate.isNotBlank()) {
+                val iso = EmailAttributionEngine.normalizeDateToIso(rawDate)
+                list += TimelineEvent(iso, "Google Maps Review (${rev.title})", "Google Maps")
+            }
+        }
+        enrichedProfiles.forEach { card ->
+            card.createdDate?.takeIf { it.isNotBlank() }?.let { d ->
+                list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Account Created (@${card.handle})", card.platform)
+            }
+        }
+        attribution?.timeline?.forEach { ev ->
+            list += ev.copy(date = EmailAttributionEngine.normalizeDateToIso(ev.date))
+        }
         breachReport?.details?.forEach { b ->
             b.breachDate?.takeIf { it.isNotBlank() }?.let { d ->
-                list += TimelineEvent(d, b.name, "Data Breach")
+                list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), b.name, "Data Breach")
             }
         }
         breachReport?.breachNames?.forEach { rawName ->
@@ -306,19 +323,37 @@ fun EmailIntelDashboard(
             .sortedByDescending { it.date }
     }
 
-    val (computedFirstSeen, computedLastSeen) = remember(allTimeline, attribution, breachReport, effectiveGoogle) {
+    val (computedFirstSeen, computedLastSeen) = remember(allTimeline, attribution, breachReport, effectiveGoogle, allServiceEntries) {
         val isoRegex = Regex("""^\d{4}-\d{2}-\d{2}$""")
-        val allIsoDates = allTimeline
-            .map { EmailAttributionEngine.normalizeDateToIso(it.date) }
-            .filter { isoRegex.matches(it) }
-            .sorted()
+        val yearRegex = Regex("""^(20\d{2}|19\d{2})$""")
 
-        val earliest = allIsoDates.firstOrNull()?.let { formatIntelBaseDate(it) }
-            ?: attribution?.firstSeen(breachReport)
+        val allIsoDates = buildList {
+            allTimeline.forEach { ev ->
+                val norm = EmailAttributionEngine.normalizeDateToIso(ev.date.replace("Sept ", "Sep "))
+                when {
+                    isoRegex.matches(norm) -> add(norm)
+                    yearRegex.matches(norm) -> add("$norm-01-01")
+                }
+            }
+            effectiveGoogle?.firstSeen?.let { fs ->
+                val norm = EmailAttributionEngine.normalizeDateToIso(fs.replace("Sept ", "Sep "))
+                if (isoRegex.matches(norm)) add(norm)
+            }
+            effectiveGoogle?.lastUpdated?.let { lu ->
+                val norm = EmailAttributionEngine.normalizeDateToIso(lu.replace("Sept ", "Sep "))
+                if (isoRegex.matches(norm)) add(norm)
+            }
+        }.distinct().sorted()
+
+        val earliest = effectiveGoogle?.firstSeen?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
+            ?: allIsoDates.firstOrNull()?.let { formatIntelBaseDate(it) }
+            ?: attribution?.firstSeen(breachReport)?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
+
         val latest = allIsoDates.lastOrNull()?.let { formatIntelBaseDate(it) }
             ?: effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(it) }
             ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
-            ?: attribution?.lastSeen(breachReport)
+            ?: attribution?.lastSeen(breachReport)?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
+            ?: if (allServiceEntries.isNotEmpty()) "Recent (Active)" else null
 
         earliest to latest
     }

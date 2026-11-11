@@ -51,10 +51,6 @@ object NativeWebScraper {
         appContext = context.applicationContext
     }
 
-    /**
-     * Automatically resolves the Android Application Context via ActivityThread if init()
-     * was not called yet, ensuring offscreen WebViews never fail with a null context.
-     */
     @SuppressLint("PrivateApi")
     private fun getSafeContext(): Context? {
         appContext?.let { return it }
@@ -80,7 +76,9 @@ object NativeWebScraper {
     }
 
     fun cacheIntelBasePage(email: String, html: String) {
-        onInAppPageHtmlCaptured("https://intelbase.is/?q=$email", html)
+        if (html.length > 500) {
+            _lastCapturedHtml.value = "https://intelbase.is/?q=$email" to html
+        }
     }
 
     fun hasFreshIntelBasePage(email: String): Boolean {
@@ -89,8 +87,9 @@ object NativeWebScraper {
     }
 
     /**
-     * Public, unauthenticated JavaScript scraper for `https://www.google.com/maps/contrib/{gaiaId}/reviews`.
-     * Renders inside a 1080x2400 offscreen WebView, scrolls the review list, and extracts reviews & photos.
+     * Renders `https://www.google.com/maps/contrib/{gaiaId}/reviews` in a 1080x2400 WebView,
+     * clicks all "More" buttons to expand full review comments, scrolls the container, and extracts
+     * all reviews, written comments, ratings, and photos.
      */
     internal suspend fun scrapeGoogleMapsContributorJs(gaiaId: String): GoogleMetadataExtractor.ParsedContribData? =
         withContext(Dispatchers.IO) {
@@ -100,7 +99,13 @@ object NativeWebScraper {
                 (function() {
                     var scrollers = document.querySelectorAll('.m6QErb, [role="main"], body');
                     for (var s = 0; s < scrollers.length; s++) {
-                        try { scrollers[s].scrollTop = 3000; } catch(e) {}
+                        try { scrollers[s].scrollTop = 3500; } catch(e) {}
+                    }
+
+                    // Expand any truncated review comments ("More" buttons)
+                    var moreBtns = document.querySelectorAll('button.w8nwRe, button[aria-label*="More" i], button[jsaction*="review.expandReview"]');
+                    for (var m = 0; m < moreBtns.length; m++) {
+                        try { moreBtns[m].click(); } catch(e) {}
                     }
 
                     var fullName = null;
@@ -176,8 +181,8 @@ object NativeWebScraper {
 
             val jsonResult = evaluateJsInOffscreenWebView(
                 url = reviewsUrl,
-                waitAfterLoadMs = 4_000L,
-                timeoutMs = 14_000L,
+                waitAfterLoadMs = 4_500L,
+                timeoutMs = 15_000L,
                 jsToEvaluate = contributorJs
             ) ?: return@withContext null
 
@@ -228,10 +233,8 @@ object NativeWebScraper {
                 val rawSlice = root.optString("rawHtmlSlice").orEmpty()
                 val fallback = GoogleMetadataExtractor.parseContributorHtml(rawSlice, gaiaIdHint = gaiaId)
 
-                val mergedReviews = (domReviews + fallback.reviews)
-                    .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" }
-                val mergedPhotos = (fallback.photos + domPhotos)
-                    .distinctBy { it.url.substringBefore('=') }
+                val mergedReviews = mergeReviewLists(domReviews, fallback.reviews)
+                val mergedPhotos = (fallback.photos + domPhotos).distinctBy { it.url }
 
                 GoogleMetadataExtractor.ParsedContribData(
                     gaiaId = gaiaId,
@@ -247,6 +250,30 @@ object NativeWebScraper {
             }.getOrNull()
         }
 
+    private fun mergeReviewLists(
+        primary: List<GoogleMapsReview>,
+        secondary: List<GoogleMapsReview>
+    ): List<GoogleMapsReview> {
+        val map = LinkedHashMap<String, GoogleMapsReview>()
+        for (r in primary + secondary) {
+            val key = r.title.lowercase().trim()
+            val existing = map[key]
+            if (existing == null) {
+                map[key] = r
+            } else {
+                map[key] = existing.copy(
+                    address = if (existing.address.isBlank() || existing.address == "Google Maps") r.address else existing.address,
+                    commentText = if (existing.commentText.length >= r.commentText.length) existing.commentText else r.commentText,
+                    dateLabel = existing.dateLabel.ifBlank { r.dateLabel },
+                    timestampIso = existing.timestampIso.ifBlank { r.timestampIso },
+                    latitude = existing.latitude ?: r.latitude,
+                    longitude = existing.longitude ?: r.longitude
+                )
+            }
+        }
+        return map.values.toList()
+    }
+
     fun attachInteractiveHarvester(webView: WebView, loadedUrl: String, explicitEmail: String? = null) {
         if (loadedUrl.contains("intelbase.is", ignoreCase = true)) {
             val queryParam = explicitEmail ?: runCatching {
@@ -261,28 +288,40 @@ object NativeWebScraper {
                     document.head.appendChild(style);
 
                     if ('$escaped'.length > 3) {
-                        var input = document.querySelector('input[type="email"], input[type="text"], input[placeholder*="email" i], input[placeholder*="search" i], input');
+                        var inputs = document.querySelectorAll('input');
+                        var input = null;
+                        for (var i = 0; i < inputs.length; i++) {
+                            var ph = (inputs[i].placeholder || '').toLowerCase();
+                            var tp = (inputs[i].type || '').toLowerCase();
+                            if (ph.indexOf('email') !== -1 || ph.indexOf('search') !== -1 || ph.indexOf('enter') !== -1 || tp === 'email' || tp === 'search' || tp === 'text') {
+                                input = inputs[i];
+                                break;
+                            }
+                        }
                         if (input && input.value !== '$escaped') {
                             input.focus();
                             var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                             setter.call(input, '$escaped');
                             input.dispatchEvent(new Event('input', { bubbles: true }));
                             input.dispatchEvent(new Event('change', { bubbles: true }));
+
                             setTimeout(function() {
-                                var buttons = document.querySelectorAll('button, [type="submit"]');
-                                var clicked = false;
-                                for (var b = 0; b < buttons.length; b++) {
-                                    var txt = (buttons[b].innerText || '').toLowerCase();
-                                    if (!txt.includes('sign') && !txt.includes('log') && !txt.includes('pricing')) {
-                                        buttons[b].click();
-                                        clicked = true;
-                                        break;
-                                    }
+                                var form = input.closest('form');
+                                var searchBtn = (form && form.querySelector('button[type="submit"], button')) ||
+                                    input.nextElementSibling ||
+                                    (input.parentElement && input.parentElement.querySelector('button')) ||
+                                    (input.parentElement && input.parentElement.parentElement && input.parentElement.parentElement.querySelector('button'));
+
+                                if (searchBtn && !(searchBtn.innerText || '').toLowerCase().includes('sign')) {
+                                    searchBtn.click();
                                 }
-                                if (!clicked) {
-                                    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-                                    if (input.form) input.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+                                if (form) {
+                                    if (form.requestSubmit) form.requestSubmit();
+                                    else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
                                 }
+                                input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                                input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                                input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                             }, 350);
                         }
                     }
@@ -291,10 +330,10 @@ object NativeWebScraper {
 
             mainHandler.postDelayed({
                 runCatching { webView.evaluateJavascript(intelBaseJs, null) }
-            }, 600L)
+            }, 500L)
         }
 
-        listOf(2_500L, 5_500L, 8_500L).forEach { delayMs ->
+        listOf(3_000L, 6_500L, 10_000L).forEach { delayMs ->
             mainHandler.postDelayed({
                 runCatching {
                     webView.evaluateJavascript(
@@ -309,21 +348,20 @@ object NativeWebScraper {
         }
     }
 
-    /**
-     * Unauthenticated background harvester: renders the target email lookup in an offscreen
-     * 1080x2400 WebView, polls until the Google/Reviews/Play Games cards appear in the DOM,
-     * and if a 21-digit Gaia ID is discovered, also scrapes the public Google Maps Contributor page directly.
-     */
     suspend fun harvestIntelBaseOrMapsContributor(
         email: String,
         expectedName: String? = null
     ): GoogleAccountMetadata? = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
-        harvestCache[cleanEmail]?.let { return@withContext it }
+        harvestCache[cleanEmail]?.let { cached ->
+            if (cached.reviews.isNotEmpty() || cached.gaiaId != null) return@withContext cached
+        }
 
-        // 1. Check already-captured HTML first
         val cachedHtml = _lastCapturedHtml.value?.second.orEmpty()
-        if (cachedHtml.isNotBlank() && cachedHtml.contains(cleanEmail, ignoreCase = true)) {
+        if (cachedHtml.isNotBlank() &&
+            cachedHtml.contains(cleanEmail, ignoreCase = true) &&
+            !cachedHtml.contains("customer3146@gmail.com", ignoreCase = true)
+        ) {
             val parsedCached = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
                 html = cachedHtml,
                 targetEmail = cleanEmail,
@@ -334,14 +372,13 @@ object NativeWebScraper {
             }
         }
 
-        // 2. Render in offscreen 1080x2400 WebView with smart polling until cards appear
         val encodedEmail = ScanHttp.encode(cleanEmail)
         val targetUrl = "https://intelbase.is/?q=$encodedEmail"
         val html = fetchRenderedHtmlWithPolling(
             url = targetUrl,
             explicitEmail = cleanEmail,
-            maxWaitMs = 11_500L,
-            timeoutMs = 18_000L
+            maxWaitMs = 14_000L,
+            timeoutMs = 20_000L
         ) ?: return@withContext null
 
         val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
@@ -360,16 +397,14 @@ object NativeWebScraper {
         email: String,
         parsed: GoogleMetadataExtractor.ParsedContribData
     ): GoogleAccountMetadata {
-        val finalParsed = if (parsed.gaiaId != null && (parsed.reviews.isEmpty() || parsed.photos.isEmpty())) {
+        val finalParsed = if (parsed.gaiaId != null && (parsed.reviews.isEmpty() || parsed.reviews.all { it.commentText.isBlank() })) {
             val directContrib = scrapeGoogleMapsContributorJs(parsed.gaiaId)
             if (directContrib != null) {
                 parsed.copy(
                     fullName = parsed.fullName ?: directContrib.fullName,
                     avatarUrl = parsed.avatarUrl ?: directContrib.avatarUrl,
-                    reviews = (parsed.reviews + directContrib.reviews)
-                        .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" },
-                    photos = (parsed.photos + directContrib.photos)
-                        .distinctBy { it.url.substringBefore('=') }
+                    reviews = mergeReviewLists(directContrib.reviews, parsed.reviews),
+                    photos = (parsed.photos + directContrib.photos).distinctBy { it.url }
                 )
             } else parsed
         } else parsed
@@ -381,6 +416,7 @@ object NativeWebScraper {
                 fullName = finalParsed.fullName,
                 avatarUrl = finalParsed.avatarUrl,
                 profileUrl = finalParsed.profileUrl ?: finalParsed.gaiaId?.let { "https://www.google.com/maps/contrib/$it" },
+                firstSeen = finalParsed.firstSeenDate,
                 lastUpdated = finalParsed.lastSeenDate,
                 mapsContributorLevel = finalParsed.levelLabel,
                 totalReviewsCount = finalParsed.reviewsCount,
@@ -398,7 +434,11 @@ object NativeWebScraper {
                 playGamesLastLevelUp = finalParsed.playGamesLastLevelUp,
                 playGamesLevel = finalParsed.playGamesLevel
             )
-        ).also { harvestCache[email] = it }
+        ).also { meta ->
+            if (meta.gaiaId != null || meta.reviews.isNotEmpty()) {
+                harvestCache[email] = meta
+            }
+        }
     }
 
     suspend fun fetchRenderedHtml(
@@ -438,7 +478,8 @@ object NativeWebScraper {
                             loadsImagesAutomatically = true
                             blockNetworkImage = false
                             mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                            // Strip "; wv" so User-Agent matches Android Sec-CH-UA-Platform Client Hints
+                            userAgentString = userAgentString.replace("; wv", "")
                         }
 
                         wv.measure(
@@ -480,31 +521,47 @@ object NativeWebScraper {
                             wv.loadUrl(url)
                         }
 
-                        // Poll every 1,200ms until the Google / Reviews / Play Games DOM cards finish rendering
                         var elapsed = 0L
                         var latestHtml: String? = null
+                        val escapedLower = explicitEmail.lowercase().replace("'", "\\'")
                         while (elapsed < maxWaitMs) {
-                            delay(1_200L)
-                            elapsed += 1_200L
+                            delay(1_500L)
+                            elapsed += 1_500L
                             runCatching {
-                                wv.evaluateJavascript("window.scrollTo(0, 1800);", null)
+                                wv.evaluateJavascript("window.scrollTo(0, 2200);", null)
                             }
-                            val snapshot = evaluateJsOnce(
+                            // Check if the visible report text (not just the input value) has rendered the target email's Google/Reviews section
+                            val readyState = evaluateJsOnce(
+                                wv,
+                                """
+                                (function() {
+                                    var text = (document.body ? document.body.innerText : '').toLowerCase();
+                                    var html = document.documentElement ? document.documentElement.outerHTML : '';
+                                    var hasEmailInBody = text.indexOf('$escapedLower') !== -1 && text.indexOf('customer3146@gmail.com') === -1;
+                                    var hasGoogleData = html.indexOf('maps/contrib/') !== -1 || text.indexOf('reviews · showing') !== -1 || text.indexOf('last seen date') !== -1;
+                                    return (hasEmailInBody && hasGoogleData) ? 'READY' : 'WAITING';
+                                })();
+                                """.trimIndent()
+                            )
+                            if (readyState == "READY") {
+                                // Wait 1.5s more for lazy review cards & photos to finish painting
+                                delay(1_500L)
+                                latestHtml = evaluateJsOnce(
+                                    wv,
+                                    "(function() { return document.documentElement ? document.documentElement.outerHTML : ''; })();"
+                                )
+                                if (!latestHtml.isNullOrBlank()) {
+                                    onInAppPageHtmlCaptured(url, latestHtml)
+                                }
+                                break
+                            }
+                        }
+
+                        if (latestHtml.isNullOrBlank()) {
+                            latestHtml = evaluateJsOnce(
                                 wv,
                                 "(function() { return document.documentElement ? document.documentElement.outerHTML : ''; })();"
                             )
-                            if (!snapshot.isNullOrBlank()) {
-                                latestHtml = snapshot
-                                val hasTargetResults = snapshot.contains(explicitEmail, ignoreCase = true) &&
-                                    (snapshot.contains("maps/contrib/", ignoreCase = true) ||
-                                        snapshot.contains("Google Play Games", ignoreCase = true) ||
-                                        snapshot.contains("Location Estimate", ignoreCase = true) ||
-                                        snapshot.contains("Active Google Apps", ignoreCase = true))
-                                if (hasTargetResults) {
-                                    onInAppPageHtmlCaptured(url, snapshot)
-                                    break
-                                }
-                            }
                         }
                         latestHtml
                     } catch (_: Exception) {
