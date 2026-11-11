@@ -283,19 +283,36 @@ fun EmailIntelDashboard(
             }
             list += AttributedValue(loc.value, src)
         }
-        list.distinctBy { it.value.lowercase().trim() }
+        list.distinctBy {
+            it.value.lowercase()
+                .removeSuffix(", united kingdom")
+                .removeSuffix(", uk")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        }
     }
 
     val allTimeline = remember(attribution, breachReport, effectiveGoogle, enrichedProfiles) {
         val list = mutableListOf<TimelineEvent>()
+        val reviewIsoDates = effectiveGoogle?.reviews.orEmpty().mapNotNull { rev ->
+            val rawDate = rev.timestampIso.ifBlank { rev.dateLabel }
+            if (rawDate.isNotBlank()) EmailAttributionEngine.normalizeDateToIso(rawDate) else null
+        }.toSet()
+
         effectiveGoogle?.playGamesLastActive?.takeIf { it.isNotBlank() }?.let { d ->
             list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Last Active", "Google Play Games")
         }
         effectiveGoogle?.lastUpdated?.takeIf { it.isNotBlank() }?.let { d ->
-            list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Last Seen Date", "Google")
+            val iso = EmailAttributionEngine.normalizeDateToIso(d)
+            if (iso !in reviewIsoDates) {
+                list += TimelineEvent(iso, "Last Seen Date", "Google")
+            }
         }
         effectiveGoogle?.firstSeen?.takeIf { it.isNotBlank() }?.let { d ->
-            list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "First Seen", "Google")
+            val iso = EmailAttributionEngine.normalizeDateToIso(d)
+            if (iso !in reviewIsoDates && iso != effectiveGoogle.lastUpdated) {
+                list += TimelineEvent(iso, "First Seen", "Google")
+            }
         }
         effectiveGoogle?.playGamesLastLevelUp?.takeIf { it.isNotBlank() }?.let { d ->
             list += TimelineEvent(EmailAttributionEngine.normalizeDateToIso(d), "Last Level Up", "Google Play Games")
@@ -417,16 +434,14 @@ fun EmailIntelDashboard(
             }
         }.distinct().sorted()
 
-        val earliest = effectiveGoogle?.firstSeen?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
-            ?: firstSeen?.takeIf { it.isNotBlank() }?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
-            ?: allIsoDates.firstOrNull()?.let { formatIntelBaseDate(it) }
-            ?: attribution?.firstSeen(breachReport)?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+        val earliest = allIsoDates.firstOrNull()?.let { formatIntelBaseDate(it) }
+            ?: attribution?.firstSeen(breachReport)?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
+            ?: effectiveGoogle?.firstSeen?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
 
         val latest = allIsoDates.lastOrNull()?.let { formatIntelBaseDate(it) }
-            ?: effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
-            ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
-            ?: lastSeen?.takeIf { it.isNotBlank() }?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
-            ?: attribution?.lastSeen(breachReport)?.let { formatIntelBaseDate(normalizeDashboardDate(it)) }
+            ?: effectiveGoogle?.playGamesLastActive?.let { formatIntelBaseDate(it) }
+            ?: effectiveGoogle?.lastUpdated?.let { formatIntelBaseDate(it) }
+            ?: attribution?.lastSeen(breachReport)?.let { formatIntelBaseDate(EmailAttributionEngine.normalizeDateToIso(it)) }
             ?: if (allServiceEntries.isNotEmpty() || effectiveGoogle != null) "Recent (Active)" else null
 
         earliest to latest
@@ -1027,10 +1042,11 @@ private fun IntelBaseGoogleFullCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (!google.fullName.isNullOrBlank()) {
+                        val cleanFullName = google.fullName?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        if (cleanFullName != null) {
                             Text("Full name", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
                             Text(
-                                text = google.fullName,
+                                text = cleanFullName,
                                 color = Color.White,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.Bold
@@ -1895,40 +1911,36 @@ private data class IntelBaseServiceEntry(
 private fun extractDomain(url: String, siteFallback: String): String {
     val cleanUrl = url.lowercase().removePrefix("https://").removePrefix("http://").removePrefix("www.")
     val host = cleanUrl.substringBefore('/').substringBefore('?').trim()
-    if (host.contains('.') && !host.contains("twitter.com")) return host
+    if (host.contains('.') && !host.contains("twitter.com") && !host.contains("account.microsoft.com")) return host
 
-    return when (siteFallback.lowercase().trim()) {
-        "google", "google maps" -> "google.com"
-        "google play games", "play games" -> "play.google.com"
-        "github" -> "github.com"
-        "x", "twitter", "x / twitter" -> "x.com"
-        "office365", "microsoft", "outlook", "skype" -> "office.com"
-        "adobe" -> "adobe.com"
-        "replit" -> "replit.com"
-        "mozilla firefox", "firefox" -> "mozilla.org"
-        "facebook" -> "facebook.com"
-        "instagram" -> "instagram.com"
-        "snapchat" -> "snapchat.com"
-        "spotify" -> "spotify.com"
-        "strava" -> "strava.com"
-        "linkedin" -> "linkedin.com"
-        "amazon" -> "amazon.com"
-        "ebay" -> "ebay.co.uk"
-        "duolingo" -> "duolingo.com"
-        "myfitnesspal" -> "myfitnesspal.com"
-        "canva" -> "canva.com"
-        "vimeo" -> "vimeo.com"
-        "wix" -> "wix.com"
-        "ea", "electronic arts" -> "ea.com"
-        "soundcloud" -> "soundcloud.com"
-        "roblox" -> "roblox.com"
-        "huggingface", "hugging face" -> "huggingface.co"
-        "substack" -> "substack.com"
-        "giphy" -> "giphy.com"
-        "zoom" -> "zoom.us"
-        "fitbit" -> "fitbit.com"
-        "picarto" -> "picarto.tv"
-        else -> "${siteFallback.lowercase().replace(" ", "")}.com"
+    val lower = siteFallback.lowercase().trim()
+    return when {
+        lower.contains("microsoft") || lower.contains("xbox") || lower.contains("skype") || lower.contains("office") -> "microsoft.com"
+        lower.contains("google play") || lower.contains("play games") -> "play.google.com"
+        lower.contains("google") -> "google.com"
+        lower.contains("twitter") || lower == "x" || lower.contains("x /") -> "x.com"
+        lower.contains("github") -> "github.com"
+        lower.contains("gitlab") -> "gitlab.com"
+        lower.contains("wordpress") -> "wordpress.com"
+        lower.contains("proton") -> "proton.me"
+        lower.contains("ubuntu") || lower.contains("openpgp") -> "ubuntu.com"
+        lower.contains("firefox") || lower.contains("mozilla") -> "mozilla.org"
+        lower.contains("chess") -> "chess.com"
+        lower.contains("gravatar") -> "gravatar.com"
+        lower.contains("duolingo") -> "duolingo.com"
+        lower.contains("spotify") -> "spotify.com"
+        lower.contains("twitch") -> "twitch.tv"
+        lower.contains("discord") -> "discord.com"
+        lower.contains("keybase") -> "keybase.io"
+        lower.contains("last.fm") || lower.contains("lastfm") -> "last.fm"
+        lower.contains("any.do") -> "any.do"
+        lower.contains("crates.io") -> "crates.io"
+        lower.contains("dev community") -> "dev.to"
+        lower.contains("minecraft") -> "minecraft.net"
+        else -> {
+            val sanitized = lower.substringBefore('(').substringBefore('/').trim().replace(" ", "")
+            if ('.' in sanitized) sanitized else "$sanitized.com"
+        }
     }
 }
 

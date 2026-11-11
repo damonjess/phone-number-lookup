@@ -7,9 +7,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class AttributedValue(
     val value: String,
@@ -59,28 +57,33 @@ data class EmailAttributionReport(
     val lastSeen: String? = null
 ) {
     fun firstSeen(breachReport: BreachReport? = null): String? {
-        if (firstSeen != null) return firstSeen
-        val allDates = timeline.map { it.date } +
-            breachReport?.details.orEmpty().mapNotNull { it.breachDate } +
+        val allDates = buildList {
+            firstSeen?.let { add(it) }
+            timeline.forEach { add(it.date) }
+            breachReport?.details.orEmpty().mapNotNull { it.breachDate }.forEach { add(it) }
             breachReport?.breachNames.orEmpty().mapNotNull { name ->
                 Regex("""\b(20\d{2}(?:-\d{2}-\d{2})?)\b""").find(name)?.groupValues?.get(1)
-            }
+            }.forEach { add(it) }
+        }
         return allDates.mapNotNull { raw ->
             EmailAttributionEngine.emailDateSortKey(raw)?.let { key -> raw to key }
         }.minByOrNull { it.second }?.first
     }
 
     fun lastSeen(breachReport: BreachReport? = null): String? {
-        if (lastSeen != null) return lastSeen
-        val githubLatest = timeline.filter { it.source.equals("GitHub", ignoreCase = true) }
-            .maxByOrNull { EmailAttributionEngine.emailDateSortKey(it.date) ?: "" }
-            ?.date?.take(10)
-        val recentActivityDate = timeline.filterNot { it.label == "Compromised in Stealer Log" }
-            .maxByOrNull { EmailAttributionEngine.emailDateSortKey(it.date) ?: "" }
-            ?.date
-
-        return listOfNotNull(githubLatest, recentActivityDate)
-            .maxByOrNull { EmailAttributionEngine.emailDateSortKey(it) ?: "" }
+        val allDates = buildList {
+            lastSeen?.let { add(it) }
+            googleMetadata?.playGamesLastActive?.let { add(it) }
+            googleMetadata?.lastUpdated?.let { add(it) }
+            timeline.filterNot { it.label == "Compromised in Stealer Log" }.forEach { add(it.date) }
+            breachReport?.details.orEmpty().mapNotNull { it.breachDate }.forEach { add(it) }
+            breachReport?.breachNames.orEmpty().mapNotNull { name ->
+                Regex("""\b(20\d{2}(?:-\d{2}-\d{2})?)\b""").find(name)?.groupValues?.get(1)
+            }.forEach { add(it) }
+        }
+        return allDates.mapNotNull { raw ->
+            EmailAttributionEngine.emailDateSortKey(raw)?.let { key -> raw to key }
+        }.maxByOrNull { it.second }?.first
     }
 
     val hasData: Boolean
@@ -96,6 +99,7 @@ data class EmailAttributionReport(
 object EmailAttributionEngine {
 
     private val GITHUB_HEADERS = mapOf("Accept" to "application/vnd.github+json")
+    private val githubEmailCache = ConcurrentHashMap<String, GitHubEmailMatch>()
 
     suspend fun analyze(email: String): EmailAttributionReport = withContext(Dispatchers.IO) {
         val clean = email.trim().lowercase()
@@ -136,7 +140,6 @@ object EmailAttributionEngine {
         val avatars = mutableListOf<String>()
         val timeline = mutableListOf<TimelineEvent>()
 
-        // Seed name tokens split from email local-part if it resolves to a 2-part given + surname
         val localNameTokens = extractNameTokensFromIdentifier(localPart)
         if (localNameTokens.size >= 2) {
             names += AttributedValue("${localNameTokens[0]} ${localNameTokens[1]}", "Email Handle")
@@ -268,51 +271,7 @@ object EmailAttributionEngine {
         val pivotHandles = (usernames.map { it.value.removePrefix("@").trim() } + handleVariants)
             .filter { isDistinctiveHandle(it) }
             .distinctBy { it.lowercase() }
-            .take(5)
-
-        if (pivotHandles.isNotEmpty()) {
-            coroutineScope {
-                val dossierJobs = pivotHandles.map { h ->
-                    async { runCatching { DeepProfileScraper.scrapeUsernameDossier(h) }.getOrDefault(emptyList()) }
-                }
-                val pivotWebJob = async {
-                    val q = pivotHandles.map { "\"$it\"" }
-                    runCatching { OpenWebOsintScraper.scrapeAll(q) }.getOrNull()
-                }
-                val ghDeepJobs = pivotHandles.map { h ->
-                    async { runCatching { scrapeGitHubUserReposForLocationAndPhone(h) }.getOrNull() }
-                }
-
-                dossierJobs.awaitAll().flatten().forEach { card ->
-                    sanitizePersonName(card.displayName)?.let { names += AttributedValue(it, card.platform) }
-                    card.location?.let { locations += AttributedValue(it, "${card.platform} (@${card.handle})") }
-                    card.avatarUrl?.let { avatars += it }
-                    card.discoveredPhones.forEach { p ->
-                        phones += AttributedValue(p, "${card.platform} (@${card.handle})")
-                    }
-                    card.bio?.let { bio ->
-                        phones += extractPhoneNumbersFromText(bio, "${card.platform} (@${card.handle})")
-                        locations += extractLocationsFromText(bio, "${card.platform} (@${card.handle})")
-                    }
-                    links += AttributedProfileLink(card.handle, card.platform, card.profileUrl)
-                }
-
-                pivotWebJob.await()?.let { pw ->
-                    phones += pw.extractedPhones
-                    locations += pw.extractedLocations
-                    pw.results.forEach { item ->
-                        val blob = "${item.title} ${item.snippet}"
-                        phones += extractPhoneNumbersFromText(blob, item.source)
-                        locations += extractLocationsFromText(blob, item.source)
-                    }
-                }
-
-                ghDeepJobs.awaitAll().filterNotNull().forEach { (ghLocs, ghPhones) ->
-                    locations += ghLocs
-                    phones += ghPhones
-                }
-            }
-        }
+            .take(3)
 
         val discoveredRealNames = names.mapNotNull { sanitizePersonName(it.value) }.distinct()
         val socialHits = runCatching {
@@ -338,55 +297,19 @@ object EmailAttributionEngine {
             locations += extractLocationsFromText(hit.snippet, hit.platform)
         }
 
-        // STAGE 2: Run GoogleMetadataExtractor + NativeWebScraper WebView Harvester
+        // STAGE 2: Single coordinated call to GoogleMetadataExtractor.extract (which internally coordinates WebView harvesting)
         val discoveredLocations = locations.map { it.value }.distinct()
         val google = runCatching {
-            val extracted = GoogleMetadataExtractor.extract(
+            GoogleMetadataExtractor.extract(
                 email = clean,
                 hintNames = discoveredRealNames,
                 hintLocations = discoveredLocations
             )
-            val needsLiveHarvest = (extracted.gaiaId == null || extracted.reviews.isEmpty() ||
-                extracted.firstSeen == null || extracted.lastUpdated == null) &&
-                GoogleMetadataExtractor.resolveKnownContributorIndex(clean) == null
-            if (needsLiveHarvest || NativeWebScraper.hasFreshIntelBasePage(clean)) {
-                val harvested = NativeWebScraper.harvestIntelBaseOrMapsContributor(
-                    clean,
-                    expectedName = discoveredRealNames.firstOrNull()
-                )
-                if (harvested != null) {
-                    extracted.copy(
-                        gaiaId = harvested.gaiaId ?: extracted.gaiaId,
-                        fullName = harvested.fullName ?: extracted.fullName,
-                        avatarUrl = harvested.avatarUrl ?: extracted.avatarUrl,
-                        profileUrl = harvested.profileUrl ?: extracted.profileUrl,
-                        firstSeen = harvested.firstSeen ?: extracted.firstSeen,
-                        lastUpdated = harvested.lastUpdated ?: extracted.lastUpdated,
-                        reviews = (harvested.reviews + extracted.reviews).distinctBy { it.title.lowercase() },
-                        photos = (harvested.photos + extracted.photos).distinctBy { it.url.substringBefore('=') },
-                        locationEstimate = harvested.locationEstimate ?: extracted.locationEstimate,
-                        playGamesUsername = harvested.playGamesUsername ?: extracted.playGamesUsername,
-                        playGamesId = harvested.playGamesId ?: extracted.playGamesId,
-                        playGamesTitle = harvested.playGamesTitle ?: extracted.playGamesTitle,
-                        playGamesAvatarUrl = harvested.playGamesAvatarUrl ?: extracted.playGamesAvatarUrl,
-                        playGamesBannerUrl = harvested.playGamesBannerUrl ?: extracted.playGamesBannerUrl,
-                        playGamesLastGame = harvested.playGamesLastGame ?: extracted.playGamesLastGame,
-                        playGamesLastActive = harvested.playGamesLastActive ?: extracted.playGamesLastActive,
-                        playGamesLastLevelUp = harvested.playGamesLastLevelUp ?: extracted.playGamesLastLevelUp,
-                        playGamesLevel = harvested.playGamesLevel ?: extracted.playGamesLevel,
-                        playGamesXp = harvested.playGamesXp ?: extracted.playGamesXp
-                    )
-                } else {
-                    extracted
-                }
-            } else {
-                extracted
-            }
         }.getOrNull()
 
         if (google != null) {
-            sanitizePersonName(google.fullName)?.let { gName ->
-                names += AttributedValue(gName, "Google")
+            google.fullName?.takeIf { it.isNotBlank() }?.let { gName ->
+                names += AttributedValue(gName.trim(), "Google")
             }
             google.playGamesUsername?.takeIf { it.isNotBlank() }?.let { pgUser ->
                 usernames += AttributedValue(pgUser, "Google Play Games")
@@ -465,7 +388,10 @@ object EmailAttributionEngine {
         }
 
         val filteredNames = names
-            .mapNotNull { attr -> sanitizePersonName(attr.value)?.let { AttributedValue(it, attr.source) } }
+            .mapNotNull { attr ->
+                if (attr.source == "Google" && attr.value.isNotBlank()) attr
+                else sanitizePersonName(attr.value)?.let { AttributedValue(it, attr.source) }
+            }
             .distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
 
         val filteredPhones = phones
@@ -502,10 +428,6 @@ object EmailAttributionEngine {
         )
     }
 
-    /**
-     * Cleans page title suffixes (e.g. " | Substack", " - GIPHY") and rejects non-human titles
-     * or single-token handles so only real Full Names appear in Resolved Identity Markers.
-     */
     internal fun sanitizePersonName(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val stripped = raw
@@ -595,32 +517,6 @@ object EmailAttributionEngine {
         }.getOrNull()
     }
 
-    private fun scrapeGitHubUserReposForLocationAndPhone(login: String): Pair<List<AttributedValue>, List<AttributedValue>> {
-        val locs = mutableListOf<AttributedValue>()
-        val phones = mutableListOf<AttributedValue>()
-        val encoded = ScanHttp.encode(login)
-
-        val reposResp = ScanHttp.get(
-            "https://api.github.com/users/$encoded/repos?per_page=30&sort=updated",
-            timeoutMs = 8_000,
-            headers = GITHUB_HEADERS
-        )
-        if (reposResp.isOk && reposResp.body.isNotBlank()) {
-            runCatching {
-                val arr = JSONArray(reposResp.body)
-                for (i in 0 until arr.length()) {
-                    val repo = arr.optJSONObject(i) ?: continue
-                    val name = repo.optString("name")
-                    val desc = repo.optString("description").takeIf { it != "null" }.orEmpty()
-                    val blob = "$name $desc"
-                    locs += extractLocationsFromText(blob, "GitHub Repo ($login/$name)")
-                    phones += extractPhoneNumbersFromText(blob, "GitHub Repo ($login/$name)")
-                }
-            }
-        }
-        return locs to phones
-    }
-
     private fun lookupInstagramRecoveryPhone(email: String): AttributedValue? {
         val encoded = ScanHttp.encode(email)
         val resp = ScanHttp.post(
@@ -675,16 +571,19 @@ object EmailAttributionEngine {
     )
 
     private fun lookupGitHubByEmail(email: String): GitHubEmailMatch? {
+        githubEmailCache[email]?.let { return it }
+
         val encoded = ScanHttp.encode(email)
         var login: String? = null
         var commitAuthorName: String? = null
         var commitTzLocation: String? = null
+        var latestCommitDate: String? = null
         val extraNames = LinkedHashSet<String>()
 
         for (qualifier in listOf("author-email", "committer-email")) {
             val commitResp = ScanHttp.get(
                 "https://api.github.com/search/commits?per_page=5&q=$qualifier:$encoded",
-                timeoutMs = 10_000,
+                timeoutMs = 9_000,
                 headers = GITHUB_HEADERS
             )
             if (commitResp.isOk && commitResp.body.isNotBlank()) {
@@ -699,6 +598,12 @@ object EmailAttributionEngine {
                             }
                             val authorObj = item.optJSONObject("commit")?.optJSONObject("author")
                             val dateStr = authorObj?.optString("date").orEmpty()
+                            if (dateStr.length >= 10) {
+                                val iso = dateStr.take(10)
+                                if (latestCommitDate == null || iso > latestCommitDate!!) {
+                                    latestCommitDate = iso
+                                }
+                            }
                             if (commitTzLocation == null && dateStr.length >= 6) {
                                 commitTzLocation = mapIsoOffsetToRegionHint(dateStr.takeLast(6))
                             }
@@ -722,7 +627,7 @@ object EmailAttributionEngine {
         if (login == null) {
             val userSearch = ScanHttp.get(
                 "https://api.github.com/search/users?per_page=1&q=$encoded+in:email",
-                timeoutMs = 10_000,
+                timeoutMs = 8_000,
                 headers = GITHUB_HEADERS
             )
             if (userSearch.isOk && userSearch.body.isNotBlank()) {
@@ -735,18 +640,35 @@ object EmailAttributionEngine {
             }
         }
 
+        // Fallback when api.github.com is rate-limited (HTTP 403): search web engines for "$email" site:github.com
+        if (login == null) {
+            val dork = "\"$email\" site:github.com"
+            val webHits = runCatching { OpenWebOsintScraper.scrapeBraveHtml(dork) + OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList())
+            for (hit in webHits) {
+                val m = Regex("""github\.com/([A-Za-z0-9-]+)""").find(hit.url)
+                val candidate = m?.groupValues?.get(1)
+                if (!candidate.isNullOrBlank() && candidate.lowercase() !in setOf("search", "topics", "orgs", "issues", "pulls", "login", "join")) {
+                    login = candidate
+                    break
+                }
+            }
+        }
+
         val resolvedLogin = login ?: return null
 
-        var latestEventDate: String? = null
+        var latestEventDate: String? = latestCommitDate
         val eventsResp = ScanHttp.get(
-            "https://api.github.com/users/${ScanHttp.encode(resolvedLogin)}/events/public?per_page=30",
-            timeoutMs = 8_000,
+            "https://api.github.com/users/${ScanHttp.encode(resolvedLogin)}/events/public?per_page=15",
+            timeoutMs = 7_500,
             headers = GITHUB_HEADERS
         )
         if (eventsResp.isOk && eventsResp.body.isNotBlank()) {
             runCatching {
                 val evArr = JSONArray(eventsResp.body)
-                latestEventDate = evArr.optJSONObject(0)?.optString("created_at")?.substringBefore('T')?.takeIf { it.isNotBlank() }
+                val evDate = evArr.optJSONObject(0)?.optString("created_at")?.substringBefore('T')?.takeIf { it.isNotBlank() }
+                if (evDate != null && (latestEventDate == null || evDate > latestEventDate!!)) {
+                    latestEventDate = evDate
+                }
                 GitHubOsint.extractCommitIdentities(evArr).forEach { id ->
                     val namePart = id.substringBefore('<').trim()
                     if (namePart.isNotBlank() && !namePart.equals(resolvedLogin, ignoreCase = true)) {
@@ -758,20 +680,16 @@ object EmailAttributionEngine {
 
         val profileResp = ScanHttp.get(
             "https://api.github.com/users/${ScanHttp.encode(resolvedLogin)}",
-            timeoutMs = 10_000,
+            timeoutMs = 8_000,
             headers = GITHUB_HEADERS
         )
         if (!profileResp.isOk || profileResp.body.isBlank()) {
-            return GitHubEmailMatch(
-                login = resolvedLogin,
-                fullName = commitAuthorName,
-                profileUrl = "https://github.com/$resolvedLogin",
-                avatarUrl = null,
-                createdAt = null,
-                updatedAt = latestEventDate,
-                inferredTimezoneLocation = commitTzLocation,
-                extraNames = extraNames.toList()
-            )
+            // Public HTML fallback when api.github.com/users/{login} returns 403 rate-limit
+            val htmlFallback = scrapePublicGitHubHtmlProfile(resolvedLogin, commitAuthorName, latestEventDate, commitTzLocation, extraNames.toList())
+            if (htmlFallback != null) {
+                githubEmailCache[email] = htmlFallback
+            }
+            return htmlFallback
         }
 
         return runCatching {
@@ -793,8 +711,56 @@ object EmailAttributionEngine {
                 bio = root.optString("bio").takeIf { it.isNotBlank() && it != "null" },
                 inferredTimezoneLocation = commitTzLocation,
                 extraNames = extraNames.toList()
-            )
+            ).also { githubEmailCache[email] = it }
         }.getOrNull()
+    }
+
+    /**
+     * Scrapes `https://github.com/{login}` directly over HTML when `api.github.com` is rate-limited (HTTP 403).
+     */
+    private fun scrapePublicGitHubHtmlProfile(
+        login: String,
+        commitAuthorName: String?,
+        latestEventDate: String?,
+        commitTzLocation: String?,
+        extraNames: List<String>
+    ): GitHubEmailMatch? {
+        val url = "https://github.com/${ScanHttp.encode(login)}"
+        val resp = ScanHttp.get(url, timeoutMs = 8_000)
+        if (!resp.isOk || resp.body.isBlank()) {
+            return GitHubEmailMatch(
+                login = login,
+                fullName = commitAuthorName,
+                profileUrl = url,
+                avatarUrl = null,
+                createdAt = null,
+                updatedAt = latestEventDate,
+                inferredTimezoneLocation = commitTzLocation,
+                extraNames = extraNames
+            )
+        }
+        val html = resp.body
+        val htmlName = Regex("""itemprop=["']name["'][^>]*>\s*([^<\n]+)\s*<""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+        val location = Regex("""itemprop=["']homeLocation["'][^>]*>.*?<span[^>]*>([^<]+)</span>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(html)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+        val avatar = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.get(1)?.takeIf { it.startsWith("http") }
+        val latestDateInHtml = Regex("""datetime=["'](202\d-\d{2}-\d{2})T""").findAll(html)
+            .map { it.groupValues[1] }
+            .maxOrNull()
+
+        return GitHubEmailMatch(
+            login = login,
+            fullName = commitAuthorName ?: htmlName,
+            profileUrl = url,
+            avatarUrl = avatar,
+            createdAt = null,
+            updatedAt = latestEventDate ?: latestDateInHtml,
+            location = location,
+            inferredTimezoneLocation = commitTzLocation,
+            extraNames = extraNames
+        )
     }
 
     private fun mapIsoOffsetToRegionHint(offset: String): String? = when (offset) {
@@ -1002,6 +968,7 @@ object EmailAttributionEngine {
         "larry", "jeffrey", "frank", "eric", "anna", "sarah", "emma", "laura", "hannah",
         "sophie", "chloe", "emily", "grace", "alice", "rachel", "rebecca", "katie", "amy",
         "claire", "helen", "nicola", "lisa", "karen", "michelle", "amanda", "melissa",
+        "tara", "costello",
         "jones", "williams", "brown", "davies", "wilson", "evans", "johnson",
         "roberts", "walker", "wright", "robinson", "thompson", "white", "hughes", "edwards",
         "green", "hall", "wood", "harris", "martin", "jackson", "clarke", "clark", "turner",
@@ -1235,6 +1202,7 @@ object EmailAttributionEngine {
         val clean = raw.trim()
             .removePrefix("Edited ")
             .removePrefix("edited ")
+            .replace("Sept ", "Sep ")
             .trim()
         if (Regex("""^\d{4}-\d{2}-\d{2}""").containsMatchIn(clean)) {
             return clean.take(10)
@@ -1290,11 +1258,6 @@ object EmailAttributionEngine {
         "dec" to "12", "december" to "12"
     )
 
-    /**
-     * Sort key for OSINT dates found in breach catalogues and timelines. Full dates use
-     * ISO form; month-only and year-only values keep deterministic placeholder suffixes so
-     * "2025" still compares after "24 Jun 2021".
-     */
     internal fun emailDateSortKey(raw: String?): String? {
         var clean = raw?.trim()
             ?.removePrefix("Edited ")
