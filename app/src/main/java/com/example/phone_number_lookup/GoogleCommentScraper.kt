@@ -245,14 +245,14 @@ object GoogleCommentScraper {
                         hintLocations = knownLocations
                     )
                     val reviews = meta.reviews.ifEmpty {
-                        meta.gaiaId?.takeIf { it.isNotBlank() }?.let { gaia ->
+                        meta.gaiaId?.takeIf { it.isNotBlank() }?.let { gaia: String ->
                             runCatching {
                                 GoogleMetadataExtractor.fetchContributorReviewsByGaiaId(gaia)
-                            }.getOrDefault(emptyList())
+                            }.getOrDefault(emptyList<GoogleMapsReview>())
                         }.orEmpty()
                     }
                     googleMapsCommentHits(meta.copy(reviews = reviews))
-                }.getOrDefault(emptyList())
+                }.getOrDefault(emptyList<CommentHit>())
             }
 
             // 1. Google Search HTML queries

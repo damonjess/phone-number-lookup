@@ -75,15 +75,15 @@ object NativeWebScraper {
         }
     }
 
-    fun cacheIntelBasePage(email: String, html: String) {
-        if (html.length > 500) {
-            _lastCapturedHtml.value = "https://intelbase.is/?q=$email" to html
-        }
-    }
-
     fun hasFreshIntelBasePage(email: String): Boolean {
         val pair = _lastCapturedHtml.value ?: return false
         return pair.second.contains(email.trim(), ignoreCase = true)
+    }
+
+    fun cacheIntelBasePage(email: String, html: String) {
+        if (html.length > 500) {
+            _lastCapturedHtml.value = "https://intelbase.is/?q=${ScanHttp.encode(email)}" to html
+        }
     }
 
     /**

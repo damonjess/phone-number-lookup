@@ -170,11 +170,6 @@ object GoogleMetadataExtractor {
         "jane.doe@gmail.com"
     )
 
-    suspend fun fetchContributorReviewsByGaiaId(gaiaId: String): List<GoogleMapsReview> =
-        withContext(Dispatchers.IO) {
-            NativeWebScraper.scrapeGoogleMapsContributorJs(gaiaId)?.reviews.orEmpty()
-        }
-
     suspend fun extract(
         email: String,
         hintNames: List<String> = emptyList(),
@@ -599,7 +594,10 @@ object GoogleMetadataExtractor {
         null
     }
 
-    private suspend fun fetchContributorByGaiaId(gaiaId: String): ParsedContribData = coroutineScope {
+    internal suspend fun fetchContributorReviewsByGaiaId(gaiaId: String): List<GoogleMapsReview> =
+        fetchContributorByGaiaId(gaiaId).reviews
+
+    internal suspend fun fetchContributorByGaiaId(gaiaId: String): ParsedContribData = coroutineScope {
         val masUrl = "https://www.google.com/locationhistory/preview/mas?authuser=0&hl=en-GB&gl=uk&pb=!1m2!1s$gaiaId!2s"
 
         val masDef = async {
@@ -808,14 +806,17 @@ object GoogleMetadataExtractor {
             val block = rawBlock.take(6_000)
             val title = Regex("""class=["'][^"']*d4r55[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) } ?: continue
-            val address = Regex("""class=["'][^"']*rR85c[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
+            val address = Regex("""class=["'][^"']*(?:rR85c|RfnDt|xJVozb)[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
             val stars = Regex("""aria-label=["'](\d)\s*stars?["']""", RegexOption.IGNORE_CASE)
                 .find(block)?.groupValues?.get(1)?.toIntOrNull() ?: 5
             val dateLabel = Regex("""class=["'][^"']*rsqaWe[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }
                 ?: RELATIVE_DATE_REGEX.find(block)?.groupValues?.get(1).orEmpty()
-            val comment = Regex("""class=["'][^"']*wiI7pd[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
+            val comments = Regex("""class=["'][^"']*wiI7pd[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
+                .findAll(block).map { cleanHtmlText(it.groupValues[1]) }.toList()
+            val comment = comments.firstOrNull().orEmpty()
+            val ownerReply = if (comments.size > 1) comments[1] else Regex("""class=["'][^"']*CDe7pd[^"']*["'].*?class=["'][^"']*wiI7pd[^"']*["'][^>]*>(.*?)</""", RegexOption.DOT_MATCHES_ALL)
                 .find(block)?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
             val coords = COORD_PAIR_REGEX.find(block) ?: JSON_COORD_ARRAY_REGEX.find(block)
             val lat = coords?.groupValues?.get(1)?.toDoubleOrNull()?.let { (it * 10000.0).roundToInt() / 10000.0 }
@@ -826,6 +827,7 @@ object GoogleMetadataExtractor {
                 address = address.ifBlank { "Google Maps" },
                 ratingLabel = "$stars stars",
                 commentText = comment,
+                ownerReply = ownerReply,
                 dateLabel = dateLabel,
                 reviewUrl = gaiaId?.let { "https://www.google.com/maps/contrib/$it/reviews" }.orEmpty(),
                 stars = stars,
@@ -1006,6 +1008,20 @@ object GoogleMetadataExtractor {
         return reviews
     }
 
+    internal fun isIntelBaseDemoOnly(html: String, targetEmail: String?): Boolean {
+        if (html.isBlank()) return false
+        val cleanTarget = targetEmail?.trim()?.lowercase().orEmpty()
+        if (cleanTarget.contains("customer3146")) return false
+        val hasDemoMarkers = html.contains("customer3146", ignoreCase = true) ||
+            html.contains("customer-demo", ignoreCase = true) ||
+            (html.contains("Alex Magri", ignoreCase = true) && html.contains("amagri", ignoreCase = true))
+        if (!hasDemoMarkers) return false
+        val plain = cleanHtmlText(html)
+        return plain.contains("customer3146", ignoreCase = true) ||
+            plain.contains("customer-demo", ignoreCase = true) ||
+            plain.contains("Alex Magri", ignoreCase = true)
+    }
+
     internal fun parseIntelBaseOrContribDom(
         html: String,
         targetEmail: String? = null,
@@ -1013,10 +1029,7 @@ object GoogleMetadataExtractor {
     ): ParsedContribData {
         if (html.isBlank()) return ParsedContribData()
 
-        if (targetEmail != null &&
-            html.contains("customer3146@gmail.com", ignoreCase = true) &&
-            !html.contains(targetEmail, ignoreCase = true)
-        ) {
+        if (targetEmail != null && isIntelBaseDemoOnly(html, targetEmail)) {
             return ParsedContribData()
         }
 
@@ -1030,10 +1043,10 @@ object GoogleMetadataExtractor {
             ?: STANDALONE_GAIA_REGEX.find(html)?.groupValues?.get(1)
             ?: Regex("""\bID\s+(\d{15,21})\b""").find(plain)?.groupValues?.get(1)
 
-        val firstSeenHeader = Regex("""First\s+seen[:\s]+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+        val firstSeenHeader = Regex("""First\s+seen[:\s]+([A-Za-z]{3,9}\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
             .find(plain)?.groupValues?.get(1)?.let { EmailAttributionEngine.normalizeDateToIso(it) }
 
-        val lastSeenHeader = Regex("""Last\s+seen(?:\s+Date)?[:\s]+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
+        val lastSeenHeader = Regex("""Last\s+seen(?:\s+Date)?[:\s]+([A-Za-z]{3,9}\s+\d{1,2},?\s+20\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|20\d{2}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
             .find(plain)?.groupValues?.get(1)?.let { EmailAttributionEngine.normalizeDateToIso(it) }
 
         val lastSeen = Regex("""Last Seen Date\s*(202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
@@ -1041,8 +1054,11 @@ object GoogleMetadataExtractor {
             ?: lastSeenHeader
 
         val fullName = base.fullName
-            ?: Regex("""Full name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""").find(plain)?.groupValues?.get(1)
+            ?: Regex("""Full name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
                 ?.takeUnless { it.equals("Customer Demo", ignoreCase = true) }
+            ?: Regex("""Display Name\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+            ?: Regex("""Names Found\s+([A-Z][a-z]+\s+[A-Z][a-z]+)""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+            ?: expectedName?.takeIf { plain.contains(it, ignoreCase = true) }
 
         val avatarUrl = base.avatarUrl
             ?: Regex("""https://lh\d+\.googleusercontent\.com/a-/[^\s"'<>]+|https://lh\d+\.googleusercontent\.com/a/[^\s"'<>]+""")
@@ -1056,13 +1072,18 @@ object GoogleMetadataExtractor {
         val ibQa = Regex("""\b(\d+)\s+Q&A\b""").find(mapsSection)?.groupValues?.get(1)?.toIntOrNull()
 
         val playSection = plain.substringAfter("Google Play Games", "").take(500)
-        val playUsername = Regex("""Username\s+([A-Za-z0-9_.-]{3,32})""").find(playSection)?.groupValues?.get(1)
+        val playUsername = Regex("""Username\s+([A-Za-z0-9_.-]{3,32})""").find(plain)?.groupValues?.get(1)
+            ?: Regex("""([A-Za-z0-9_.-]{3,32})\s+Google Play Games""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+                ?.takeUnless { it.equals("Found on", ignoreCase = true) }
         val playId = Regex("""\bID\s+(a_\d{10,25}|\d{12,25})""").find(playSection)?.groupValues?.get(1)
         val playTitle = Regex("""Title\s+([A-Za-z0-9 ]{2,25})\s+Last Played""").find(playSection)?.groupValues?.get(1)?.trim()
         val playLastGame = Regex("""Last Played Game\s+(.+?)\s+Last Active""").find(playSection)?.groupValues?.get(1)?.trim()
-        val playLastActive = Regex("""Last Active\s+(202\d-\d{2}-\d{2})""").find(playSection)?.groupValues?.get(1)
-        val playLastLevelUp = Regex("""Last Level Up\s+(202\d-\d{2}-\d{2})""").find(playSection)?.groupValues?.get(1)
-        val playLevel = Regex("""Level\s+(\d{1,4})\b""").find(playSection)?.groupValues?.get(1)?.toIntOrNull()
+        val playLastActive = Regex("""([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|202\d-\d{2}-\d{2})\s+Last Active""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+            ?: Regex("""Last Active\s+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+        val playLastLevelUp = Regex("""([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|202\d-\d{2}-\d{2})\s+Last Level Up""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+            ?: Regex("""Last Level Up\s+([0-9]{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|202\d-\d{2}-\d{2})""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
+        val playLevel = Regex("""Level\s+(\d{1,4})\b""").find(plain)?.groupValues?.get(1)?.toIntOrNull()
+        val playXp = Regex("""XP\s+([\d,.]+)\b""", RegexOption.IGNORE_CASE).find(plain)?.groupValues?.get(1)
 
         val domLineReviews = parseReviewsWithCommentsFromDomLines(domLines, gaia)
 
@@ -1114,7 +1135,8 @@ object GoogleMetadataExtractor {
             playGamesLastGame = playLastGame,
             playGamesLastActive = playLastActive,
             playGamesLastLevelUp = playLastLevelUp,
-            playGamesLevel = playLevel
+            playGamesLevel = playLevel,
+            playGamesXp = playXp
         )
     }
 

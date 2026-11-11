@@ -588,13 +588,15 @@ fun EmailIntelDashboard(
 
         val cleanNames = remember(attribution, effectiveGoogle) {
             val rawList = mutableListOf<AttributedValue>()
-            effectiveGoogle?.fullName?.let { rawList += AttributedValue(it, "Google") }
-            attribution?.namesFound?.let { rawList += it }
-            rawList.mapNotNull { item ->
+            effectiveGoogle?.fullName?.takeIf { it.isNotBlank() }?.let {
+                rawList += AttributedValue(it.trim(), "Google")
+            }
+            attribution?.namesFound?.forEach { item ->
                 EmailAttributionEngine.sanitizePersonName(item.value)?.let { clean ->
-                    AttributedValue(clean, item.source)
+                    rawList += AttributedValue(clean, item.source)
                 }
-            }.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
+            }
+            rawList.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
         }
         val usernames = remember(attribution, effectiveGoogle) {
             val list = mutableListOf<AttributedValue>()
