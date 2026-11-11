@@ -4,7 +4,6 @@ import com.google.i18n.phonenumbers.PhoneNumberUtil
 import com.google.i18n.phonenumbers.Phonenumber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -467,14 +466,7 @@ object PhoneReputationAndOsintEngine {
         val numberQuery = telecom.searchVariations.firstOrNull() ?: telecom.compactNational
         val dork = "\"$numberQuery\" (contact OR phone OR tel OR mobile OR founder OR director)"
 
-        val brave = HostGate.run("search.brave.com", minGapMs = 300) {
-            runCatching { OpenWebOsintScraper.scrapeBraveHtml(dork) }.getOrDefault(emptyList())
-        }
-        val bing = HostGate.run("bing.com", minGapMs = 300) {
-            runCatching { OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList())
-        }
-
-        val rawHits = brave + bing
+        val rawHits = MultiEngineSearch.searchAll(listOf(dork))
         val targetDigits = telecom.compactNational.removePrefix("0")
 
         // STRICT PROXIMITY VALIDATION: Discards Screwfix, Gov.uk surveys, and generic index spam
@@ -519,30 +511,104 @@ object PhoneReputationAndOsintEngine {
             .find(tgResp.body)?.groupValues?.get(1)?.cleanText()
         val tgHasProfile = !tgName.isNullOrBlank() && !tgResp.body.contains("tgme_page_icon_user")
 
+        val gravatarMatch = runCatching { probeGravatarByPhone(telecom) }.getOrNull()
+        val skypeApp = probeSkypeByPhone(telecom)
+
+        val hasResults = tgHasProfile || waTitle != null || gravatarMatch != null
         health += SourceHealthItem(
             sourceName = "Messaging Probes",
-            status = if (tgHasProfile || waTitle != null) "Results" else "Checked",
+            status = if (hasResults) "Results" else "Checked",
             confidence = "High",
-            detail = "WhatsApp & Telegram profiles evaluated"
+            detail = "WhatsApp, Telegram, Gravatar & Skype evaluated"
         )
 
-        return listOf(
-            MessagingAppLinkage(
-                platform = "WhatsApp",
-                status = if (waTitle != null) "Active Profile Name" else "Direct Chat Endpoint Ready",
-                displayName = waTitle,
-                checkUrl = "https://wa.me/$cleanDigits",
-                verifiedPresence = waTitle != null
-            ),
-            MessagingAppLinkage(
-                platform = "Telegram",
-                status = if (tgHasProfile) "Public Telegram Profile Found" else "Phone Lookup Endpoint Ready",
-                displayName = tgName,
-                bioOrStatus = tgBio,
-                checkUrl = tgUrl,
-                verifiedPresence = tgHasProfile
+        return buildList {
+            add(
+                MessagingAppLinkage(
+                    platform = "WhatsApp",
+                    status = if (waTitle != null) "Active Profile Name" else "Direct Chat Endpoint Ready",
+                    displayName = waTitle,
+                    checkUrl = "https://wa.me/$cleanDigits",
+                    verifiedPresence = waTitle != null
+                )
             )
+            add(
+                MessagingAppLinkage(
+                    platform = "Telegram",
+                    status = if (tgHasProfile) "Public Telegram Profile Found" else "Phone Lookup Endpoint Ready",
+                    displayName = tgName,
+                    bioOrStatus = tgBio,
+                    checkUrl = tgUrl,
+                    verifiedPresence = tgHasProfile
+                )
+            )
+            if (gravatarMatch != null) {
+                add(gravatarMatch)
+            }
+            add(skypeApp)
+        }
+    }
+
+    private fun probeGravatarByPhone(telecom: TelecomProfile): MessagingAppLinkage? {
+        val formatsToTry = listOf(
+            telecom.e164Format.lowercase().trim(),
+            telecom.e164Format.removePrefix("+").lowercase().trim(),
+            telecom.compactNational.lowercase().trim()
+        ).distinct()
+
+        for (fmt in formatsToTry) {
+            val md5 = md5Hex(fmt)
+            val sha256 = sha256Hex(fmt)
+
+            for (hash in listOf(sha256, md5)) {
+                val jsonUrl = "https://www.gravatar.com/$hash.json"
+                val resp = ScanHttp.get(jsonUrl, timeoutMs = 4_000, headers = mapOf("User-Agent" to "Mozilla/5.0"))
+                if (resp.isOk && resp.body.contains("entry")) {
+                    val root = runCatching { org.json.JSONObject(resp.body) }.getOrNull()
+                    val entry = root?.optJSONArray("entry")?.optJSONObject(0)
+                    if (entry != null) {
+                        val displayName = entry.optString("displayName").takeIf { it.isNotBlank() }
+                            ?: entry.optString("preferredUsername").takeIf { it.isNotBlank() }
+                        val about = entry.optString("aboutMe").takeIf { it.isNotBlank() }
+                        val profileUrl = entry.optString("profileUrl").ifBlank { "https://gravatar.com/$hash" }
+
+                        return MessagingAppLinkage(
+                            platform = "Gravatar",
+                            status = "Verified Identity Profile",
+                            displayName = displayName ?: "Gravatar User",
+                            bioOrStatus = about,
+                            checkUrl = profileUrl,
+                            verifiedPresence = true
+                        )
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun probeSkypeByPhone(telecom: TelecomProfile): MessagingAppLinkage {
+        val cleanDigits = telecom.e164Format.removePrefix("+")
+        val skypeDeepLink = "skype:$cleanDigits?chat"
+
+        return MessagingAppLinkage(
+            platform = "Skype",
+            status = "Direct Chat Scheme Ready",
+            checkUrl = skypeDeepLink,
+            verifiedPresence = false
         )
+    }
+
+    private fun md5Hex(input: String): String {
+        val md = java.security.MessageDigest.getInstance("MD5")
+        val digest = md.digest(input.lowercase().trim().toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256Hex(input: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val digest = md.digest(input.lowercase().trim().toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun scrapeWhoCalledUk(c: String, h: MutableList<SourceHealthItem>): SpamReputationSummary = SpamReputationSummary()

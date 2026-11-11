@@ -323,7 +323,7 @@ fun PhoneLookupScreen(
             if (phoneReport != null) {
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 1. AI Threat Synthesis Card
+                // 1. AI Threat Synthesis Card (Renders once at top)
                 if (!phoneReport.aiSummary.isNullOrBlank()) {
                     OsintToolSectionCard(
                         toolTitle = "AI Threat Synthesis [${phoneReport.aiRiskLevel ?: "INFO"}]",
@@ -342,76 +342,7 @@ fun PhoneLookupScreen(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-                // 2. Messaging & Telegram Intel Card (Restores the Telegram profile, avatar, bio & DC ID)
-                val avatarBitmap = remember(phoneReport.telegramPhotoBase64) {
-                    phoneReport.telegramPhotoBase64?.let { b64 ->
-                        runCatching {
-                            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        }.getOrNull()
-                    }
-                }
-
-                OsintToolSectionCard(
-                    toolTitle = "Messaging & Telegram Intel",
-                    subtitle = "Dynamic data extracted via Workstation FastAPI Bridge & messaging intelligence",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    if (phoneReport.messagingApps.isEmpty()) {
-                        Text("No messaging app profiles or linkages evaluated.", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        phoneReport.messagingApps.forEach { app ->
-                            val isTelegram = app.platform.equals("Telegram", ignoreCase = true)
-                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(app.platform, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                    if (app.verifiedPresence) {
-                                        Pill("VERIFIED", tone = Tone.ACCENT)
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (isTelegram && avatarBitmap != null) {
-                                        Image(
-                                            bitmap = avatarBitmap,
-                                            contentDescription = "Telegram profile photo",
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Status: ${app.status}", style = MaterialTheme.typography.bodyMedium)
-                                        app.displayName?.takeIf { it.isNotBlank() }?.let {
-                                            Text(if (it.startsWith("Profile: ")) it else "Profile: $it", style = MaterialTheme.typography.bodySmall)
-                                        }
-                                        app.bioOrStatus?.takeIf { it.isNotBlank() }?.let {
-                                            Text("Bio: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-
-                                if (app.checkUrl.isNotBlank()) {
-                                    TextButton(onClick = { openUrl(context, app.checkUrl) }) {
-                                        Text("Open ${app.platform} Link ↗")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-
+                // 2. Unified Phone Intelligence Dashboard (Handles messaging/Telegram cards cleanly without duplication)
                 UnifiedPhoneIntelligenceDashboard(
                     report = phoneReport,
                     onOpenUrl = { url -> openUrl(context, url) },

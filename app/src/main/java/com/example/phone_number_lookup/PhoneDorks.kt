@@ -36,6 +36,36 @@ object PhoneDorks {
     internal fun anyOf(n: DorkNumber): String =
         n.spellings.joinToString(" OR ", prefix = "(", postfix = ")") { "\"$it\"" }
 
+    fun getPhoneInfogaDorks(normalized: String, localFormat: String): List<OsintDork> {
+        val cleanDigits = localFormat.filter { it.isDigit() }
+        val quoted = "\"$normalized\""
+        val quotedLocal = "\"$localFormat\""
+        val quotedDigits = "\"$cleanDigits\""
+
+        return listOf(
+            OsintDork(
+                title = "Classifieds & Marketplace Dorks (Gumtree, eBay, OLX)",
+                description = "Search public ad listings for contact number strings",
+                url = "https://www.google.com/search?q=site:gumtree.com+OR+site:ebay.co.uk+$quotedDigits"
+            ),
+            OsintDork(
+                title = "Code Pastes & Leak Dorks (Pastebin, Rentry, Ghostbin)",
+                description = "Check text dumps and paste repositories for exposed numbers",
+                url = "https://www.google.com/search?q=site:pastebin.com+OR+site:rentry.co+OR+site:ghostbin.com+$quotedDigits"
+            ),
+            OsintDork(
+                title = "Social Footprint (Facebook, Instagram, X, TikTok, Telegram)",
+                description = "Search public platform indexes for the phone number",
+                url = "https://www.google.com/search?q=($quoted OR $quotedLocal) AND (site:facebook.com OR site:instagram.com OR site:twitter.com OR site:linkedin.com OR site:tiktok.com OR site:t.me)"
+            ),
+            OsintDork(
+                title = "Scam & Spam Reports (Who Called, Should I Answer)",
+                description = "Check community caller feedback databases",
+                url = "https://www.google.com/search?q=site:who-called.co.uk+$quoted"
+            )
+        )
+    }
+
     fun generate(n: DorkNumber): List<DorkGroup> {
         if (n.spellings.isEmpty()) return emptyList()
         val any = anyOf(n)
