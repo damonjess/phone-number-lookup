@@ -1,7 +1,18 @@
 package com.example.phone_number_lookup.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +77,7 @@ import com.example.phone_number_lookup.RegistrationHit
 import com.example.phone_number_lookup.TimelineEvent
 import com.example.phone_number_lookup.UnifiedEmailOsintReport
 import com.example.phone_number_lookup.UsernameHit
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -106,42 +119,87 @@ fun EmailIntelDashboard(
     var showAllPhotos by remember(target) { mutableStateOf(false) }
     var showAllReviews by remember(target) { mutableStateOf(false) }
 
-    val effectiveGoogle = remember(googleMetadata, attribution?.googleMetadata) {
-        val g1 = googleMetadata
-        val g2 = attribution?.googleMetadata
-        when {
-            g1 != null && g2 != null -> g1.copy(
-                gaiaId = g1.gaiaId ?: g2.gaiaId,
-                fullName = g1.fullName ?: g2.fullName,
-                firstName = g1.firstName ?: g2.firstName,
-                lastName = g1.lastName ?: g2.lastName,
-                avatarUrl = g1.avatarUrl ?: g2.avatarUrl,
-                profileUrl = g1.profileUrl ?: g2.profileUrl,
-                firstSeen = g1.firstSeen ?: g2.firstSeen,
-                lastUpdated = g1.lastUpdated ?: g2.lastUpdated,
-                mapsContributorLevel = g1.mapsContributorLevel ?: g2.mapsContributorLevel,
-                totalReviewsCount = g1.totalReviewsCount ?: g2.totalReviewsCount,
-                totalRatingsCount = g1.totalRatingsCount ?: g2.totalRatingsCount,
-                totalPhotosCount = g1.totalPhotosCount ?: g2.totalPhotosCount,
-                totalAnswersCount = g1.totalAnswersCount ?: g2.totalAnswersCount,
-                totalQaCount = g1.totalQaCount ?: g2.totalQaCount,
-                reviews = (g1.reviews + g2.reviews).distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" },
-                photos = (g1.photos + g2.photos).distinctBy { it.url },
-                locationEstimate = g1.locationEstimate ?: g2.locationEstimate,
-                activeGoogleApps = (g1.activeGoogleApps + g2.activeGoogleApps).distinct(),
-                playGamesUsername = g1.playGamesUsername ?: g2.playGamesUsername,
-                playGamesId = g1.playGamesId ?: g2.playGamesId,
-                playGamesTitle = g1.playGamesTitle ?: g2.playGamesTitle,
-                playGamesAvatarUrl = g1.playGamesAvatarUrl ?: g2.playGamesAvatarUrl,
-                playGamesBannerUrl = g1.playGamesBannerUrl ?: g2.playGamesBannerUrl,
-                playGamesLastGame = g1.playGamesLastGame ?: g2.playGamesLastGame,
-                playGamesLastActive = g1.playGamesLastActive ?: g2.playGamesLastActive,
-                playGamesLastLevelUp = g1.playGamesLastLevelUp ?: g2.playGamesLastLevelUp,
-                playGamesLevel = g1.playGamesLevel ?: g2.playGamesLevel,
-                playGamesXp = g1.playGamesXp ?: g2.playGamesXp
-            )
-            else -> g1 ?: g2
+    val capturedHtmlPair by NativeWebScraper.lastCapturedHtml.collectAsState()
+    var liveHarvestedGoogle by remember(target) {
+        mutableStateOf(NativeWebScraper.loadPersistedMetadata(target))
+    }
+
+    LaunchedEffect(capturedHtmlPair, target) {
+        val html = capturedHtmlPair?.second.orEmpty()
+        if (html.length > 500 && !com.example.phone_number_lookup.GoogleMetadataExtractor.isIntelBaseDemoOnly(html, target)) {
+            val parsed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                com.example.phone_number_lookup.GoogleMetadataExtractor.parseIntelBaseOrContribDom(
+                    html = html,
+                    targetEmail = target
+                )
+            }
+            if (parsed.gaiaId != null || parsed.reviews.isNotEmpty() || parsed.playGamesUsername != null) {
+                val enriched = NativeWebScraper.enrichWithPublicContribAndCache(target, parsed)
+                liveHarvestedGoogle = enriched
+            }
         }
+    }
+
+    val effectiveGoogle = remember(googleMetadata, attribution?.googleMetadata, liveHarvestedGoogle) {
+        val sources = listOfNotNull(liveHarvestedGoogle, googleMetadata, attribution?.googleMetadata)
+        if (sources.isEmpty()) {
+            null
+        } else {
+            val primary = sources.first()
+            primary.copy(
+                gaiaId = sources.firstNotNullOfOrNull { it.gaiaId },
+                fullName = sources.firstNotNullOfOrNull { it.fullName?.takeUnless { n -> NativeWebScraper.isBogusGoogleName(n) } },
+                firstName = sources.firstNotNullOfOrNull { it.firstName },
+                lastName = sources.firstNotNullOfOrNull { it.lastName },
+                avatarUrl = sources.firstNotNullOfOrNull { it.avatarUrl },
+                profileUrl = sources.firstNotNullOfOrNull { it.profileUrl },
+                firstSeen = sources.firstNotNullOfOrNull { it.firstSeen },
+                lastUpdated = sources.firstNotNullOfOrNull { it.lastUpdated },
+                mapsContributorLevel = sources.firstNotNullOfOrNull { it.mapsContributorLevel },
+                totalReviewsCount = sources.firstNotNullOfOrNull { it.totalReviewsCount },
+                totalRatingsCount = sources.firstNotNullOfOrNull { it.totalRatingsCount },
+                totalPhotosCount = sources.firstNotNullOfOrNull { it.totalPhotosCount },
+                totalAnswersCount = sources.firstNotNullOfOrNull { it.totalAnswersCount },
+                totalQaCount = sources.firstNotNullOfOrNull { it.totalQaCount },
+                reviews = sources.flatMap { it.reviews }
+                    .distinctBy { "${it.title.lowercase().trim()}|${it.address.lowercase().trim()}" },
+                photos = sources.flatMap { it.photos }.distinctBy { it.url },
+                locationEstimate = sources.firstNotNullOfOrNull { it.locationEstimate },
+                activeGoogleApps = sources.flatMap { it.activeGoogleApps }.distinct(),
+                playGamesUsername = sources.firstNotNullOfOrNull { it.playGamesUsername },
+                playGamesId = sources.firstNotNullOfOrNull { it.playGamesId },
+                playGamesTitle = sources.firstNotNullOfOrNull { it.playGamesTitle },
+                playGamesAvatarUrl = sources.firstNotNullOfOrNull { it.playGamesAvatarUrl },
+                playGamesBannerUrl = sources.firstNotNullOfOrNull { it.playGamesBannerUrl },
+                playGamesLastGame = sources.firstNotNullOfOrNull { it.playGamesLastGame },
+                playGamesLastActive = sources.firstNotNullOfOrNull { it.playGamesLastActive },
+                playGamesLastLevelUp = sources.firstNotNullOfOrNull { it.playGamesLastLevelUp },
+                playGamesLevel = sources.firstNotNullOfOrNull { it.playGamesLevel },
+                playGamesXp = sources.firstNotNullOfOrNull { it.playGamesXp }
+            )
+        }
+    }
+
+    val activeBrowserReq by NativeWebScraper.browserRequest.collectAsState()
+
+    // 1. Interactive In-App Browser Modal when user taps the blue "Search Live Google / Maps Profile" button
+    activeBrowserReq?.let { req ->
+        InAppHarvesterDialog(
+            url = req.url,
+            title = req.title,
+            targetEmail = target,
+            onDismiss = { NativeWebScraper.closeInApp() }
+        )
+    }
+
+    // 2. Window-attached background WebView harvester: runs automatically during a scan if gaiaId is still missing
+    val needsAutoHarvest = isLoading &&
+        effectiveGoogle?.gaiaId == null &&
+        target.contains('@') &&
+        !target.endsWith("@example.com", ignoreCase = true)
+
+    if (needsAutoHarvest && activeBrowserReq == null) {
+        WindowAttachedHarvester(targetEmail = target)
     }
 
     val confirmedRegs = remember(registrations) {
@@ -292,7 +350,7 @@ fun EmailIntelDashboard(
         }
     }
 
-    val allTimeline = remember(attribution, breachReport, effectiveGoogle, enrichedProfiles) {
+    val allTimeline = remember(attribution, breachReport, effectiveGoogle, enrichedProfiles, googleCommentReport) {
         val list = mutableListOf<TimelineEvent>()
         val reviewIsoDates = effectiveGoogle?.reviews.orEmpty().mapNotNull { rev ->
             val rawDate = rev.timestampIso.ifBlank { rev.dateLabel }
@@ -331,6 +389,21 @@ fun EmailIntelDashboard(
         }
         attribution?.timeline?.forEach { ev ->
             list += ev.copy(date = EmailAttributionEngine.normalizeDateToIso(ev.date))
+        }
+        val latestGitHubCommentIso = googleCommentReport?.comments.orEmpty()
+            .filter { it.source.contains("GitHub", ignoreCase = true) }
+            .mapNotNull { hit ->
+                val rawDate = hit.publishedDate.orEmpty().trim()
+                if (rawDate.isNotBlank()) {
+                    EmailAttributionEngine.normalizeDateToIso(rawDate)
+                        .takeIf { it.matches(Regex("""^\d{4}-\d{2}-\d{2}$""")) }
+                } else null
+            }
+            .maxOrNull()
+
+        if (latestGitHubCommentIso != null) {
+            list.removeAll { it.source.equals("GitHub", ignoreCase = true) && it.label.equals("Last Public Activity", ignoreCase = true) }
+            list += TimelineEvent(latestGitHubCommentIso, "Last Public Activity", "GitHub")
         }
         breachReport?.details?.forEach { b ->
             b.breachDate?.takeIf { it.isNotBlank() }?.let { d ->
@@ -652,7 +725,8 @@ fun EmailIntelDashboard(
             showAllPhotos = showAllPhotos,
             onTogglePhotos = { showAllPhotos = !showAllPhotos },
             onOpenUrl = onOpenUrl,
-            onOpenLocation = { addr -> openLocationSafely(context, addr, onOpenUrl) }
+            onOpenLocation = { addr -> openLocationSafely(context, addr, onOpenUrl) },
+            onManualGoogleResolved = { liveHarvestedGoogle = it }
         )
 
         if (!googleForCard.playGamesUsername.isNullOrBlank() ||
@@ -986,7 +1060,8 @@ private fun IntelBaseGoogleFullCard(
     showAllPhotos: Boolean,
     onTogglePhotos: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onOpenLocation: (String) -> Unit
+    onOpenLocation: (String) -> Unit,
+    onManualGoogleResolved: (GoogleAccountMetadata) -> Unit = {}
 ) {
     val profileUrl = google.profileUrl
         ?: google.gaiaId?.let { "https://www.google.com/maps/contrib/$it" }
@@ -1443,7 +1518,9 @@ private fun IntelBaseGoogleFullCard(
                     "Search Live Google / Maps Profile for $targetEmail"
                 },
                 url = profileUrl ?: "https://intelbase.is/?q=${Uri.encode(targetEmail)}",
-                title = "Google Contributor (${google.fullName ?: targetEmail})"
+                title = "Google Contributor (${google.fullName ?: targetEmail})",
+                targetEmail = targetEmail,
+                onResolved = onManualGoogleResolved
             )
         }
     }
@@ -1619,12 +1696,101 @@ private fun IntelBasePlayGamesCard(
 private fun IntelBaseLookupRow(
     label: String,
     url: String,
-    title: String
+    title: String,
+    targetEmail: String = "",
+    onResolved: (GoogleAccountMetadata) -> Unit = {}
 ) {
+    var showConfigDialog by remember { mutableStateOf(false) }
+    var gaiaOrUrlInput by remember { mutableStateOf("") }
+    var peopleTokenInput by remember { mutableStateOf("") }
+    var isResolving by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    if (showConfigDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!isResolving) showConfigDialog = false },
+            containerColor = IbCardBg,
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Resolve Live Google / Maps Dossier", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Option 1: Paste a Google People API Access Token (from developers.google.com/oauthplayground with Contacts scope) to auto-resolve ANY email's Gaia ID:",
+                        color = IbMutedText,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = peopleTokenInput,
+                        onValueChange = { peopleTokenInput = it },
+                        label = { Text("Google People API Bearer Token (ya29...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Option 2: Or paste a 21-digit Gaia ID / Maps Contributor URL for $targetEmail to fetch all reviews, comments & coordinates live from Google:",
+                        color = IbMutedText,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = gaiaOrUrlInput,
+                        onValueChange = { gaiaOrUrlInput = it },
+                        label = { Text("21-digit Gaia ID or /maps/contrib/ URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isResolving) {
+                        LoadingCardRow("Fetching live Google Maps reviews, comments & coordinates…")
+                    }
+                }
+            },
+            confirmButton = {
+                SmallActionPill(
+                    text = if (isResolving) "Resolving…" else "Fetch Live Google Data",
+                    onClick = {
+                        if (isResolving) return@SmallActionPill
+                        scope.launch {
+                            isResolving = true
+                            if (peopleTokenInput.isNotBlank()) {
+                                NativeWebScraper.saveGooglePeopleToken(peopleTokenInput)
+                            }
+                            val resolved = if (gaiaOrUrlInput.isNotBlank() && targetEmail.isNotBlank()) {
+                                NativeWebScraper.linkAndScrapeGaiaIdForEmail(targetEmail, gaiaOrUrlInput)
+                            } else if (targetEmail.isNotBlank()) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    val people = com.example.phone_number_lookup.GoogleMetadataExtractor.resolveGaiaViaGooglePeopleApi(targetEmail)
+                                    if (people?.gaiaId != null) {
+                                        val contrib = com.example.phone_number_lookup.GoogleMetadataExtractor.fetchContributorByGaiaId(people.gaiaId)
+                                        NativeWebScraper.enrichWithPublicContribAndCache(
+                                            targetEmail,
+                                            contrib.copy(
+                                                fullName = people.fullName ?: contrib.fullName,
+                                                avatarUrl = people.avatarUrl ?: contrib.avatarUrl,
+                                                lastSeenDate = people.lastSeenDate ?: contrib.lastSeenDate
+                                            )
+                                        )
+                                    } else null
+                                }
+                            } else null
+                            isResolving = false
+                            if (resolved != null) {
+                                onResolved(resolved)
+                                showConfigDialog = false
+                            }
+                        }
+                    }
+                )
+            },
+            dismissButton = {
+                SmallActionPill(text = "Cancel", onClick = { showConfigDialog = false })
+            }
+        )
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { NativeWebScraper.openInApp(url = url, title = title) },
+            .clickable { showConfigDialog = true },
         shape = RoundedCornerShape(12.dp),
         color = IbInnerRowBg,
         border = BorderStroke(1.dp, IbInnerRowBorder)
@@ -1965,5 +2131,142 @@ private fun openLocationSafely(
         context.startActivity(geoIntent)
     }.onFailure {
         onOpenUrl("https://www.openstreetmap.org/search?query=${Uri.encode(query)}")
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun InAppHarvesterDialog(
+    url: String,
+    title: String,
+    targetEmail: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = IbCardBg,
+            border = BorderStroke(1.dp, IbCardBorder)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0B0B0E))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Auto-extracting Gaia ID, Reviews & Play Games into cards…",
+                            color = IbBlueAccent,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    SmallActionPill(text = "Done / Close", onClick = onDismiss)
+                }
+
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+                            webChromeClient = WebChromeClient()
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                loadsImagesAutomatically = true
+                                userAgentString = userAgentString.replace("; wv", "")
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean = false
+
+                                override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                    if (view != null && loadedUrl != null) {
+                                        NativeWebScraper.attachInteractiveHarvester(
+                                            webView = view,
+                                            loadedUrl = loadedUrl,
+                                            explicitEmail = targetEmail
+                                        )
+                                    }
+                                }
+                            }
+                            loadUrl(url)
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Mounts a 1dp real Window-attached WebView in the composition tree during active email scans
+ * so Next.js and Cloudflare execute normally without blocking unattached offscreen WebViews.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WindowAttachedHarvester(targetEmail: String) {
+    val cleanEmail = targetEmail.trim().lowercase()
+    val url = "https://intelbase.is/?q=${Uri.encode(cleanEmail)}"
+    Box(modifier = Modifier.size(1.dp)) {
+        AndroidView(
+            modifier = Modifier.size(1.dp),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, true)
+                    webChromeClient = WebChromeClient()
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        loadsImagesAutomatically = true
+                        userAgentString = userAgentString.replace("; wv", "")
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                            if (view != null && loadedUrl != null) {
+                                NativeWebScraper.attachInteractiveHarvester(
+                                    webView = view,
+                                    loadedUrl = loadedUrl,
+                                    explicitEmail = cleanEmail
+                                )
+                            }
+                        }
+                    }
+                    loadUrl(url)
+                }
+            }
+        )
     }
 }

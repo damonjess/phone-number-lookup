@@ -22,7 +22,10 @@ data class CommentHit(
     val authorMatch: String,
     val date: String? = null,
     val sourceEngine: String = "Google Search"
-)
+) {
+    val source: String get() = "$platform $sourceEngine"
+    val publishedDate: String? get() = date
+}
 
 data class GoogleCommentReport(
     val email: String,

@@ -262,8 +262,8 @@ object EmailAttributionEngine {
                 timeline += TimelineEvent(d, "Compromised in Stealer Log", "HudsonRock")
             }
             stealer.allMaskedIps.forEach { ip ->
-                resolveMaskedIpLocation(ip)?.let { geo ->
-                    locations += AttributedValue(geo, "Stealer Log ($ip)")
+                if (ip.isNotBlank()) {
+                    locations += AttributedValue(ip.trim(), "Stealer Log")
                 }
             }
         }
@@ -387,12 +387,14 @@ object EmailAttributionEngine {
             }
         }
 
+        val hasVerifiedRealName = names.any { it.source != "Email Handle" && sanitizePersonName(it.value) != null }
         val filteredNames = names
+            .filter { !hasVerifiedRealName || it.source != "Email Handle" }
             .mapNotNull { attr ->
                 if (attr.source == "Google" && attr.value.isNotBlank()) attr
                 else sanitizePersonName(attr.value)?.let { AttributedValue(it, attr.source) }
             }
-            .distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
+            .distinctBy { it.value.lowercase() }
 
         val filteredPhones = phones
             .distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } }
@@ -582,7 +584,7 @@ object EmailAttributionEngine {
 
         for (qualifier in listOf("author-email", "committer-email")) {
             val commitResp = ScanHttp.get(
-                "https://api.github.com/search/commits?per_page=5&q=$qualifier:$encoded",
+                "https://api.github.com/search/commits?per_page=10&sort=author-date&order=desc&q=$qualifier:$encoded",
                 timeoutMs = 9_000,
                 headers = GITHUB_HEADERS
             )

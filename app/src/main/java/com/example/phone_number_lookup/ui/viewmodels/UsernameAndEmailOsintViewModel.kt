@@ -545,41 +545,45 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             coroutineScope {
                 val metaDef = async {
                     try {
-                        val extracted = GoogleMetadataExtractor.extract(
-                            email = target,
-                            hintNames = discoveredNames,
-                            hintLocations = discoveredLocations
-                        )
                         val base = attributionGoogle
-                        if (base != null) {
-                            GoogleMetadataExtractor.finalizeMetadata(
-                                extracted.copy(
-                                    gaiaId = base.gaiaId ?: extracted.gaiaId,
-                                    fullName = base.fullName ?: extracted.fullName,
-                                    avatarUrl = base.avatarUrl ?: extracted.avatarUrl,
-                                    profileUrl = base.profileUrl ?: extracted.profileUrl,
-                                    firstSeen = base.firstSeen ?: extracted.firstSeen,
-                                    lastUpdated = base.lastUpdated ?: extracted.lastUpdated,
-                                    totalReviewsCount = base.totalReviewsCount ?: extracted.totalReviewsCount,
-                                    totalRatingsCount = base.totalRatingsCount ?: extracted.totalRatingsCount,
-                                    totalPhotosCount = base.totalPhotosCount ?: extracted.totalPhotosCount,
-                                    totalAnswersCount = base.totalAnswersCount ?: extracted.totalAnswersCount,
-                                    totalQaCount = base.totalQaCount ?: extracted.totalQaCount,
-                                    mapsContributorLevel = base.mapsContributorLevel ?: extracted.mapsContributorLevel,
-                                    reviews = (base.reviews + extracted.reviews).distinctBy { it.title.lowercase() },
-                                    photos = (base.photos + extracted.photos).distinctBy { it.url.substringBefore('=') },
-                                    playGamesUsername = base.playGamesUsername ?: extracted.playGamesUsername,
-                                    playGamesId = base.playGamesId ?: extracted.playGamesId,
-                                    playGamesTitle = base.playGamesTitle ?: extracted.playGamesTitle,
-                                    playGamesLastGame = base.playGamesLastGame ?: extracted.playGamesLastGame,
-                                    playGamesLastActive = base.playGamesLastActive ?: extracted.playGamesLastActive,
-                                    playGamesLastLevelUp = base.playGamesLastLevelUp ?: extracted.playGamesLastLevelUp,
-                                    playGamesLevel = base.playGamesLevel ?: extracted.playGamesLevel,
-                                    playGamesXp = base.playGamesXp ?: extracted.playGamesXp
-                                )
-                            )
+                        if (base != null && (base.gaiaId != null || base.reviews.isNotEmpty())) {
+                            base
                         } else {
-                            extracted
+                            val extracted = GoogleMetadataExtractor.extract(
+                                email = target,
+                                hintNames = discoveredNames,
+                                hintLocations = discoveredLocations
+                            )
+                            if (base != null) {
+                                GoogleMetadataExtractor.finalizeMetadata(
+                                    extracted.copy(
+                                        gaiaId = base.gaiaId ?: extracted.gaiaId,
+                                        fullName = base.fullName ?: extracted.fullName,
+                                        avatarUrl = base.avatarUrl ?: extracted.avatarUrl,
+                                        profileUrl = base.profileUrl ?: extracted.profileUrl,
+                                        firstSeen = base.firstSeen ?: extracted.firstSeen,
+                                        lastUpdated = base.lastUpdated ?: extracted.lastUpdated,
+                                        totalReviewsCount = base.totalReviewsCount ?: extracted.totalReviewsCount,
+                                        totalRatingsCount = base.totalRatingsCount ?: extracted.totalRatingsCount,
+                                        totalPhotosCount = base.totalPhotosCount ?: extracted.totalPhotosCount,
+                                        totalAnswersCount = base.totalAnswersCount ?: extracted.totalAnswersCount,
+                                        totalQaCount = base.totalQaCount ?: extracted.totalQaCount,
+                                        mapsContributorLevel = base.mapsContributorLevel ?: extracted.mapsContributorLevel,
+                                        reviews = (base.reviews + extracted.reviews).distinctBy { it.title.lowercase() },
+                                        photos = (base.photos + extracted.photos).distinctBy { it.url.substringBefore('=') },
+                                        playGamesUsername = base.playGamesUsername ?: extracted.playGamesUsername,
+                                        playGamesId = base.playGamesId ?: extracted.playGamesId,
+                                        playGamesTitle = base.playGamesTitle ?: extracted.playGamesTitle,
+                                        playGamesLastGame = base.playGamesLastGame ?: extracted.playGamesLastGame,
+                                        playGamesLastActive = base.playGamesLastActive ?: extracted.playGamesLastActive,
+                                        playGamesLastLevelUp = base.playGamesLastLevelUp ?: extracted.playGamesLastLevelUp,
+                                        playGamesLevel = base.playGamesLevel ?: extracted.playGamesLevel,
+                                        playGamesXp = base.playGamesXp ?: extracted.playGamesXp
+                                    )
+                                )
+                            } else {
+                                extracted
+                            }
                         }
                     } catch (e: Exception) {
                         attributionGoogle ?: GoogleMetadataReport(

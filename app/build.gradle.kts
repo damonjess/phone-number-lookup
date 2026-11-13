@@ -31,6 +31,15 @@ android {
         val geminiKey = secrets.getProperty("GEMINI_API_KEY") ?: ""
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
 
+        val googlePeopleToken = secrets.getProperty("GOOGLE_PEOPLE_TOKEN") ?: ""
+        val googleClientId = secrets.getProperty("GOOGLE_CLIENT_ID") ?: ""
+        val googleClientSecret = secrets.getProperty("GOOGLE_CLIENT_SECRET") ?: ""
+        val googleRefreshToken = secrets.getProperty("GOOGLE_REFRESH_TOKEN") ?: ""
+        buildConfigField("String", "GOOGLE_PEOPLE_TOKEN", "\"$googlePeopleToken\"")
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
+        buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"$googleClientSecret\"")
+        buildConfigField("String", "GOOGLE_REFRESH_TOKEN", "\"$googleRefreshToken\"")
+
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
