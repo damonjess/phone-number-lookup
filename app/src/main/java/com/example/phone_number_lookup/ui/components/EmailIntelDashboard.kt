@@ -1108,50 +1108,57 @@ private fun IntelBaseGoogleFullCard(
             }
 
             if (!google.fullName.isNullOrBlank() || !profileUrl.isNullOrBlank() || !google.avatarUrl.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val cleanFullName = google.fullName?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                        if (cleanFullName != null) {
-                            Text("Full name", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = cleanFullName,
-                                color = Color.White,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        if (!profileUrl.isNullOrBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text("Profile URL", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = profileUrl,
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textDecoration = TextDecoration.Underline,
-                                modifier = Modifier.clickable { onOpenUrl(profileUrl) }
-                            )
-                        }
-                    }
-
-                    if (!google.avatarUrl.isNullOrBlank()) {
-                        Spacer(Modifier.width(14.dp))
-                        AsyncImage(
-                            model = google.avatarUrl,
-                            contentDescription = "Google Avatar",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(92.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onOpenUrl(google.avatarUrl) }
+                val cleanFullName = google.fullName?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                if (cleanFullName != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Google profile name", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = cleanFullName,
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                    if (!profileUrl.isNullOrBlank() || !google.avatarUrl.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+
+                if (!profileUrl.isNullOrBlank() || !google.avatarUrl.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        if (!profileUrl.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("Profile URL", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    text = profileUrl,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textDecoration = TextDecoration.Underline,
+                                    modifier = Modifier.clickable { onOpenUrl(profileUrl) }
+                                )
+                            }
+                        }
+
+                        if (!google.avatarUrl.isNullOrBlank()) {
+                            Spacer(Modifier.width(14.dp))
+                            AsyncImage(
+                                model = google.avatarUrl,
+                                contentDescription = "Google Avatar",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(92.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onOpenUrl(google.avatarUrl) }
+                            )
+                        }
                     }
                 }
             }
