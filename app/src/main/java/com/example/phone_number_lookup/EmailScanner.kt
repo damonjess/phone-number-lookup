@@ -16,7 +16,10 @@ data class BreachReport(
     /** Catalogue metadata (date, domain, size, description) for the named breaches. */
     val details: List<BreachDetail> = emptyList(),
     /** Device/OS/IP metadata recovered from infostealer records (HudsonRock Cavalier). */
-    val stealers: List<StealerRecord> = emptyList()
+    val stealers: List<StealerRecord> = emptyList(),
+    /** How many corporate and personal services the stealer logs tie this address to. */
+    val stealerCorporateServices: Int = 0,
+    val stealerUserServices: Int = 0
 )
 
 object EmailScanner {
@@ -83,7 +86,9 @@ object EmailScanner {
             breachNames = finalNames,
             error = if (finalNames.isEmpty()) baseReport.error else null,
             details = BreachCatalog.lookup(finalNames),
-            stealers = hudsonRock.records
+            stealers = hudsonRock.records,
+            stealerCorporateServices = hudsonRock.corporateServices,
+            stealerUserServices = hudsonRock.userServices
         )
     }
 
@@ -116,7 +121,9 @@ object EmailScanner {
 
     internal data class HudsonRockStealers(
         val findings: List<String> = emptyList(),
-        val records: List<StealerRecord> = emptyList()
+        val records: List<StealerRecord> = emptyList(),
+        val corporateServices: Int = 0,
+        val userServices: Int = 0
     )
 
     /**
@@ -131,7 +138,8 @@ object EmailScanner {
         )
         if (!response.isOk || response.body.isBlank()) return HudsonRockStealers()
         return runCatching {
-            val stealers = JSONObject(response.body).optJSONArray("stealers") ?: return HudsonRockStealers()
+            val root = JSONObject(response.body)
+            val stealers = root.optJSONArray("stealers") ?: return HudsonRockStealers()
             val findings = mutableListOf<String>()
             val records = mutableListOf<StealerRecord>()
             for (i in 0 until stealers.length()) {
@@ -150,7 +158,12 @@ object EmailScanner {
                 )
                 findings += "Infostealer Log (HudsonRock • $date${if (os != null) " • $os" else ""})"
             }
-            HudsonRockStealers(findings, records)
+            HudsonRockStealers(
+                findings = findings,
+                records = records,
+                corporateServices = root.optInt("total_corporate_services", 0),
+                userServices = root.optInt("total_user_services", 0)
+            )
         }.getOrDefault(HudsonRockStealers())
     }
 

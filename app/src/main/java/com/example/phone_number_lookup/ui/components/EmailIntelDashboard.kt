@@ -869,6 +869,21 @@ fun EmailIntelDashboard(
                         }
                     }
 
+                    if (breachReport.stealerCorporateServices > 0 || breachReport.stealerUserServices > 0) {
+                        val counts = buildList {
+                            if (breachReport.stealerCorporateServices > 0) {
+                                add("${breachReport.stealerCorporateServices} corporate")
+                            }
+                            if (breachReport.stealerUserServices > 0) {
+                                add("${breachReport.stealerUserServices} personal")
+                            }
+                        }
+                        Text(
+                            text = "Stealer logs tie this address to ${counts.joinToString(" and ")} services.",
+                            color = IbMutedText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     if (breachExposure.phoneNumbers.isNotEmpty()) {
                         breachExposure.phoneNumbers.forEach { number ->
                             IntelBaseKeyValueRow(
