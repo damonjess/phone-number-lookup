@@ -1629,18 +1629,21 @@ private fun IntelBasePlayGamesCard(
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (!google.playGamesLastGame.isNullOrBlank()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Last Played Game", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            text = google.playGamesLastGame,
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+            if (!google.playGamesLastGame.isNullOrBlank()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("Last Played Game", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = google.playGamesLastGame,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
+            }
+
+            // Dates get half-width columns: an ISO date is 10 characters and a
+            // third-width column is too narrow, splitting it at the hyphens.
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (!google.playGamesLastActive.isNullOrBlank()) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Last Active", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
@@ -1648,13 +1651,11 @@ private fun IntelBasePlayGamesCard(
                             text = google.playGamesLastActive,
                             color = Color.White,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false
                         )
                     }
                 }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (!google.playGamesLastLevelUp.isNullOrBlank()) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Last Level Up", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
@@ -1662,10 +1663,14 @@ private fun IntelBasePlayGamesCard(
                             text = google.playGamesLastLevelUp,
                             color = Color.White,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            softWrap = false
                         )
                     }
                 }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (google.playGamesLevel != null) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Level", color = IbMutedText, style = MaterialTheme.typography.bodySmall)
