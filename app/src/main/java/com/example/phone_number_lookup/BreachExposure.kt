@@ -17,6 +17,13 @@ data class StealerRecord(
 data class ExposedDataGroup(val label: String, val breaches: List<String>)
 
 /**
+ * Identity of a breach independent of the feed's styling: "Neiman Marcus", "NeimanMarcus"
+ * and "Neiman-Marcus" are the same record.
+ */
+internal fun breachNameKey(name: String): String =
+    name.substringBefore('(').lowercase().filter { it.isLetterOrDigit() }
+
+/**
  * What the breach feeds let us say beyond the breach names: the exposed data categories,
  * any literal phone numbers recovered from descriptions and stealer fields, and the
  * stealer device metadata itself. Only values the sources actually returned are kept.
@@ -64,7 +71,10 @@ object BreachExposureExtractor {
 
         val groups = (fromCatalogue + fromNames)
             .groupBy({ it.first }, { it.second })
-            .map { (label, names) -> ExposedDataGroup(label, names.distinct()) }
+            .map { (label, names) ->
+                // The catalogue and the analytics feed label the same breach differently.
+                ExposedDataGroup(label, names.distinctBy { breachNameKey(it) })
+            }
             .sortedByDescending { it.breaches.size }
 
         val numbers = LinkedHashSet<String>()

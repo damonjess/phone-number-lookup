@@ -68,6 +68,51 @@ class BreachExposureTest {
     }
 
     @Test
+    fun collapsesFeedSpellingsOfTheSameBreach() {
+        val report = BreachReport(
+            email = "user@example.com",
+            breached = true,
+            breachNames = listOf(
+                "Neiman Marcus",
+                "NeimanMarcus (2019 • Email addresses, Phone numbers)"
+            ),
+            details = listOf(
+                BreachDetail(
+                    name = "Neiman Marcus",
+                    dataClasses = listOf("Phone numbers", "Email addresses")
+                )
+            )
+        )
+
+        val exposure = BreachExposureExtractor.extract(report)
+
+        assertEquals(listOf("Neiman Marcus"), exposure.phoneExposureBreaches)
+        assertEquals(
+            listOf("Neiman Marcus"),
+            exposure.exposedGroups.first { it.label == "Phone numbers" }.breaches
+        )
+    }
+
+    @Test
+    fun keepsSeparateStealerRecordsWhenCollapsingSpellings() {
+        val names = listOf(
+            "Neiman Marcus",
+            "NeimanMarcus (2019 • Email addresses)",
+            "Infostealer Log (HudsonRock • 2025-11-12 • Windows 10)",
+            "Infostealer Log (HudsonRock • 2023-05-05 • Windows 10 Pro)"
+        )
+
+        assertEquals(
+            listOf(
+                "Neiman Marcus",
+                "Infostealer Log (HudsonRock • 2025-11-12 • Windows 10)",
+                "Infostealer Log (HudsonRock • 2023-05-05 • Windows 10 Pro)"
+            ),
+            EmailScanner.distinctBreaches(names)
+        )
+    }
+
+    @Test
     fun rejectsDatesAndShortNumbers() {
         assertTrue(BreachExposureExtractor.phoneNumbersIn("2021-06-24, 1234 records, 99.9%").isEmpty())
     }

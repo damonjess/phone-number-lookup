@@ -79,7 +79,7 @@ object EmailScanner {
             detailedDetails[name.lowercase()] ?: name
         } + stealerFindings + combDeferred.await() + pasteDeferred.await()
 
-        val finalNames = enrichedList.distinct()
+        val finalNames = distinctBreaches(enrichedList)
         BreachReport(
             email = clean,
             breached = finalNames.isNotEmpty(),
@@ -90,6 +90,16 @@ object EmailScanner {
             stealerCorporateServices = hudsonRock.corporateServices,
             stealerUserServices = hudsonRock.userServices
         )
+    }
+
+    /**
+     * Collapses the different spellings a feed uses for one breach ("Neiman Marcus" vs
+     * "NeimanMarcus") while keeping each infostealer record separate, since two infections on
+     * different dates are two records.
+     */
+    internal fun distinctBreaches(names: List<String>): List<String> = names.distinctBy { name ->
+        if (name.startsWith("Infostealer Log", ignoreCase = true)) name.lowercase()
+        else breachNameKey(name)
     }
 
     /** Extracts breach year and exposed data classes from XposedOrNot's breach-analytics response. */

@@ -905,14 +905,33 @@ fun EmailIntelDashboard(
                             )
                         }
                     } else if (breachExposure.phoneExposureBreaches.isNotEmpty()) {
+                        val phoneBreaches = breachExposure.phoneExposureBreaches
                         Text(
-                            text = "Phone numbers were exposed in ${breachExposure.phoneExposureBreaches.size} breach record(s), but the free feeds return the data type, not the numbers themselves.",
+                            text = buildString {
+                                append("Phone numbers are listed as a leaked field in ")
+                                append("${phoneBreaches.size} breach record${if (phoneBreaches.size == 1) "" else "s"}")
+                                append(" (")
+                                append(phoneBreaches.take(4).joinToString(", "))
+                                if (phoneBreaches.size > 4) append(" and ${phoneBreaches.size - 4} more")
+                                append("). Free breach feeds publish only the leaked field names, never the values, ")
+                                append("so the number itself cannot be shown from breach data.")
+                            },
                             color = IbMutedText,
                             style = MaterialTheme.typography.bodySmall
                         )
+                        if (phones.isNotEmpty()) {
+                            Text(
+                                text = "Public profile and web sources did return " +
+                                    "${phones.size} number${if (phones.size == 1) "" else "s"} for this address; " +
+                                    "see Resolved Identity Markers.",
+                                color = IbMutedText,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     } else {
                         Text(
-                            text = "No phone numbers were recovered from the breach records returned for this address.",
+                            text = "None of the ${breachExposure.analysedBreaches} breach record(s) returned for " +
+                                "this address list a phone number.",
                             color = IbMutedText,
                             style = MaterialTheme.typography.bodySmall
                         )
