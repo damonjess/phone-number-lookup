@@ -277,44 +277,77 @@ fun PhoneLookupScreen(
             )
             Spacer(modifier = Modifier.height(16.dp))
 
-            SectionCard(
-                title = "Ofcom Telecoms & Spoofing Telemetry",
-                subtitle = "Outbound call capability, DDI block structure and callback tariff risk",
-                tone = telemetry.capabilityTone,
-            ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            if (isUk) {
+                SectionCard(
+                    title = "Ofcom Telecoms & Spoofing Telemetry",
+                    subtitle = "Outbound call capability, DDI block structure and callback tariff risk",
+                    tone = telemetry.capabilityTone,
                 ) {
-                    Pill(telemetry.capabilityBadge, tone = telemetry.capabilityTone)
-                    Pill(telemetry.tariffBadge, tone = telemetry.tariffTone)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Pill(telemetry.capabilityBadge, tone = telemetry.capabilityTone)
+                        Pill(telemetry.tariffBadge, tone = telemetry.tariffTone)
+                    }
+                    ResultRow("Estimated Line Class", lineType)
+                    ResultRow("Prefix / DDI Block", telemetry.prefixBlockLabel)
+                    carrierHint?.let { ResultRow("Ofcom Range Holder", it) }
+                    if (areaInfo != null) {
+                        ResultRow("UK Numbering Area", areaInfo)
+                    }
+                    Text(
+                        text = telemetry.cliAssessment,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = true,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                    Text(
+                        text = telemetry.callbackAdvice,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        softWrap = true,
+                        color = if (telemetry.tariffTone == Tone.DANGER) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
-                ResultRow("Estimated Line Class", lineType)
-                ResultRow("Prefix / DDI Block", telemetry.prefixBlockLabel)
-                carrierHint?.let { ResultRow("Ofcom Range Holder", it) }
-                if (isUk && areaInfo != null) {
-                    ResultRow("UK Numbering Area", areaInfo)
+            } else {
+                SectionCard(
+                    title = "International Numbering",
+                    subtitle = "What public numbering data says outside the UK; Ofcom telemetry does not apply",
+                    tone = Tone.NEUTRAL,
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Pill("NON-UK NUMBER", tone = Tone.NEUTRAL)
+                        Pill(
+                            if (isValidNumber) "VALID NUMBER RANGE" else "UNCONFIRMED RANGE",
+                            tone = if (isValidNumber) Tone.ACCENT else Tone.WARNING
+                        )
+                    }
+                    ResultRow("Country", country)
+                    ResultRow("Estimated Line Class", lineType)
+                    ResultRow("Numbering Region", areaInfo ?: "Not published by the numbering plan")
+                    ResultRow("Country Time-Zone Group", timezone)
+                    ResultRow("Valid per libphonenumber", if (isValidNumber) "Yes" else "No")
+                    carrierHint?.let { ResultRow("Carrier Hint", it) }
+                    Text(
+                        text = "DDI block structure, reserved UK ranges and callback tariff analysis are Ofcom-specific, so they are not shown for this number. Line type and region are estimates from public numbering data, not proof of the current carrier or location.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
-                Text(
-                    text = telemetry.cliAssessment,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    softWrap = true,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-                Text(
-                    text = telemetry.callbackAdvice,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    softWrap = true,
-                    color = if (telemetry.tariffTone == Tone.DANGER) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.padding(top = 6.dp)
-                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -407,11 +440,11 @@ fun PhoneLookupScreen(
                                     "Country: $country",
                                     "Region: ${areaInfo ?: "N/A"}",
                                     "Line Type: $lineType",
-                                    "Prefix / DDI Block: ${telemetry.prefixBlockLabel}",
-                                    carrierHint?.let { "Ofcom Range Holder: $it" },
-                                    "Capability Verdict: ${telemetry.capabilityBadge}",
-                                    "Tariff Verdict: ${telemetry.tariffBadge}",
-                                    "CLI Assessment: ${telemetry.cliAssessment}",
+                                    if (isUk) "Prefix / DDI Block: ${telemetry.prefixBlockLabel}" else "Ofcom Telemetry: Not applicable (non-UK number)",
+                                    if (isUk) carrierHint?.let { "Ofcom Range Holder: $it" } else null,
+                                    if (isUk) "Capability Verdict: ${telemetry.capabilityBadge}" else null,
+                                    if (isUk) "Tariff Verdict: ${telemetry.tariffBadge}" else null,
+                                    if (isUk) "CLI Assessment: ${telemetry.cliAssessment}" else null,
                                     "Verdict: ${uiState.verdict?.headline ?: "N/A"} (${uiState.verdict?.summary ?: ""})"
                                 )
                             )
@@ -516,8 +549,10 @@ fun PhoneLookupScreen(
                 if (isUk && areaInfo != null) {
                     ResultRow("UK Region", areaInfo)
                 }
-                carrierHint?.let {
-                    ResultRow("Ofcom Range Block", it)
+                if (isUk) {
+                    carrierHint?.let {
+                        ResultRow("Ofcom Range Block", it)
+                    }
                 }
                 phoneReport?.let { report ->
                     val hlrLine = if (report.hlrChecked) {
