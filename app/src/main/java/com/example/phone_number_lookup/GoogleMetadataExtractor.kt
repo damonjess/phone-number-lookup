@@ -943,8 +943,7 @@ object GoogleMetadataExtractor {
 
     internal fun parseContributorHtml(
         html: String,
-        gaiaIdHint: String? = null,
-        expectedName: String? = null
+        gaiaIdHint: String? = null
     ): ParsedContribData {
         if (html.isBlank()) return ParsedContribData(gaiaId = gaiaIdHint)
 
@@ -1250,8 +1249,7 @@ object GoogleMetadataExtractor {
 
     internal fun parseIntelBaseOrContribDom(
         html: String,
-        targetEmail: String? = null,
-        expectedName: String? = null
+        targetEmail: String? = null
     ): ParsedContribData {
         if (html.isBlank()) return ParsedContribData()
 

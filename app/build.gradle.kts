@@ -21,24 +21,14 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        val secretsFile = rootProject.file("secrets.properties")
-        val secrets = Properties()
-        if (secretsFile.exists()) {
-            secretsFile.inputStream().use { stream ->
-                secrets.load(stream)
-            }
-        }
-        val geminiKey = secrets.getProperty("GEMINI_API_KEY") ?: ""
-        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
-
-        val googlePeopleToken = secrets.getProperty("GOOGLE_PEOPLE_TOKEN") ?: ""
-        val googleClientId = secrets.getProperty("GOOGLE_CLIENT_ID") ?: ""
-        val googleClientSecret = secrets.getProperty("GOOGLE_CLIENT_SECRET") ?: ""
-        val googleRefreshToken = secrets.getProperty("GOOGLE_REFRESH_TOKEN") ?: ""
-        buildConfigField("String", "GOOGLE_PEOPLE_TOKEN", "\"$googlePeopleToken\"")
-        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
-        buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"$googleClientSecret\"")
-        buildConfigField("String", "GOOGLE_REFRESH_TOKEN", "\"$googleRefreshToken\"")
+        // Secrets are injected in the debug build type only (see buildTypes below).
+        // Release builds get empty values so a shipped APK can never contain the
+        // OAuth client secret, refresh token or People API token.
+        buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+        buildConfigField("String", "GOOGLE_PEOPLE_TOKEN", "\"\"")
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"\"")
+        buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"\"")
+        buildConfigField("String", "GOOGLE_REFRESH_TOKEN", "\"\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -46,6 +36,22 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Local-only credentials: read from the untracked secrets.properties and baked
+            // into debug builds only, never into a release APK.
+            val secretsFile = rootProject.file("secrets.properties")
+            val secrets = Properties()
+            if (secretsFile.exists()) {
+                secretsFile.inputStream().use { stream ->
+                    secrets.load(stream)
+                }
+            }
+            buildConfigField("String", "GEMINI_API_KEY", "\"${secrets.getProperty("GEMINI_API_KEY") ?: ""}\"")
+            buildConfigField("String", "GOOGLE_PEOPLE_TOKEN", "\"${secrets.getProperty("GOOGLE_PEOPLE_TOKEN") ?: ""}\"")
+            buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${secrets.getProperty("GOOGLE_CLIENT_ID") ?: ""}\"")
+            buildConfigField("String", "GOOGLE_CLIENT_SECRET", "\"${secrets.getProperty("GOOGLE_CLIENT_SECRET") ?: ""}\"")
+            buildConfigField("String", "GOOGLE_REFRESH_TOKEN", "\"${secrets.getProperty("GOOGLE_REFRESH_TOKEN") ?: ""}\"")
+        }
         release {
             optimization {
                 enable = true

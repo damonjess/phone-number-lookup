@@ -1,5 +1,8 @@
 package com.example.phone_number_lookup.ui.components
 
+import com.example.phone_number_lookup.BreachExposure
+import com.example.phone_number_lookup.BreachExposureExtractor
+
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
@@ -822,6 +825,100 @@ fun EmailIntelDashboard(
                                     color = IbMutedText,
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val breachExposure = remember(breachReport) {
+            breachReport?.let { BreachExposureExtractor.extract(it) } ?: BreachExposure()
+        }
+        if (breachReport != null && (breachReport.breached || breachReport.breachNames.isNotEmpty())) {
+            IntelBaseSectionCard(
+                title = "Breach Exposure Detail",
+                iconSymbol = "🧩",
+                trailingBadge = if (breachExposure.exposedGroups.isEmpty()) {
+                    "${breachExposure.analysedBreaches} analysed"
+                } else {
+                    "${breachExposure.exposedGroups.size} data types"
+                }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (breachExposure.exposedGroups.isEmpty()) {
+                        Text(
+                            text = "No data-class breakdown was returned for the ${breachExposure.analysedBreaches} breach record(s) found.",
+                            color = IbMutedText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    breachExposure.exposedGroups.forEach { group ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "${group.label} • ${group.breaches.size} breach${if (group.breaches.size == 1) "" else "es"}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = group.breaches.joinToString(", "),
+                                color = IbMutedText,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+
+                    if (breachExposure.phoneNumbers.isNotEmpty()) {
+                        breachExposure.phoneNumbers.forEach { number ->
+                            IntelBaseKeyValueRow(
+                                label = "Phone number recovered",
+                                value = number,
+                                source = "Breach records"
+                            )
+                        }
+                    } else if (breachExposure.phoneExposureBreaches.isNotEmpty()) {
+                        Text(
+                            text = "Phone numbers were exposed in ${breachExposure.phoneExposureBreaches.size} breach record(s), but the free feeds return the data type, not the numbers themselves.",
+                            color = IbMutedText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        Text(
+                            text = "No phone numbers were recovered from the breach records returned for this address.",
+                            color = IbMutedText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    breachExposure.stealerRecords.forEach { stealer ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = IbInnerRowBg,
+                            border = BorderStroke(1.dp, IbInnerRowBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Infostealer infection • ${stealer.date}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Source: HudsonRock",
+                                    color = IbMutedText,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                StealerField("Stealer family", stealer.family)
+                                StealerField("Operating system", stealer.operatingSystem)
+                                StealerField("Device name", stealer.computerName)
+                                StealerField("IP address", stealer.ip)
+                                StealerField("Malware path", stealer.malware)
+                                StealerField("Antivirus", stealer.antivirus)
                             }
                         }
                     }
@@ -1701,6 +1798,22 @@ private fun IntelBasePlayGamesCard(
                 title = "Google Play Games (${google.playGamesUsername ?: targetEmail})"
             )
         }
+    }
+}
+
+/** Full-width label/value pair for stealer fields: long paths wrap instead of
+ *  colliding with a trailing source label. */
+@Composable
+private fun StealerField(label: String, value: String?) {
+    if (value.isNullOrBlank()) return
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = IbMutedText, style = MaterialTheme.typography.labelSmall)
+        Text(
+            text = value,
+            color = Color.White,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

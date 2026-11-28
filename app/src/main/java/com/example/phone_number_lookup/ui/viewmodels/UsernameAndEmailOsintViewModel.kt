@@ -154,8 +154,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 if (isIntelBase && !html.contains(currentAttr.email, ignoreCase = true)) return@collect
                 val parsed = com.example.phone_number_lookup.GoogleMetadataExtractor.parseIntelBaseOrContribDom(
                     html = html,
-                    targetEmail = currentAttr.email,
-                    expectedName = currentAttr.namesFound.firstOrNull()?.value
+                    targetEmail = currentAttr.email
                 )
                 val hasIntelBaseData = parsed.gaiaId != null || parsed.reviews.isNotEmpty() ||
                     parsed.photos.isNotEmpty() || parsed.playGamesUsername != null ||

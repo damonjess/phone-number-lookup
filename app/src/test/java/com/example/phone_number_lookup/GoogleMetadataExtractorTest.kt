@@ -107,8 +107,7 @@ class GoogleMetadataExtractorTest {
 
         val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
             html = html,
-            targetEmail = "jordan.blake@example.com",
-            expectedName = "Alex Morgan"
+            targetEmail = "jordan.blake@example.com"
         )
 
         assertEquals("Alex Morgan", parsed.fullName)
@@ -128,8 +127,7 @@ class GoogleMetadataExtractorTest {
 
         val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
             html = html,
-            targetEmail = "jordan.blake@example.com",
-            expectedName = "Alex Morgan"
+            targetEmail = "jordan.blake@example.com"
         )
 
         assertEquals("2023-08-01", parsed.firstSeenDate)
@@ -153,8 +151,7 @@ class GoogleMetadataExtractorTest {
 
         val parsed = GoogleMetadataExtractor.parseIntelBaseOrContribDom(
             html = html,
-            targetEmail = "jordan.blake@example.com",
-            expectedName = "Alex Morgan"
+            targetEmail = "jordan.blake@example.com"
         )
 
         assertEquals("Alex Morgan", parsed.fullName)

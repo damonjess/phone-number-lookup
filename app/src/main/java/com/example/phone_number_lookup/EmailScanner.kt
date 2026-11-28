@@ -14,7 +14,9 @@ data class BreachReport(
     val error: String? = null,
     val checkedAt: Long = System.currentTimeMillis(),
     /** Catalogue metadata (date, domain, size, description) for the named breaches. */
-    val details: List<BreachDetail> = emptyList()
+    val details: List<BreachDetail> = emptyList(),
+    /** Device/OS/IP metadata recovered from infostealer records (HudsonRock Cavalier). */
+    val stealers: List<StealerRecord> = emptyList()
 )
 
 object EmailScanner {
@@ -45,7 +47,8 @@ object EmailScanner {
 
         val response = basicDeferred.await()
         val analyticsResponse = analyticsDeferred.await()
-        val stealerFindings = hudsonRockDeferred.await()
+        val hudsonRock = hudsonRockDeferred.await()
+        val stealerFindings = hudsonRock.findings
 
         if (response.isNetworkError && stealerFindings.isEmpty()) {
             return@withContext BreachReport(clean, false, emptyList(), "Network error contacting breach databases")
@@ -79,7 +82,8 @@ object EmailScanner {
             breached = finalNames.isNotEmpty(),
             breachNames = finalNames,
             error = if (finalNames.isEmpty()) baseReport.error else null,
-            details = BreachCatalog.lookup(finalNames)
+            details = BreachCatalog.lookup(finalNames),
+            stealers = hudsonRock.records
         )
     }
 
@@ -110,23 +114,53 @@ object EmailScanner {
         return map
     }
 
-    /** Queries HudsonRock's free Cavalier OSINT endpoint for infostealer infection records. */
-    private fun checkHudsonRockStealers(encodedEmail: String): List<String> {
+    internal data class HudsonRockStealers(
+        val findings: List<String> = emptyList(),
+        val records: List<StealerRecord> = emptyList()
+    )
+
+    /**
+     * Queries HudsonRock's free Cavalier OSINT endpoint for infostealer infection records.
+     * Passwords are deliberately never read, stored or displayed.
+     */
+    private fun checkHudsonRockStealers(encodedEmail: String): HudsonRockStealers {
         val response = ScanHttp.get(
             "https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email=$encodedEmail",
             timeoutMs = 10_000,
             headers = mapOf("Accept" to "application/json")
         )
-        if (!response.isOk || response.body.isBlank()) return emptyList()
+        if (!response.isOk || response.body.isBlank()) return HudsonRockStealers()
         return runCatching {
-            val stealers = JSONObject(response.body).optJSONArray("stealers") ?: return emptyList()
-            (0 until stealers.length()).mapNotNull { i ->
-                val s = stealers.optJSONObject(i) ?: return@mapNotNull null
-                val date = s.optString("date_compromised").substringBefore('T').takeIf { it.isNotBlank() } ?: "unknown date"
+            val stealers = JSONObject(response.body).optJSONArray("stealers") ?: return HudsonRockStealers()
+            val findings = mutableListOf<String>()
+            val records = mutableListOf<StealerRecord>()
+            for (i in 0 until stealers.length()) {
+                val s = stealers.optJSONObject(i) ?: continue
+                val date = s.optString("date_compromised").substringBefore('T')
+                    .takeIf { it.isNotBlank() } ?: "unknown date"
                 val os = s.optString("operating_system").takeIf { it.isNotBlank() }
-                "Infostealer Log (HudsonRock • $date${if (os != null) " • $os" else ""})"
+                records += StealerRecord(
+                    date = date,
+                    operatingSystem = os,
+                    computerName = s.optString("computer_name").takeIf { it.isNotBlank() },
+                    ip = s.optString("ip").takeIf { it.isNotBlank() },
+                    malware = s.optString("malware_path").takeIf { it.isNotBlank() },
+                    antivirus = jsonArrayText(s.opt("antiviruses")),
+                    family = s.optString("stealer_family").takeIf { it.isNotBlank() }
+                )
+                findings += "Infostealer Log (HudsonRock • $date${if (os != null) " • $os" else ""})"
             }
-        }.getOrDefault(emptyList())
+            HudsonRockStealers(findings, records)
+        }.getOrDefault(HudsonRockStealers())
+    }
+
+    private fun jsonArrayText(value: Any?): String? = when (value) {
+        is org.json.JSONArray -> (0 until value.length())
+            .mapNotNull { value.optString(it).takeIf(String::isNotBlank) }
+            .joinToString(", ")
+            .takeIf { it.isNotBlank() }
+        is String -> value.takeIf { it.isNotBlank() }
+        else -> null
     }
 
     /**
