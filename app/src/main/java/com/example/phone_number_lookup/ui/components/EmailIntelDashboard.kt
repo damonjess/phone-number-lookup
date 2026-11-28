@@ -571,6 +571,18 @@ fun EmailIntelDashboard(
                             )
                         }
                     }
+                    if (allServiceEntries.isNotEmpty()) {
+                        // The badges alone are unreadable: name every service found.
+                        Text(
+                            text = allServiceEntries
+                                .map { it.name }
+                                .distinct()
+                                .sortedBy { it.lowercase() }
+                                .joinToString(" · "),
+                            color = IbMutedText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }

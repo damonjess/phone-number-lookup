@@ -5,6 +5,7 @@ import com.example.phone_number_lookup.OsintDatasets.SRC_CURATED
 object CuratedEmailChecks {
 
     val PROBES: List<SiteProbe> = listOf(
+        anyDo(),
         chessCom(),
         gravatar(),
         duolingo(),
@@ -26,6 +27,24 @@ object CuratedEmailChecks {
         strava(),
         figma(),
         codecademy()
+    )
+
+
+    private fun anyDo() = SiteProbe(
+        name = "Any.do",
+        category = "productivity",
+        source = SRC_CURATED,
+        method = "POST",
+        urlTemplate = "https://sm-prod2.any.do/check_email",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://www.any.do/",
+        headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+        bodyTemplate = "{\"email\":\"{account}\"}",
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"user_exists\":true", "\"user_exists\": true"),
+        missingCodes = setOf(200),
+        missingStrings = listOf("\"user_exists\":false", "\"user_exists\": false"),
+        missingUrls = emptyList()
     )
 
     private fun ubuntuPgpKeys() = SiteProbe(
