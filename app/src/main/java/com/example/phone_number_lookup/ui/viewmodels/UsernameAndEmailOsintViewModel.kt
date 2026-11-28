@@ -355,9 +355,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             }
 
             val apiHits = runCatching { PublicProfileApis.lookup(target) }.getOrDefault(emptyList())
-            val mergedHits = (outcome.confirmed + apiHits)
-                .map { hit -> hit.copy(profileUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)) }
-                .distinctBy { it.profileUrl.lowercase().trimEnd('/') }
+            val mergedHits = mergeProfileFacts(outcome.confirmed, apiHits)
 
             if (scans.isCurrent(active)) {
                 _uiState.update {
@@ -440,6 +438,53 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 }
             }
         }
+    }
+
+    /**
+     * An API check can describe a profile the site scan already matched, adding facts a status code
+     * cannot give (display name, location, join date). Keep one card per profile and fold that
+     * evidence in instead of dropping the API answer as a duplicate.
+     */
+    private fun mergeProfileFacts(primary: List<UsernameHit>, extra: List<UsernameHit>): List<UsernameHit> {
+        val merged = LinkedHashMap<String, UsernameHit>()
+        (primary + extra).forEach { raw ->
+            val hit = raw.copy(profileUrl = OsintDatasets.cleanProfileUrl(raw.site, raw.profileUrl))
+            val key = hit.profileUrl.lowercase().trimEnd('/')
+            val existing = merged[key]
+            merged[key] = if (existing == null) {
+                hit
+            } else {
+                existing.copy(
+                    evidence = distinctEvidence(existing.evidence, hit.evidence),
+                    confidence = betterConfidence(existing.confidence, hit.confidence),
+                    verificationStatus = if (existing.verificationStatus == "Matched" ||
+                        hit.verificationStatus == "Matched"
+                    ) {
+                        "Matched"
+                    } else {
+                        existing.verificationStatus
+                    }
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private fun distinctEvidence(first: String, second: String): String =
+        (first.split(" · ") + second.split(" · "))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(" · ")
+
+    private fun betterConfidence(first: String, second: String): String =
+        if (confidenceRank(second) > confidenceRank(first)) second else first
+
+    private fun confidenceRank(value: String): Int = when {
+        value.startsWith("High", ignoreCase = true) -> 3
+        value.startsWith("Medium", ignoreCase = true) -> 2
+        value.startsWith("Low", ignoreCase = true) -> 1
+        else -> 0
     }
 
     private fun runEmailScan(target: String, mode: PythonToolMode, token: Int) {
