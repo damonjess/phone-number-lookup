@@ -329,12 +329,23 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         scans.start(token) { active ->
             val limit = UsernameScanner.limitForDepth(depth)
             val outcome = try {
-                PythonOsintBridge.scanUsername(getApplication(), target, mode, limit)
+                coroutineScope {
+                    val nativeLimit = if (limit <= 0) UsernameScanner.FULL_NATIVE_LIMIT else limit
+                    // Native merged-database coverage (WhatsMyName, Maigret, Social Analyzer,
+                    // curated) runs alongside the embedded Python tools; results are merged.
+                    val nativeDef = async {
+                        runCatching { UsernameScanner.scan(target, limit = nativeLimit) }.getOrNull()
+                    }
+                    val upstream = PythonOsintBridge.scanUsername(getApplication(), target, mode, limit)
+                    nativeDef.await()?.let { native ->
+                        PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
+                    } ?: upstream
+                }
             } catch (e: Exception) {
                 if (scans.isCurrent(active)) {
                     _uiState.update {
                         it.copy(
-                            liveError = "Embedded Python scan failed: ${e.message ?: "unknown error"}",
+                            liveError = "Username scan failed: ${e.message ?: "unknown error"}",
                             isLiveScanning = false,
                             isCommentScanning = false
                         )

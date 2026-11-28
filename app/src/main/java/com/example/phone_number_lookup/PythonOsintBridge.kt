@@ -4,6 +4,11 @@ import android.content.Context
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -206,7 +211,7 @@ object PythonOsintBridge {
             .ifBlank { value }
     }
 
-    private fun mergeUsernamePayloads(username: String, payloads: List<String>): UsernameScanOutcome {
+    private suspend fun mergeUsernamePayloads(username: String, payloads: List<String>): UsernameScanOutcome {
         var totalChecked = 0
         val hits = ArrayList<UsernameHit>()
         val discarded = ArrayList<String>()
@@ -274,7 +279,9 @@ object PythonOsintBridge {
             }
         }
 
-        val dedupedHits = hits.distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
+        val (verifiedHits, controlDiscarded) = verifyUpstreamHits(username, hits)
+        val dedupedHits = verifiedHits
+            .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
             .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
 
         return UsernameScanOutcome(
@@ -282,9 +289,102 @@ object PythonOsintBridge {
             confirmed = dedupedHits,
             datasetSizes = datasetCounts,
             unreachable = issues.size,
-            discarded = discarded.distinct(),
+            discarded = (discarded + controlDiscarded).distinct(),
             namesChecked = listOf(username),
             issues = issues.distinctBy { it.site.lowercase() }
+        )
+    }
+
+    /**
+     * Upstream tools report "found" from a status code alone. Re-probe the same site with a
+     * made-up username wherever a native probe exists: a site that also answers "found" for an
+     * impossible account has told us nothing, so its hit is discarded. Hits on sites with no
+     * native probe stay visible but are labelled unverified instead of counted as matched.
+     */
+    private suspend fun verifyUpstreamHits(
+        username: String,
+        hits: List<UsernameHit>
+    ): Pair<List<UsernameHit>, List<String>> = coroutineScope {
+        // Load once: a failed dataset download would otherwise be retried for every hit.
+        val sites = runCatching { OsintDatasets.loadUsernameDatabases() }.getOrDefault(emptyList())
+        val semaphore = Semaphore(6)
+        val classified = hits.map { hit ->
+            async {
+                semaphore.withPermit {
+                    val probe = findProbe(sites, hit, username)
+                    val controlSaysFound = if (probe == null) {
+                        false
+                    } else {
+                        runCatching {
+                            OsintDatasets.evaluate(
+                                probe,
+                                HitVerifier.randomUsername(),
+                                timeoutMs = 10_000
+                            ).verdict == ProbeVerdict.FOUND
+                        }.getOrDefault(false)
+                    }
+                    classifyUpstreamHit(
+                        hit,
+                        hasProbe = probe != null,
+                        controlSaysFound = controlSaysFound
+                    )
+                }
+            }
+        }.awaitAll()
+        val kept = classified.filterNotNull()
+        val discarded = hits.filterIndexed { index, _ -> classified[index] == null }.map { it.site }
+        kept to discarded
+    }
+
+    private fun findProbe(sites: List<SiteProbe>, hit: UsernameHit, username: String): SiteProbe? {
+        sites.firstOrNull { it.name.equals(hit.site, ignoreCase = true) }?.let { return it }
+        val key = SiteKey.of(hit.profileUrl)
+        if (key.isEmpty()) return null
+        return sites.firstOrNull { SiteKey.of(it.profileTemplate.replace("{account}", username)) == key }
+    }
+
+    /** Null means the upstream hit failed its control check and must be discarded. */
+    internal fun classifyUpstreamHit(
+        hit: UsernameHit,
+        hasProbe: Boolean,
+        controlSaysFound: Boolean
+    ): UsernameHit? = when {
+        controlSaysFound -> null
+        hasProbe -> hit.copy(
+            evidence = hit.evidence + " • control check passed",
+            confidence = "Medium (control check passed)",
+            // The UI counts "Matched" as confirmed, so only control-checked hits qualify.
+            verificationStatus = "Matched"
+        )
+        else -> hit.copy(
+            evidence = hit.evidence + " • no local probe to control-check this site",
+            confidence = "Low (unverified upstream match)",
+            verificationStatus = "Upstream match (unverified)"
+        )
+    }
+
+    /**
+     * Runs the native merged-database scan and an embedded-Python scan into one result.
+     * Native hits come first so a control-checked match wins the dedupe over an upstream one.
+     */
+    internal fun mergeUsernameOutcomes(
+        native: UsernameScanOutcome,
+        upstream: UsernameScanOutcome
+    ): UsernameScanOutcome {
+        val issues = (native.issues + upstream.issues).distinctBy { it.site.lowercase() }
+        val datasets = (native.datasetSizes.keys + upstream.datasetSizes.keys).associateWith { key ->
+            (native.datasetSizes[key] ?: 0) + (upstream.datasetSizes[key] ?: 0)
+        }
+        return UsernameScanOutcome(
+            sitesChecked = native.sitesChecked + upstream.sitesChecked,
+            confirmed = (native.confirmed + upstream.confirmed)
+                .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
+                .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() })),
+            datasetSizes = datasets,
+            unreachable = issues.size,
+            discarded = (native.discarded + upstream.discarded).distinct(),
+            namesChecked = (native.namesChecked + upstream.namesChecked).distinct(),
+            issues = issues
         )
     }
 }

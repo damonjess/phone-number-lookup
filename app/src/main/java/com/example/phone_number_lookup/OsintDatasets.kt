@@ -2,6 +2,9 @@ package com.example.phone_number_lookup
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -736,8 +739,19 @@ object OsintDatasets {
             .joinToString("") { "%02x".format(it) }
     }
 
+    private val usernameLoadLock = Mutex()
+
     suspend fun loadUsernameDatabases(): List<SiteProbe> = withContext(Dispatchers.IO) {
-        cachedUsername ?: run {
+        cachedUsername?.let { return@withContext it }
+        // The tab runs the native and Python scans in parallel; without the lock both would
+        // download the same six datasets at once.
+        usernameLoadLock.withLock {
+            cachedUsername ?: loadUsernameDatabasesLocked()
+        }
+    }
+
+    private suspend fun loadUsernameDatabasesLocked(): List<SiteProbe> {
+        return coroutineScope {
             val wmn = async { fetch(WMN_URL)?.let { parseWhatsMyName(it) } ?: emptyList() }
             val blackbirdWmn = async { fetch(BLACKBIRD_WMN_URL)?.let { parseWhatsMyName(it, SRC_BLACKBIRD) } ?: emptyList() }
             val maigret = async { fetch(MAIGRET_URL)?.let { parseMaigret(it) } ?: emptyList() }

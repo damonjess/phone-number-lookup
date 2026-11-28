@@ -328,6 +328,9 @@ object UsernameScanner {
     const val STANDARD_LIMIT = DEFAULT_LIMIT
     const val FULL_SCAN = 0
 
+    /** Native full sweeps cap at the top of [SitePriority] instead of probing every dataset entry. */
+    const val FULL_NATIVE_LIMIT = 1200
+
     /** Maps the depth buttons (0 Quick, 1 Standard, 2 Full) to a site limit; 0 means every site. */
     fun limitForDepth(depth: Int): Int = when (depth) {
         0 -> QUICK_LIMIT
