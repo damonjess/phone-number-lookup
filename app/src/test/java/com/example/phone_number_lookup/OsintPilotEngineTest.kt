@@ -19,6 +19,13 @@ class OsintPilotEngineTest {
     }
 
     @Test
+    fun formatsPilotRunDuration() {
+        assertEquals("under 1s", formatPilotDuration(0))
+        assertEquals("12s", formatPilotDuration(12_400))
+        assertEquals("1m 12s", formatPilotDuration(72_000))
+    }
+
+    @Test
     fun testReportStructure() {
         val initialStatuses = listOf(
             PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved persona", countBadge = "1 name", isComplete = true, findingsCount = 1),

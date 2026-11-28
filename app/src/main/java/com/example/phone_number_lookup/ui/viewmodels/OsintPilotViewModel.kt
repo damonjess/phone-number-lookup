@@ -107,6 +107,14 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /** Reopens a finished report from the session history without re-running it. */
+    fun restoreReport(report: PilotInvestigationReport) {
+        investigationJob?.cancel()
+        _uiState.update {
+            it.copy(report = report, isInvestigating = false, exportStatus = null)
+        }
+    }
+
     fun clear() {
         investigationJob?.cancel()
         _uiState.update {

@@ -55,6 +55,22 @@ data class PilotAgentStatus(
     val findingsCount: Int = 0
 )
 
+/** Wall-clock duration of a pilot run, e.g. "8s" or "1m 12s". */
+internal fun formatPilotDuration(millis: Long): String {
+    val totalSeconds = (millis / 1000).coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return when {
+        minutes > 0 -> "${minutes}m ${seconds}s"
+        totalSeconds > 0 -> "${totalSeconds}s"
+        else -> "under 1s"
+    }
+}
+
+/** Elapsed label for a completed agent row; the six agents run in parallel. */
+private fun elapsedLabel(startedAt: Long): String =
+    formatPilotDuration(System.currentTimeMillis() - startedAt)
+
 data class PilotMediaPhoto(
     val url: String,
     val source: String,
@@ -337,12 +353,12 @@ object OsintPilotEngine {
 
         val dedupAccounts = deduplicateAccounts(accounts)
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved names, handles and linked emails from directories & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = names.size + aliases.size + discoveredEmails.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed Microsoft, Instagram, Telegram (MTProto), GitHub, OpenPGP, WhatsApp & web socials", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach exposures via linked email" else "No linked email credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = breaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed OpenStreetMap businesses, 6 caller directories & crawled web pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = locations.size + 2),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (photos.isNotEmpty()) "Recovered ${photos.size} visual profiles" else "No direct public avatar exposed", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = photos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved names, handles and linked emails from directories & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed Microsoft, Instagram, Telegram (MTProto), GitHub, OpenPGP, WhatsApp & web socials", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach exposures via linked email" else "No linked email credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = breaches.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed OpenStreetMap businesses, 6 caller directories & crawled web pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + 2),
+            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (photos.isNotEmpty()) "Recovered ${photos.size} visual profiles" else "No direct public avatar exposed", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -848,12 +864,12 @@ object OsintPilotEngine {
         val dedupPhotos = photos.distinctBy { it.url }
 
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved ${dedupNames.size} name(s), ${dedupAliases.size} username alias(es) & ${phones.distinct().size} phone(s)", countBadge = "${dedupNames.size + dedupAliases.size} identities", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupNames.size + dedupAliases.size + phones.distinct().size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed email registrations, 300+ username sites & 24+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach & infostealer exposures" else "Zero direct credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = breaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed Google comments, Maps reviews, Wayback archives, DNS & PGP keys", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapped locations, stealer IP geolocation, timezones & mail routing", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupLocations.size),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} visual profile avatars" else "No public avatar returned", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupPhotos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved ${dedupNames.size} name(s), ${dedupAliases.size} username alias(es) & ${phones.distinct().size} phone(s)", countBadge = "${dedupNames.size + dedupAliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupNames.size + dedupAliases.size + phones.distinct().size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed email registrations, 300+ username sites & 24+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach & infostealer exposures" else "Zero direct credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = breaches.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed Google comments, Maps reviews, Wayback archives, DNS & PGP keys", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapped locations, stealer IP geolocation, timezones & mail routing", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size),
+            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} visual profile avatars" else "No public avatar returned", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupPhotos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -1152,12 +1168,12 @@ object OsintPilotEngine {
         val dedupPhotos = photos.distinctBy { it.url }
 
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved ${names.distinctBy { it.value.lowercase() }.size} name(s), ${aliases.distinctBy { it.value.lowercase() }.size} alias(es) & ${discoveredEmails.distinct().size} email(s)", countBadge = "${names.distinctBy { it.value.lowercase() }.size} names", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = names.size + aliases.size + discoveredEmails.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Scanned 300+ platforms & 27+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach & stealer exposures" else "No breach exposures found", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Cross-referenced Companies House, Gazette, Case Law, Wayback & web records", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapped profile locations, postcodes & contact signals", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = locations.size + discoveredPhones.size),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} profile avatars" else "No avatar found", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupPhotos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved ${names.distinctBy { it.value.lowercase() }.size} name(s), ${aliases.distinctBy { it.value.lowercase() }.size} alias(es) & ${discoveredEmails.distinct().size} email(s)", countBadge = "${names.distinctBy { it.value.lowercase() }.size} names", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Scanned 300+ platforms & 27+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach & stealer exposures" else "No breach exposures found", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Cross-referenced Companies House, Gazette, Case Law, Wayback & web records", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapped profile locations, postcodes & contact signals", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + discoveredPhones.size),
+            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} profile avatars" else "No avatar found", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupPhotos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -1295,12 +1311,12 @@ object OsintPilotEngine {
         val dedupLocations = locations.distinctBy { it.value.lowercase() }
 
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = names.size + aliases.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried UK Companies House, Official Gazette, Case Law & GLEIF", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = dedupLocations.size + discoveredPhones.size),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", "Recovered ${photos.size} profile avatars", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = "just now", findingsCount = photos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried UK Companies House, Official Gazette, Case Law & GLEIF", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size + discoveredPhones.size),
+            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", "Recovered ${photos.size} profile avatars", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -1800,7 +1816,7 @@ object OsintAiSynthesizer {
             countBadge = "AI: $risk",
             isRunning = false,
             isComplete = true,
-            timeAgo = "just now",
+            timeAgo = elapsedLabel(report.startedAt),
             findingsCount = 1
         )
         val aiFinding = SourcedFinding(

@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -83,6 +84,7 @@ import com.example.phone_number_lookup.PilotInvestigationReport
 import com.example.phone_number_lookup.PilotMediaPhoto
 import com.example.phone_number_lookup.PilotTargetType
 import com.example.phone_number_lookup.SourcedFinding
+import com.example.phone_number_lookup.formatPilotDuration
 import com.example.phone_number_lookup.ui.components.Notice
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.SectionCard
@@ -90,6 +92,9 @@ import com.example.phone_number_lookup.ui.components.Space
 import com.example.phone_number_lookup.ui.components.SubHeading
 import com.example.phone_number_lookup.ui.components.Tone
 import com.example.phone_number_lookup.ui.viewmodels.OsintPilotViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun OsintPilotScreen(
@@ -129,6 +134,16 @@ fun OsintPilotScreen(
                 },
                 onClear = viewModel::clear
             )
+        }
+
+        if (uiState.investigationHistory.isNotEmpty()) {
+            item {
+                PilotHistoryCard(
+                    entries = uiState.investigationHistory,
+                    activeId = uiState.report?.investigationId,
+                    onSelect = viewModel::restoreReport
+                )
+            }
         }
 
         uiState.exportStatus?.let { msg ->
@@ -204,6 +219,70 @@ fun OsintPilotScreen(
 
         item {
             Spacer(Modifier.height(Space.xxl))
+        }
+    }
+}
+
+@Composable
+private fun PilotHistoryCard(
+    entries: List<PilotInvestigationReport>,
+    activeId: String?,
+    onSelect: (PilotInvestigationReport) -> Unit
+) {
+    val formatter = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
+    SectionCard(
+        title = "RECENT INVESTIGATIONS",
+        subtitle = "This session · tap to reopen a report",
+        tone = Tone.NEUTRAL
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            entries.take(5).forEach { entry ->
+                val isActive = entry.investigationId == activeId
+                Surface(
+                    onClick = { onSelect(entry) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.target,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append(entry.detectedType.name)
+                                    append(" · ${entry.findings.size} findings")
+                                    append(" · ${entry.linkedAccounts.size} accounts")
+                                    entry.finishedAt?.let { finished ->
+                                        append(" · took ${formatPilotDuration(finished - entry.startedAt)}")
+                                    }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = formatter.format(Date(entry.finishedAt ?: entry.startedAt)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -475,6 +554,13 @@ private fun PilotReportOverviewCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            report.finishedAt?.let { finished ->
+                Text(
+                    text = "Completed in ${formatPilotDuration(finished - report.startedAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Spacer(Modifier.height(12.dp))
 
