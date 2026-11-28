@@ -5,20 +5,17 @@ import com.example.phone_number_lookup.OsintDatasets.SRC_CURATED
 object CuratedEmailChecks {
 
     val PROBES: List<SiteProbe> = listOf(
-        microsoftAccount(),
         chessCom(),
         gravatar(),
         duolingo(),
         wordpress(),
         spotify(),
         github(),
-        keybase(),
         openPgpKeys(),
         ubuntuPgpKeys(),
         protonMailPks(),
         twitter(),
         pinterest(),
-        tumblr(),
         patreon(),
         letterboxd(),
         lastFm(),
@@ -29,27 +26,6 @@ object CuratedEmailChecks {
         strava(),
         figma(),
         codecademy()
-    )
-
-    /**
-     * Checks if any email address (Gmail, Yahoo, Outlook, custom domain) is registered
-     * as a Microsoft / Xbox / Skype / OneDrive account.
-     */
-    private fun microsoftAccount() = SiteProbe(
-        name = "Microsoft / Xbox / Skype",
-        category = "tech",
-        source = SRC_CURATED,
-        method = "POST",
-        urlTemplate = "https://login.live.com/GetCredentialType.srf",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://account.microsoft.com/",
-        headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
-        bodyTemplate = "{\"username\":\"{account}\",\"isOtherIdpSupported\":true,\"checkPhones\":false,\"isRemoteNGCSupported\":true,\"isCookieBannerShown\":false,\"isFidoSupported\":true}",
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"IfExistsResult\":0", "\"IfExistsResult\":5", "\"IfExistsResult\":6"),
-        missingCodes = setOf(404),
-        missingStrings = listOf("\"IfExistsResult\":1"),
-        missingUrls = emptyList()
     )
 
     private fun ubuntuPgpKeys() = SiteProbe(
@@ -82,7 +58,7 @@ object CuratedEmailChecks {
         foundCodes = setOf(200),
         foundStrings = listOf("pub:"),
         missingCodes = setOf(404, 400, 422),
-        missingStrings = listOf("No key found", "Invalid"),
+        missingStrings = listOf("info:1:0", "No key found", "Invalid"),
         missingUrls = emptyList()
     )
 
@@ -188,23 +164,6 @@ object CuratedEmailChecks {
         missingUrls = emptyList()
     )
 
-    private fun keybase() = SiteProbe(
-        name = "Keybase",
-        category = "tech",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://keybase.io/_/api/1.0/user/lookup.json?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://keybase.io/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"basics\":"),
-        missingCodes = setOf(400, 404),
-        missingStrings = listOf("\"them\":[]", "\"them\":[null]", "\"status\":{\"code\":100"),
-        missingUrls = emptyList()
-    )
-
     private fun openPgpKeys() = SiteProbe(
         name = "OpenPGP Keyserver",
         category = "tech",
@@ -253,23 +212,6 @@ object CuratedEmailChecks {
         foundStrings = listOf("\"exists\":true", "\"result\":false"),
         missingCodes = setOf(404),
         missingStrings = listOf("\"exists\":false", "\"result\":true"),
-        missingUrls = emptyList()
-    )
-
-    private fun tumblr() = SiteProbe(
-        name = "Tumblr",
-        category = "blog",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.tumblr.com/svc/account/register_check?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.tumblr.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"email_taken\":true", "\"taken\":true"),
-        missingCodes = setOf(404),
-        missingStrings = listOf("\"email_taken\":false", "\"taken\":false"),
         missingUrls = emptyList()
     )
 
