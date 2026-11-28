@@ -49,6 +49,8 @@ import com.example.phone_number_lookup.AttributedValue
 import com.example.phone_number_lookup.EmailLinkedAccounts
 import com.example.phone_number_lookup.EmailProfileSummaryBuilder
 import com.example.phone_number_lookup.EmailRegistrationScanner
+import com.example.phone_number_lookup.IdentityCluster
+import com.example.phone_number_lookup.IdentityClusters
 import com.example.phone_number_lookup.IdentityEnrichment
 import com.example.phone_number_lookup.IdentityEnrichmentReport
 import com.example.phone_number_lookup.OsintPdfExporter
@@ -243,6 +245,17 @@ fun UsernameAndEmailOsintScreen(
                         sitesChecked = uiState.liveSitesChecked,
                         isLoading = uiState.isLiveScanning,
                     )
+                    val identityClusters = remember(uiState.liveHits, uiState.enrichedProfiles) {
+                        IdentityClusters.build(
+                            hits = uiState.liveHits,
+                            profiles = uiState.enrichedProfiles,
+                            handle = target
+                        )
+                    }
+                    if (identityClusters.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        IdentityClusterSection(identityClusters)
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                     UnifiedEvidenceCard(
                         report = UnifiedEvidenceBuilder.username(
@@ -1413,3 +1426,57 @@ private fun IdentityEnrichmentSection(
 
 private fun countLabel(count: Int, singular: String, plural: String): String =
     if (count == 1) "1 $singular" else "$count $plural"
+
+/**
+ * Hits that share a display name, so the analyst can see which sites probably belong to one person
+ * instead of reading a flat list. It is a hint from scraped profile text, not an identification.
+ */
+@Composable
+private fun IdentityClusterSection(clusters: List<IdentityCluster>) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                "LIKELY SAME PERSON",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+            clusters.forEach { cluster ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        cluster.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        softWrap = true
+                    )
+                    Text(
+                        cluster.sites.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        softWrap = true
+                    )
+                    if (cluster.locations.isNotEmpty()) {
+                        Text(
+                            "Location: ${cluster.locations.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = true
+                        )
+                    }
+                }
+            }
+            Text(
+                "Grouped by the display name each profile publishes — a strong hint, not proof.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                softWrap = true
+            )
+        }
+    }
+}
