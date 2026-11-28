@@ -1,5 +1,6 @@
 package com.example.phone_number_lookup
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -47,6 +48,16 @@ data class ProbeResult(
 object OsintDatasets {
 
     private const val DATASET_MAX_CHARS = 16_000_000
+
+    @Volatile
+    private var diskCache: DatasetCache? = null
+
+    /** Enables the on-disk copy of the downloaded datasets; call once from the app. */
+    fun init(context: Context) {
+        if (diskCache == null) {
+            diskCache = DatasetCache(context.applicationContext.filesDir.resolve("osint-datasets"))
+        }
+    }
 
     const val SRC_WMN = "WhatsMyName"
     const val SRC_SHERLOCK = "Sherlock"
@@ -794,11 +805,21 @@ object OsintDatasets {
     fun invalidateCache() {
         cachedUsername = null
         cachedEmail = null
+        diskCache?.clear()
     }
 
     private fun fetch(url: String): String? {
+        val key = DatasetCache.keyFor(url)
+        val now = System.currentTimeMillis()
+        diskCache?.read(key, now)?.let { return it }
+
         val response = ScanHttp.get(url, timeoutMs = 25_000, maxBodyChars = DATASET_MAX_CHARS)
-        return if (response.isOk && response.body.isNotBlank()) response.body else null
+        if (response.isOk && response.body.isNotBlank()) {
+            diskCache?.write(key, response.body, now)
+            return response.body
+        }
+        // Offline: an expired copy still beats an empty database, it is just less current.
+        return diskCache?.read(key, now, maxAgeMs = Long.MAX_VALUE)
     }
 
     internal data class SourceCount(val source: String, val sites: Int)

@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NativeWebScraper.init(applicationContext)
+        OsintDatasets.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             PhonenumberlookupTheme {
