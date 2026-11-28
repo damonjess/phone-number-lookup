@@ -1292,11 +1292,24 @@ object GoogleMetadataExtractor {
             sanitizeExtractedDomName(domLines[fullNameLineIdx + 1])
         } else null
 
+        // IntelBase cards label the name as "Display Name <name>", either inline or on the next line.
+        val displayNameLineIdx = domLines.indexOfFirst {
+            it.equals("Display Name", ignoreCase = true) || it.startsWith("Display Name ", ignoreCase = true)
+        }
+        val domDisplayName = if (displayNameLineIdx < 0) null else {
+            val inlineName = domLines[displayNameLineIdx].substring("Display Name".length).trim()
+            if (inlineName.isNotEmpty()) {
+                sanitizeExtractedDomName(inlineName)
+            } else {
+                domLines.getOrNull(displayNameLineIdx + 1)?.let { sanitizeExtractedDomName(it) }
+            }
+        }
+
         val regexFullName = Regex("""(?:Full name|Names Found)\s+([A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){1,2})""")
             .find(plain)?.groupValues?.get(1)
             ?.let { sanitizeExtractedDomName(it) }
 
-        val fullName = base.fullName ?: domFullName ?: regexFullName
+        val fullName = base.fullName ?: domDisplayName ?: domFullName ?: regexFullName
 
         val avatarUrl = base.avatarUrl
             ?: Regex("""https://lh\d+\.googleusercontent\.com/a-/[^\s"'<>]+|https://lh\d+\.googleusercontent\.com/a/[^\s"'<>]+""")

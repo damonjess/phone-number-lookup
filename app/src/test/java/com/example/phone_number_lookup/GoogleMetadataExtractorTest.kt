@@ -160,8 +160,8 @@ class GoogleMetadataExtractorTest {
         assertEquals("Alex Morgan", parsed.fullName)
         assertEquals("123456789012345678901", parsed.gaiaId)
         assertEquals("demo_player_86", parsed.playGamesUsername)
-        assertEquals("9 Nov 2026", parsed.playGamesLastActive)
-        assertEquals("3 Sept 2026", parsed.playGamesLastLevelUp)
+        assertEquals("2026-11-09", parsed.playGamesLastActive)
+        assertEquals("2026-09-03", parsed.playGamesLastLevelUp)
         assertEquals(42, parsed.playGamesLevel)
         assertEquals("12,345", parsed.playGamesXp)
     }
