@@ -125,9 +125,18 @@ object EmailAttributionEngine {
         val protonPksDef = async { lookupProtonMailKeyCreation(clean) }
         val npmEmailDef = async { lookupNpmByEmail(clean) }
         val webSearchDef = async {
-            OpenWebOsintScraper.scrapeAll(listOf(clean, handle))
+            OpenWebOsintScraper.scrapeAll(
+                listOf(
+                    clean,
+                    handle,
+                    "\"$clean\" (\"+44\" OR \"07\" OR \"phone\" OR \"mobile\" OR \"tel\")"
+                )
+            )
         }
         val instaPhoneDef = async { lookupInstagramRecoveryPhone(clean) }
+        val msPhoneDef = async { lookupMicrosoftRecoveryPhones(clean) }
+        val adobePhoneDef = async { lookupAdobeRecoveryPhones(clean) }
+        val rdapContactDef = async { lookupCustomDomainRdapContact(clean) }
         val handleDef = if (handleVariants.isNotEmpty()) {
             async { handleVariants.flatMap { lookupProfilesByHandle(it) }.distinctBy { "${it.platform}|${it.username.lowercase()}" } }
         } else null
@@ -146,6 +155,8 @@ object EmailAttributionEngine {
         }
 
         instaPhoneDef.await()?.let { phones += it }
+        phones += msPhoneDef.await()
+        phones += adobePhoneDef.await()
 
         githubDef.await()?.let { gh ->
             sanitizePersonName(gh.fullName)?.let { names += AttributedValue(it, "GitHub") }
@@ -222,12 +233,22 @@ object EmailAttributionEngine {
                 links += AttributedProfileLink(u, "Gravatar", grav.profileUrl ?: "https://gravatar.com/$u")
             }
             grav.location?.let { locations += AttributedValue(it, "Gravatar") }
+            grav.phones.forEach { p -> phones += AttributedValue(p, "Gravatar") }
+            grav.addresses.forEach { a -> locations += AttributedValue(a, "Gravatar") }
             grav.aboutMe?.let { bio ->
                 phones += extractPhoneNumbersFromText(bio, "Gravatar Bio")
                 locations += extractLocationsFromText(bio, "Gravatar Bio")
             }
             grav.avatarUrl?.let { avatars += it }
             links += grav.verifiedAccounts
+        }
+
+        rdapContactDef.await()?.let { rdap ->
+            rdap.names.mapNotNull { sanitizePersonName(it) }.forEach { n ->
+                names += AttributedValue(n, "RDAP Domain Registry")
+            }
+            rdap.phones.forEach { p -> phones += AttributedValue(p, "RDAP Domain Registry") }
+            rdap.addresses.forEach { a -> locations += AttributedValue(a, "RDAP Domain Registry") }
         }
 
         val webReport = runCatching { webSearchDef.await() }.getOrNull()
@@ -380,10 +401,12 @@ object EmailAttributionEngine {
         }
 
         phones.forEach { pv ->
-            val norm = PhoneNumberUtils.normalize(pv.value)
-            val area = PhoneNumberUtils.getAreaInfo(norm)
-            if (!area.isNullOrBlank()) {
-                locations += AttributedValue("$area, UK (from ${pv.value})", pv.source)
+            if (!pv.value.contains('*') && !pv.value.contains('•')) {
+                val norm = PhoneNumberUtils.normalize(pv.value)
+                val area = PhoneNumberUtils.getAreaInfo(norm)
+                if (!area.isNullOrBlank()) {
+                    locations += AttributedValue("$area, UK (from ${pv.value})", pv.source)
+                }
             }
         }
 
@@ -396,7 +419,7 @@ object EmailAttributionEngine {
             }
             .distinctBy { it.value.lowercase() }
 
-        val filteredPhones = phones
+        val filteredPhones = resolveAndUnmaskPhones(phones)
             .distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } }
 
         val filteredLocations = locations
@@ -519,24 +542,204 @@ object EmailAttributionEngine {
         }.getOrNull()
     }
 
+    private val COUNTRY_DIAL_PREFIX = mapOf(
+        "UK" to "+44", "GB" to "+44", "US" to "+1", "CA" to "+1", "AU" to "+61",
+        "NZ" to "+64", "IE" to "+353", "DE" to "+49", "FR" to "+33", "ES" to "+34",
+        "IT" to "+39", "NL" to "+31", "BE" to "+32", "CH" to "+41", "AT" to "+43",
+        "SE" to "+46", "NO" to "+47", "DK" to "+45", "FI" to "+358", "PL" to "+48",
+        "PT" to "+351", "GR" to "+30", "IN" to "+91", "BR" to "+55", "MX" to "+52",
+        "ZA" to "+27", "SG" to "+65", "JP" to "+81", "KR" to "+82", "AE" to "+971"
+    )
+
+    private val MS_SFT_REGEXES = listOf(
+        Regex("""name=["']PPFT["'][^>]*value=\\?["']([^"'\\]{40,})\\?["']""", RegexOption.IGNORE_CASE),
+        Regex("""value=\\["']([^"\\]{50,})\\["']"""),
+        Regex(""""sFT"\s*:\s*"([^"]{40,})""""),
+        Regex("""sFTTag\s*:\s*['"][^'"]*value=\\?["']([^"'\\]{40,})""")
+    )
+    private val MS_UAID_REGEX = Regex("""uaid=([0-9a-fA-F-]{32,})""")
+
+    /**
+     * Passively queries Microsoft Live's `GetCredentialType.srf` endpoint (`otcSent = false`,
+     * never sends a code) to discover SMS recovery phone hints (`clearDigits`, `ctryISO`, `display`)
+     * linked to the target email address.
+     */
+    private fun lookupMicrosoftRecoveryPhones(email: String): List<AttributedValue> {
+        val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        val initResp = ScanHttp.get(
+            url = "https://login.live.com/",
+            timeoutMs = 8_000,
+            headers = mapOf("User-Agent" to desktopUa)
+        )
+        if (!initResp.isOk || initResp.body.isBlank()) return emptyList()
+
+        val flowToken = MS_SFT_REGEXES.firstNotNullOfOrNull { rx ->
+            rx.find(initResp.body)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+        } ?: return emptyList()
+
+        val uaid = MS_UAID_REGEX.find(initResp.body)?.groupValues?.get(1)
+            ?: initResp.cookies["uaid"]
+            ?: MS_UAID_REGEX.find(initResp.finalUrl)?.groupValues?.get(1)
+            ?: return emptyList()
+
+        val cookieHeader = initResp.cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val payload = JSONObject().apply {
+            put("username", email)
+            put("uaid", uaid)
+            put("isOtherIdpSupported", true)
+            put("checkPhones", true)
+            put("isRemoteNGCSupported", true)
+            put("isCookieBannerShown", false)
+            put("isFidoSupported", true)
+            put("forceotclogin", true)
+            put("isExternalFederationDisallowed", false)
+            put("isRemoteConnectSupported", false)
+            put("federationFlags", 0)
+            put("isSignup", false)
+            put("flowToken", flowToken)
+        }.toString()
+
+        val postHeaders = buildMap {
+            put("User-Agent", desktopUa)
+            put("Origin", "https://login.live.com")
+            put("Referer", initResp.finalUrl.ifBlank { "https://login.live.com/" })
+            put("Accept", "application/json")
+            if (cookieHeader.isNotBlank()) put("Cookie", cookieHeader)
+        }
+
+        val credResp = ScanHttp.post(
+            url = "https://login.live.com/GetCredentialType.srf?uaid=$uaid",
+            body = payload,
+            contentType = "application/json",
+            timeoutMs = 8_000,
+            headers = postHeaders
+        )
+        if (!credResp.isOk || credResp.body.isBlank()) return emptyList()
+        return parseMicrosoftCredentialTypePhones(credResp.body)
+    }
+
+    internal fun parseMicrosoftCredentialTypePhones(body: String): List<AttributedValue> {
+        return runCatching {
+            val root = JSONObject(body)
+            val creds = root.optJSONObject("Credentials") ?: return emptyList()
+            val proofs = creds.optJSONArray("OtcLoginEligibleProofs") ?: return emptyList()
+            val out = mutableListOf<AttributedValue>()
+
+            for (i in 0 until proofs.length()) {
+                val p = proofs.optJSONObject(i) ?: continue
+                val type = p.optInt("type", -1)
+                val display = p.optString("display").trim()
+                val ctryIso = p.optString("ctryISO").trim().uppercase()
+                val clearDigits = p.optString("clearDigits").trim()
+
+                val looksLikePhoneProof = (type == 3) ||
+                    (display.isNotBlank() && '@' !in display && display.any { it.isDigit() })
+                if (!looksLikePhoneProof) continue
+
+                val rawMask = when {
+                    display.isNotBlank() && '@' !in display -> display
+                    clearDigits.isNotBlank() -> "*********$clearDigits"
+                    else -> continue
+                }
+                val dialPrefix = COUNTRY_DIAL_PREFIX[ctryIso]
+                val formatted = if (dialPrefix != null && !rawMask.startsWith("+")) {
+                    "$dialPrefix $rawMask"
+                } else {
+                    rawMask
+                }
+                val regionLabel = if (ctryIso.isNotBlank()) " ($ctryIso)" else ""
+                out += AttributedValue(
+                    value = formatted,
+                    source = "Microsoft Account Recovery$regionLabel"
+                )
+            }
+            out.distinctBy { it.value }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Passively queries Adobe's authentication challenge metadata (`purpose=passwordRecovery`,
+     * GET-only, sends zero codes) for any `securityPhoneNumber` or `primaryPhoneNumber`.
+     */
+    private fun lookupAdobeRecoveryPhones(email: String): List<AttributedValue> {
+        val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        val statePayload = JSONObject().apply {
+            put("username", email)
+            put("accountType", "individual")
+        }.toString()
+        val baseHeaders = mapOf(
+            "User-Agent" to desktopUa,
+            "Accept" to "application/json, text/plain, */*",
+            "X-IMS-CLIENTID" to "adobedotcom2",
+            "Origin" to "https://auth.services.adobe.com"
+        )
+        val step1 = ScanHttp.post(
+            url = "https://auth.services.adobe.com/signin/v1/authenticationstate",
+            body = statePayload,
+            contentType = "application/json;charset=utf-8",
+            timeoutMs = 7_000,
+            headers = baseHeaders
+        )
+        if (!step1.isOk || step1.body.isBlank()) return emptyList()
+        val encryptedState = step1.responseHeaders["x-ims-authentication-state-encrypted"]
+            ?.takeIf { it.isNotBlank() }
+            ?: return emptyList()
+
+        val step2 = ScanHttp.get(
+            url = "https://auth.services.adobe.com/signin/v2/challenges?purpose=passwordRecovery",
+            timeoutMs = 7_000,
+            headers = baseHeaders + ("X-IMS-Authentication-State-Encrypted" to encryptedState)
+        )
+        if (!step2.isOk || step2.body.isBlank()) return emptyList()
+        return parseAdobeChallengesPhones(step2.body)
+    }
+
+    internal fun parseAdobeChallengesPhones(body: String): List<AttributedValue> {
+        return runCatching {
+            val json = JSONObject(body)
+            if (json.has("errorCode")) return emptyList()
+            val out = mutableListOf<AttributedValue>()
+            for (field in listOf("securityPhoneNumber", "primaryPhoneNumber")) {
+                if (!json.isNull(field)) {
+                    val v = json.optString(field).trim()
+                    if (v.isNotBlank() && v != "null") {
+                        out += AttributedValue(v, "Adobe Account Recovery")
+                    }
+                }
+            }
+            out.distinctBy { it.value }
+        }.getOrDefault(emptyList())
+    }
+
     private fun lookupInstagramRecoveryPhone(email: String): AttributedValue? {
         val encoded = ScanHttp.encode(email)
+        val resetPage = ScanHttp.get(
+            "https://www.instagram.com/accounts/password/reset/",
+            timeoutMs = 6_000,
+            headers = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        )
+        val csrf = resetPage.cookies["csrftoken"] ?: "missing"
+        val cookieHeader = resetPage.cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val reqHeaders = buildMap {
+            put("X-CSRFToken", csrf)
+            put("X-IG-App-ID", "936619743392459")
+            put("X-Requested-With", "XMLHttpRequest")
+            put("Referer", "https://www.instagram.com/accounts/password/reset/")
+            put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            if (cookieHeader.isNotBlank()) put("Cookie", cookieHeader)
+        }
         val resp = ScanHttp.post(
             "https://www.instagram.com/api/v1/users/lookup/",
             "q=$encoded",
             contentType = "application/x-www-form-urlencoded",
-            timeoutMs = 8_000,
-            headers = mapOf(
-                "X-CSRFToken" to "missing",
-                "X-IG-App-ID" to "936619743392459",
-                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-            )
+            timeoutMs = 7_000,
+            headers = reqHeaders
         )
         if (resp.isOk && resp.body.isNotBlank()) {
             runCatching {
                 val json = JSONObject(resp.body)
-                val phone = json.optString("obfuscated_phone").takeIf { it.isNotBlank() }
-                    ?: json.optJSONObject("user")?.optString("obfuscated_phone")?.takeIf { it.isNotBlank() }
+                val phone = json.optString("obfuscated_phone").takeIf { it.isNotBlank() && it != "null" }
+                    ?: json.optJSONObject("user")?.optString("obfuscated_phone")?.takeIf { it.isNotBlank() && it != "null" }
                 if (phone != null) {
                     return AttributedValue(phone, "Instagram Recovery")
                 }
@@ -813,7 +1016,9 @@ object EmailAttributionEngine {
         val avatarUrl: String?,
         val verifiedAccounts: List<AttributedProfileLink>,
         val location: String? = null,
-        val aboutMe: String? = null
+        val aboutMe: String? = null,
+        val phones: List<String> = emptyList(),
+        val addresses: List<String> = emptyList()
     )
 
     private fun lookupGravatarByEmail(email: String): GravatarEmailMatch? {
@@ -843,6 +1048,26 @@ object EmailAttributionEngine {
                 rawAbout
             ).joinToString(" • ").takeIf { it.isNotBlank() }
 
+            val gravPhones = mutableListOf<String>()
+            val phoneArr = entry.optJSONArray("phoneNumbers")
+            if (phoneArr != null) {
+                for (i in 0 until phoneArr.length()) {
+                    val pObj = phoneArr.optJSONObject(i) ?: continue
+                    val pVal = pObj.optString("value").trim()
+                    if (pVal.isNotBlank() && pVal != "null") gravPhones += pVal
+                }
+            }
+
+            val gravAddresses = mutableListOf<String>()
+            val addrArr = entry.optJSONArray("addresses")
+            if (addrArr != null) {
+                for (i in 0 until addrArr.length()) {
+                    val aObj = addrArr.optJSONObject(i) ?: continue
+                    val formatted = aObj.optString("formatted").replace("\n", ", ").trim()
+                    if (formatted.isNotBlank() && formatted != "null") gravAddresses += formatted
+                }
+            }
+
             val linked = mutableListOf<AttributedProfileLink>()
             val accounts = entry.optJSONArray("accounts")
             if (accounts != null) {
@@ -854,11 +1079,122 @@ object EmailAttributionEngine {
                     linked += AttributedProfileLink(handle, domain, url)
                 }
             }
-            GravatarEmailMatch(displayName, username, profileUrl, thumbnail, linked, location, aboutMe)
+            GravatarEmailMatch(
+                displayName = displayName,
+                username = username,
+                profileUrl = profileUrl,
+                avatarUrl = thumbnail,
+                verifiedAccounts = linked,
+                location = location,
+                aboutMe = aboutMe,
+                phones = gravPhones.distinct(),
+                addresses = gravAddresses.distinct()
+            )
         }.getOrNull()
     }
 
-    private val MASKED_PHONE_REGEX = Regex("""(?:\+\d{1,4}[\s.-]*)?(?:[\*•xX]{2,6}[-\s.]*)+\d{2,4}""")
+    private val CONSUMER_EMAIL_DOMAINS = setOf(
+        "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk",
+        "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk", "ymail.com",
+        "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "pm.me",
+        "aol.com", "gmx.com", "gmx.co.uk", "mail.com", "zoho.com", "fastmail.com",
+        "tutanota.com", "tuta.io", "btinternet.com", "sky.com", "virginmedia.com", "talktalk.net"
+    )
+
+    internal data class RdapContactInfo(
+        val names: List<String> = emptyList(),
+        val phones: List<String> = emptyList(),
+        val addresses: List<String> = emptyList()
+    )
+
+    private fun lookupCustomDomainRdapContact(email: String): RdapContactInfo? {
+        val domain = email.substringAfter('@', "").trim().lowercase()
+        if (domain.isBlank() || '.' !in domain || domain in CONSUMER_EMAIL_DOMAINS) return null
+        val resp = ScanHttp.get(
+            "https://rdap.org/domain/${ScanHttp.encode(domain)}",
+            timeoutMs = 6_000,
+            headers = mapOf("Accept" to "application/rdap+json, application/json")
+        )
+        if (!resp.isOk || resp.body.isBlank()) return null
+        return parseRdapContacts(resp.body)
+    }
+
+    internal fun parseRdapContacts(body: String): RdapContactInfo? {
+        return runCatching {
+            val root = JSONObject(body)
+            val entities = root.optJSONArray("entities") ?: return null
+            val names = mutableListOf<String>()
+            val phones = mutableListOf<String>()
+            val addresses = mutableListOf<String>()
+
+            fun inspectEntity(ent: JSONObject) {
+                val roles = ent.optJSONArray("roles")
+                val isAbuseOrRegistrar = roles != null && (0 until roles.length()).all { idx ->
+                    val r = roles.optString(idx).lowercase()
+                    r == "registrar" || r == "abuse"
+                }
+                if (!isAbuseOrRegistrar) {
+                    val vcard = ent.optJSONArray("vcardArray")?.optJSONArray(1)
+                    if (vcard != null) {
+                        for (i in 0 until vcard.length()) {
+                            val prop = vcard.optJSONArray(i) ?: continue
+                            val propName = prop.optString(0).lowercase()
+                            val params = prop.optJSONObject(1)
+                            when (propName) {
+                                "fn" -> {
+                                    val fn = prop.optString(3).trim()
+                                    if (fn.isNotBlank() && !fn.contains("REDACTED", true) && !fn.contains("PRIVACY", true)) {
+                                        names += fn
+                                    }
+                                }
+                                "tel" -> {
+                                    val tel = prop.optString(3).removePrefix("tel:").trim()
+                                    val digits = tel.filter { it.isDigit() }
+                                    if (digits.length in 7..15 && !tel.contains("REDACTED", true)) {
+                                        phones += tel
+                                    }
+                                }
+                                "adr" -> {
+                                    val label = params?.optString("label")?.replace("\n", ", ")?.trim()
+                                    val addrParts = prop.optJSONArray(3)
+                                    val structured = if (addrParts != null) {
+                                        (0 until addrParts.length())
+                                            .mapNotNull { idx ->
+                                                val v = addrParts.opt(idx)
+                                                when (v) {
+                                                    is JSONArray -> (0 until v.length()).mapNotNull { j -> v.optString(j).takeIf(String::isNotBlank) }.joinToString(", ")
+                                                    is String -> v.trim().takeIf { it.isNotBlank() }
+                                                    else -> null
+                                                }
+                                            }
+                                            .joinToString(", ")
+                                    } else ""
+                                    val candidate = (label?.takeIf { it.isNotBlank() } ?: structured).trim()
+                                    if (candidate.length >= 5 && !candidate.contains("REDACTED", true) && !candidate.contains("PRIVACY", true)) {
+                                        addresses += candidate
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                val nested = ent.optJSONArray("entities")
+                if (nested != null) {
+                    for (k in 0 until nested.length()) {
+                        nested.optJSONObject(k)?.let { inspectEntity(it) }
+                    }
+                }
+            }
+
+            for (i in 0 until entities.length()) {
+                entities.optJSONObject(i)?.let { inspectEntity(it) }
+            }
+            if (names.isEmpty() && phones.isEmpty() && addresses.isEmpty()) null
+            else RdapContactInfo(names.distinct(), phones.distinct(), addresses.distinct())
+        }.getOrNull()
+    }
+
+    private val MASKED_PHONE_REGEX = Regex("""(?:\+\d{1,4}[\s.-]*)?(?:[\*•xX]{2,12}[-\s.]*)+\d{2,4}""")
     private val INT_PHONE_REGEX = Regex("""\+\d{1,4}[-.\s]?\(?\d{1,4}\)?[-.\s]?\d{2,4}[-.\s]?\d{3,6}""")
     private val UK_MOBILE_REGEX = Regex("""\b07\d{3}[\s.-]?\d{3}[\s.-]?\d{3}\b|\b07\d{9}\b""")
     private val UK_LANDLINE_REGEX = Regex("""\b0(?:1\d{2,4}|2[03489]|3\d{2}|800)[\s.-]?\d{3,4}[\s.-]?\d{3,4}\b""")
@@ -935,11 +1271,22 @@ object EmailAttributionEngine {
         return out
     }
 
+    private val GENERAL_STREET_ADDRESS_REGEX = Regex(
+        """\b(\d{1,5}\s+[A-Za-z0-9.'-]+(?:\s+[A-Za-z0-9.'-]+){0,4}\s+(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Close|Way|Court|Ct|Place|Pl|Boulevard|Blvd|Terrace|Gardens|Grove|Crescent|Square|Parkway|Pkwy)(?:,\s*[A-Za-z0-9 .'-]{2,35}){0,3}(?:,?\s*[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}|\s+\d{5}(?:-\d{4})?)?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     internal fun extractLocationsFromText(text: String, sourceName: String): List<AttributedValue> {
         if (text.isBlank()) return emptyList()
         val out = mutableListOf<AttributedValue>()
         FULL_UK_ADDRESS_REGEX.findAll(text).forEach { m ->
             out += AttributedValue(m.value.trim().replace(Regex("\\s+"), " "), sourceName)
+        }
+        GENERAL_STREET_ADDRESS_REGEX.findAll(text).forEach { m ->
+            val street = m.groupValues[1].trim().replace(Regex("\\s+"), " ").trimEnd(',')
+            if (out.none { it.value.contains(street, ignoreCase = true) || street.contains(it.value, ignoreCase = true) }) {
+                out += AttributedValue(street, sourceName)
+            }
         }
         CITY_REGION_COUNTRY_REGEX.findAll(text).forEach { m ->
             out += AttributedValue(m.value.trim().replace(Regex("\\s+"), " "), sourceName)

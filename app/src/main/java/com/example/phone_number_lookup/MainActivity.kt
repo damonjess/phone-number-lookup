@@ -79,6 +79,7 @@ import com.example.phone_number_lookup.ui.theme.PhonenumberlookupTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ScanHttp.init(applicationContext)
         NativeWebScraper.init(applicationContext)
         OsintDatasets.init(applicationContext)
         enableEdgeToEdge()

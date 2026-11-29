@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +49,7 @@ import com.example.phone_number_lookup.EmailDomainReport
 import com.example.phone_number_lookup.GoogleCommentReport
 import com.example.phone_number_lookup.GoogleCommentScraper
 import com.example.phone_number_lookup.GoogleMetadataReport
+import com.example.phone_number_lookup.LeakedCredential
 import com.example.phone_number_lookup.OsintDatasets
 import com.example.phone_number_lookup.OsintDork
 import com.example.phone_number_lookup.RegistrationHit
@@ -73,6 +75,7 @@ fun EmailIntelBaseReport(
     googleCommentReport: GoogleCommentReport? = null,
     isCommentScraping: Boolean = false,
 ) {
+    val context = LocalContext.current
     val names = remember(attribution, googleMetadata) {
         val list = mutableListOf<AttributedValue>()
         attribution?.namesFound?.let { list.addAll(it) }
@@ -131,16 +134,19 @@ fun EmailIntelBaseReport(
         list.distinctBy { it.url.lowercase().trimEnd('/') }
     }
 
-    val locations = remember(attribution, googleMetadata) {
+    val locations = remember(attribution, googleMetadata, breachReport) {
         val list = mutableListOf<AttributedValue>()
+        breachReport?.extractedAddresses?.let { list.addAll(it) }
         attribution?.locationsFound?.let { list.addAll(it) }
         googleMetadata?.mappedLocations?.forEach { list.add(AttributedValue(it, "Google Maps")) }
         list.distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
     }
 
-    val phones = remember(attribution) {
-        attribution?.phonesFound.orEmpty()
-            .distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" }
+    val phones = remember(attribution, breachReport) {
+        val list = mutableListOf<AttributedValue>()
+        attribution?.phonesFound?.let { list.addAll(it) }
+        breachReport?.extractedPhones?.let { list.addAll(it) }
+        list.distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } }
     }
 
     val timelineEvents = remember(attribution, breachReport) {
@@ -261,21 +267,37 @@ fun EmailIntelBaseReport(
             emptyMessage = "No phone numbers or recovery phones returned by checked sources.",
         ) {
             phones.forEachIndexed { index, phone ->
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = phone.value,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = true,
+                        )
+                        Pill(text = phone.source, tone = Tone.WARNING)
+                    }
                     Text(
-                        text = phone.value,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        softWrap = true,
+                        text = "Copy",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { copyToClipboard(context, "Phone Number (${phone.source})", phone.value) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
-                    Pill(text = phone.source, tone = Tone.WARNING)
                 }
                 if (index < phones.lastIndex) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -364,13 +386,13 @@ fun EmailIntelBaseReport(
         )
 
         IntelBaseSection(
-            title = "Locations",
+            title = "Addresses & Locations",
             count = locations.size,
             isLoading = isLoading && locations.isEmpty(),
-            emptyMessage = "No public location signals or review locations returned.",
+            emptyMessage = "No physical addresses, public registry filings, or location signals returned.",
         ) {
             var expanded by rememberSaveable { mutableStateOf(true) }
-            val displayedLocations = if (expanded) locations else locations.take(4)
+            val displayedLocations = if (expanded) locations else locations.take(6)
 
             displayedLocations.forEachIndexed { index, loc ->
                 Column(
@@ -379,20 +401,53 @@ fun EmailIntelBaseReport(
                         .padding(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Text(
-                            text = "📍",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(end = 6.dp, top = 2.dp)
-                        )
-                        Text(
-                            text = loc.value,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = true,
-                            modifier = Modifier.weight(1f),
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "📍",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(end = 6.dp, top = 2.dp)
+                            )
+                            Text(
+                                text = loc.value,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Copy",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { copyToClipboard(context, "Address (${loc.source})", loc.value) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                            Text(
+                                text = "Map ↗",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        onOpenUrl("https://www.google.com/maps/search/?api=1&query=${java.net.URLEncoder.encode(loc.value, "UTF-8")}")
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                     Pill(text = loc.source, tone = Tone.INFO)
                 }
@@ -571,11 +626,17 @@ fun EmailIntelBaseReport(
             }
         }
 
+        val leakedCredentials = remember(breachReport) {
+            breachReport?.leakedCredentials.orEmpty()
+        }
+        val passwordMetrics = breachReport?.passwordMetrics
+        val breachSectionCount = maxOf(breachNames.size, leakedCredentials.size)
+
         IntelBaseSection(
             title = "Data Breaches",
-            count = breachNames.size,
-            tone = if (breachNames.isNotEmpty() || attribution?.stealerProfile != null) Tone.DANGER else Tone.NEUTRAL,
-            isLoading = isLoading && breachNames.isEmpty(),
+            count = breachSectionCount,
+            tone = if (breachSectionCount > 0 || attribution?.stealerProfile != null) Tone.DANGER else Tone.NEUTRAL,
+            isLoading = isLoading && breachSectionCount == 0,
             emptyMessage = "No exposure records returned by checked breach databases.",
         ) {
             Row(
@@ -584,11 +645,19 @@ fun EmailIntelBaseReport(
             ) {
                 StatTile(
                     value = breachNames.size.toString(),
-                    label = "AMOUNT",
+                    label = "BREACHES",
                     tone = if (breachNames.isNotEmpty()) Tone.DANGER else Tone.NEUTRAL,
                     modifier = Modifier.weight(1f),
                 )
-                val sourceCount = (if (breachNames.isNotEmpty()) 1 else 0) + (if (attribution?.stealerProfile != null) 1 else 0)
+                StatTile(
+                    value = leakedCredentials.size.toString(),
+                    label = "PASSWORDS",
+                    tone = if (leakedCredentials.isNotEmpty()) Tone.DANGER else Tone.NEUTRAL,
+                    modifier = Modifier.weight(1f),
+                )
+                val sourceCount = (if (breachNames.isNotEmpty()) 1 else 0) +
+                    (if (attribution?.stealerProfile != null) 1 else 0) +
+                    leakedCredentials.map { it.source.substringBefore(" (") }.distinct().size
                 StatTile(
                     value = sourceCount.toString(),
                     label = "SOURCES",
@@ -624,28 +693,36 @@ fun EmailIntelBaseReport(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-            ) {
-                Column(Modifier.padding(10.dp)) {
-                    Text(
-                        text = "Breach records are masked here",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Names and usernames are shown in full. Passwords, emails, IP addresses, phone numbers and hashes are masked.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        softWrap = true,
-                    )
+            if (leakedCredentials.isNotEmpty() || passwordMetrics?.hasMetrics == true) {
+                Spacer(Modifier.height(10.dp))
+                LeakedCredentialsSubsection(
+                    credentials = leakedCredentials,
+                    passwordMetrics = passwordMetrics,
+                    onCopy = { label, text -> copyToClipboard(context, label, text) }
+                )
+            } else {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                ) {
+                    Column(Modifier.padding(10.dp)) {
+                        Text(
+                            text = "No leaked password pairs returned",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "No raw email:password lines matched in ProxyNova COMB or Pastebin dumps. Named breaches below report exposed data categories without publishing raw credential strings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = true,
+                        )
+                    }
                 }
             }
 
@@ -656,6 +733,9 @@ fun EmailIntelBaseReport(
                 val detail = breachReport?.details?.firstOrNull {
                     it.name.equals(baseName, ignoreCase = true) || it.name.equals(breach, ignoreCase = true)
                 }
+                val pwdRisk = passwordMetrics?.perBreachRisk?.entries
+                    ?.firstOrNull { it.key.equals(baseName, ignoreCase = true) }
+                    ?.value
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -676,7 +756,15 @@ fun EmailIntelBaseReport(
                             softWrap = true,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Pill(text = detail?.breachDate ?: "Exposed", tone = Tone.DANGER)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (pwdRisk != null) {
+                                Pill(
+                                    text = pwdRisk,
+                                    tone = if (pwdRisk == "PlainText" || pwdRisk == "Easy-to-Crack") Tone.DANGER else Tone.WARNING
+                                )
+                            }
+                            Pill(text = detail?.breachDate ?: "Exposed", tone = Tone.DANGER)
+                        }
                     }
                     if (detail != null && detail.dataClasses.isNotEmpty()) {
                         Text(
@@ -1115,3 +1203,196 @@ private fun formatIntelBaseDate(raw: String): String {
     }
     return raw
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LeakedCredentialsSubsection(
+    credentials: List<LeakedCredential>,
+    passwordMetrics: com.example.phone_number_lookup.PasswordStorageMetrics?,
+    onCopy: (String, String) -> Unit,
+) {
+    var maskAll by rememberSaveable { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = Tone.DANGER.color().copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, Tone.DANGER.color().copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Leaked Passwords / Credentials",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Tone.DANGER.color(),
+                    )
+                    Text(
+                        text = if (credentials.isNotEmpty()) {
+                            "${credentials.size} credential entr${if (credentials.size == 1) "y" else "ies"} recovered (unmasked view)"
+                        } else {
+                            "Password storage & exposure metrics from breach analytics"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true,
+                    )
+                }
+                if (credentials.any { !it.isMasked }) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { maskAll = !maskAll },
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            text = if (maskAll) "Unmask All" else "Mask All",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+
+            if (passwordMetrics != null && passwordMetrics.hasMetrics) {
+                val strengthLabels = passwordMetrics.summaryLabels()
+                if (strengthLabels.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        strengthLabels.forEach { label ->
+                            val tone = when {
+                                label.contains("PlainText") || label.contains("Easy-to-Crack") -> Tone.DANGER
+                                label.contains("Strong") -> Tone.INFO
+                                else -> Tone.WARNING
+                            }
+                            Pill(text = label, tone = tone)
+                        }
+                    }
+                }
+                if (passwordMetrics.leakCheckExposedFields.isNotEmpty()) {
+                    Text(
+                        text = "LeakCheck exposed fields: ${passwordMetrics.leakCheckExposedFields.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true,
+                    )
+                }
+            }
+
+            if (credentials.isNotEmpty()) {
+                credentials.forEachIndexed { idx, cred ->
+                    var itemMasked by rememberSaveable(cred.email, cred.password, cred.source) {
+                        mutableStateOf(false)
+                    }
+                    val isVisible = (!maskAll && !itemMasked) || cred.isMasked
+                    val displayedPassword = if (isVisible) cred.password else maskCredentialPreview(cred.password)
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Pill(text = cred.source, tone = Tone.DANGER)
+                                    Pill(
+                                        text = cred.format,
+                                        tone = if (cred.format == "Plaintext") Tone.DANGER else Tone.WARNING
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (!cred.isMasked && !maskAll) {
+                                        Text(
+                                            text = if (itemMasked) "Unmask" else "Mask",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .clickable { itemMasked = !itemMasked }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "Copy",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onCopy("Leaked Credential (${cred.source})", cred.password) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${cred.email}:$displayedPassword",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true,
+                            )
+                        }
+                    }
+                    if (idx < credentials.lastIndex) {
+                        Spacer(Modifier.height(2.dp))
+                    }
+                }
+                if (credentials.any { it.isMasked }) {
+                    Text(
+                        text = "App masking is disabled — asterisks (*) in 'Redacted by Source API' entries were stripped server-side by HudsonRock's free API before reaching the app and had no plaintext match in COMB or Pastebin.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = true,
+                    )
+                }
+            } else {
+                Text(
+                    text = "No raw email:password lines were returned by ProxyNova COMB or Pastebin dumps for this email.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = true,
+                )
+            }
+        }
+    }
+}
+
+internal fun maskCredentialPreview(raw: String): String {
+    val clean = raw.trim()
+    return when {
+        clean.length <= 2 -> "•".repeat(clean.length.coerceAtLeast(4))
+        clean.length <= 5 -> "${clean.first()}${"•".repeat(clean.length - 1)}"
+        else -> "${clean.take(2)}${"•".repeat((clean.length - 3).coerceIn(4, 10))}${clean.last()}"
+    }
+}
+

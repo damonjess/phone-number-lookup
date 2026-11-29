@@ -993,11 +993,23 @@ fun UsernameAndEmailOsintScreen(
                             report.error != null -> Text(report.error, style = MaterialTheme.typography.bodyMedium, softWrap = true)
                             report.breached -> {
                                 Text(
-                                    "Exposed in ${report.breachNames.size} record(s):",
+                                    "Exposed in ${report.breachNames.size} record(s)" +
+                                        if (report.leakedCredentials.isNotEmpty()) " • ${report.leakedCredentials.size} leaked credential(s)" else ":",
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.titleMedium,
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 )
+                                if (report.leakedCredentials.isNotEmpty() || report.passwordMetrics.hasMetrics) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    com.example.phone_number_lookup.ui.components.LeakedCredentialsSubsection(
+                                        credentials = report.leakedCredentials,
+                                        passwordMetrics = report.passwordMetrics,
+                                        onCopy = { label, text ->
+                                            com.example.phone_number_lookup.ui.components.copyToClipboard(context, label, text)
+                                        }
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
                                 report.breachNames.forEach { name ->
                                     Text(
                                         text = "• $name",
@@ -1009,7 +1021,7 @@ fun UsernameAndEmailOsintScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 SubHeading("Evidence timeline")
                                 Text(
-                                    "${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(report.checkedAt))} — XposedOrNot & HudsonRock lookup completed",
+                                    "${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(report.checkedAt))} — XposedOrNot, LeakCheck, HudsonRock, COMB & Pastebin lookup completed",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     softWrap = true
@@ -1117,14 +1129,22 @@ fun UsernameAndEmailOsintScreen(
                                 title = "Email OSINT Report",
                                 target = target,
                                 sections = buildList {
+                                    val allPdfPhones = (
+                                        uiState.attributionReport?.phonesFound.orEmpty() +
+                                            uiState.breachReport?.extractedPhones.orEmpty()
+                                        ).distinctBy { it.value.lowercase() }
+                                    val allPdfAddresses = (
+                                        uiState.breachReport?.extractedAddresses.orEmpty() +
+                                            uiState.attributionReport?.locationsFound.orEmpty()
+                                        ).distinctBy { it.value.lowercase() }
                                     uiState.attributionReport?.let { attr ->
                                         add(
                                             PdfSection(
-                                                heading = "Attributed Names, Usernames, Phones & Locations",
+                                                heading = "Attributed Names, Usernames, Phones & Addresses",
                                                 lines = attr.namesFound.map { "Name (${it.source}): ${it.value}" } +
                                                     attr.usernamesFound.map { "Username (${it.source}): ${it.value}" } +
-                                                    attr.phonesFound.map { "Phone (${it.source}): ${it.value}" } +
-                                                    attr.locationsFound.map { "Location (${it.source}): ${it.value}" }
+                                                    allPdfPhones.map { "Phone (${it.source}): ${it.value}" } +
+                                                    allPdfAddresses.map { "Address / Location (${it.source}): ${it.value}" }
                                             )
                                         )
                                     }
@@ -1165,8 +1185,24 @@ fun UsernameAndEmailOsintScreen(
                                     add(
                                         PdfSection(
                                             "Breach & Infostealer Exposure",
-                                            uiState.breachReport?.breachNames?.ifEmpty { listOf("No breaches reported") }
-                                                ?: listOf("Not checked")
+                                            buildList {
+                                                val br = uiState.breachReport
+                                                if (br == null) {
+                                                    add("Not checked")
+                                                } else {
+                                                    if (br.passwordMetrics.summaryLabels().isNotEmpty()) {
+                                                        add("Password Storage Metrics: ${br.passwordMetrics.summaryLabels().joinToString(", ")}")
+                                                    }
+                                                    br.leakedCredentials.forEach { cred ->
+                                                        add("Leaked Credential (${cred.source} • ${cred.format}): ${cred.email}:${cred.password}")
+                                                    }
+                                                    if (br.breachNames.isEmpty() && br.leakedCredentials.isEmpty()) {
+                                                        add("No breaches reported")
+                                                    } else {
+                                                        addAll(br.breachNames)
+                                                    }
+                                                }
+                                            }
                                         )
                                     )
                                     add(

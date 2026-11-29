@@ -10,16 +10,33 @@ from log import logError
 requests.packages.urllib3.disable_warnings()
 
 
+def _default_browser_headers(user_agent):
+    is_mobile = "Mobile" in (user_agent or "") or "Android" in (user_agent or "")
+    return {
+        "User-Agent": user_agent,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,application/json;q=0.8,*/*;q=0.7",
+        "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
+        "Sec-CH-UA": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+        "Sec-CH-UA-Mobile": "?1" if is_mobile else "?0",
+        "Sec-CH-UA-Platform": '"Android"' if is_mobile else '"Windows"',
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+    }
+
+
 # Perform a Sync Request and return response details
 def do_sync_request(method, url, config, data=None, customHeaders=None, cookies=None):
-    headers = {"User-Agent": config.userAgent}
+    headers = _default_browser_headers(config.userAgent)
     if customHeaders:
         headers.update(customHeaders)
     # Only set proxies parameter if actually needed to avoid performance overhead
     request_kwargs = {
         "method": method,
         "url": url,
-        "timeout": config.timeout,
+        "timeout": (3.5, min(float(config.timeout or 7), 7.0)),
         "verify": False,
         "headers": headers,
         "data": data,
@@ -45,7 +62,7 @@ def do_sync_request(method, url, config, data=None, customHeaders=None, cookies=
 
 # Perform an Async Request and return response details
 async def do_async_request(method, url, session, config, data=None, customHeaders=None):
-    headers = {"User-Agent": config.userAgent}
+    headers = _default_browser_headers(config.userAgent)
     if customHeaders:
         headers.update(customHeaders)
     proxy = config.proxy if config.proxy else None
@@ -59,7 +76,7 @@ async def do_async_request(method, url, session, config, data=None, customHeader
             ssl=False,
             data=data,
             headers=headers,
-            max_redirects=10,
+            max_redirects=6,
         )
 
         json = None

@@ -211,11 +211,57 @@ object PythonOsintBridge {
             .ifBlank { value }
     }
 
+    private val COMMON_TLD_SUFFIXES = listOf(
+        ".co.uk", ".com.au", ".com.br", ".co.jp", ".com", ".net", ".org", ".io", ".co",
+        ".me", ".tv", ".gg", ".fm", ".to", ".app", ".dev", ".social", ".xyz", ".info",
+        ".ru", ".de", ".uk", ".cz", ".pl", ".fr", ".es", ".it", ".br", ".jp", ".cn", ".in", ".ee", ".ly"
+    )
+
+    internal fun canonicalSiteKey(raw: String): String {
+        var s = displaySite(raw).trim().lowercase()
+        if (s.isEmpty()) return ""
+        for (tld in COMMON_TLD_SUFFIXES) {
+            if (s.endsWith(tld) && s.length > tld.length + 1) {
+                s = s.removeSuffix(tld)
+                break
+            }
+        }
+        val norm = SitePriority.normalise(s)
+        return when (norm) {
+            "x", "twitter", "xtwitter", "twitterx", "xcom", "twittercom" -> "xtwitter"
+            "t", "tme", "telegram", "telegramme" -> "telegram"
+            "threads", "threadsnet", "threadscom" -> "threads"
+            "steam", "steamcommunity" -> "steam"
+            "linktr", "linktree" -> "linktree"
+            "mastodon", "mastodonsocial" -> "mastodonsocial"
+            else -> norm
+        }
+    }
+
+    internal fun canonicalUrlHostKey(url: String): String {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return ""
+        }
+        val host = trimmed.substringAfter("://")
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
+            .substringBefore('/')
+            .substringBefore('?')
+            .lowercase()
+        return canonicalSiteKey(host)
+    }
+
     private suspend fun mergeUsernamePayloads(username: String, payloads: List<String>): UsernameScanOutcome {
         var totalChecked = 0
         val hits = ArrayList<UsernameHit>()
         val discarded = ArrayList<String>()
         val issues = ArrayList<SiteIssue>()
+        val answeredSites = HashSet<String>()
+        val answeredKeys = HashSet<String>()
         val datasetCounts = LinkedHashMap<String, Int>()
 
         for (raw in payloads) {
@@ -233,6 +279,9 @@ object PythonOsintBridge {
                         val site = displaySite(h.optString("site", "Unknown"))
                         val rawUrl = h.optString("profileUrl", "")
                         val cleanUrl = OsintDatasets.cleanProfileUrl(site, rawUrl, username)
+                        canonicalSiteKey(site).takeIf { it.isNotEmpty() }?.let(answeredSites::add)
+                        canonicalUrlHostKey(cleanUrl).takeIf { it.isNotEmpty() }?.let(answeredSites::add)
+                        SiteKey.of(cleanUrl).takeIf { it.isNotEmpty() }?.let(answeredKeys::add)
                         if (!isValidSiteUsername(site, username)) continue
                         if (isFalsePositiveProfilePage(site, username, cleanUrl, null, null)) continue
                         hits += UsernameHit(
@@ -252,7 +301,24 @@ object PythonOsintBridge {
                 val discArr = root.optJSONArray("discarded")
                 if (discArr != null) {
                     for (i in 0 until discArr.length()) {
-                        discArr.optString(i).takeIf { it.isNotBlank() }?.let { discarded += it }
+                        discArr.optString(i).takeIf { it.isNotBlank() }?.let {
+                            discarded += it
+                            canonicalSiteKey(it).takeIf(String::isNotEmpty)?.let(answeredSites::add)
+                        }
+                    }
+                }
+
+                val ansArr = root.optJSONArray("answered")
+                if (ansArr != null) {
+                    for (i in 0 until ansArr.length()) {
+                        val ans = ansArr.optString(i).trim()
+                        if (ans.isNotEmpty()) {
+                            canonicalSiteKey(ans).takeIf(String::isNotEmpty)?.let(answeredSites::add)
+                            if (ans.startsWith("http://", true) || ans.startsWith("https://", true)) {
+                                canonicalUrlHostKey(ans).takeIf(String::isNotEmpty)?.let(answeredSites::add)
+                                SiteKey.of(ans).takeIf(String::isNotEmpty)?.let(answeredKeys::add)
+                            }
+                        }
                     }
                 }
 
@@ -260,6 +326,9 @@ object PythonOsintBridge {
                 if (issArr != null) {
                     for (i in 0 until issArr.length()) {
                         val iss = issArr.optJSONObject(i) ?: continue
+                        val issueSite = displaySite(iss.optString("site", "Unknown"))
+                        val issueUrl = iss.optString("profileUrl", "")
+                        if (OsintDatasets.isDeadOrBlockedSite(issueSite, issueUrl)) continue
                         val code = iss.optInt("code", 0)
                         val reason = when (code) {
                             0 -> ProbeFailure.NETWORK
@@ -269,8 +338,8 @@ object PythonOsintBridge {
                             else -> ProbeFailure.HTTP_ERROR
                         }
                         issues += SiteIssue(
-                            site = displaySite(iss.optString("site", "Unknown")),
-                            profileUrl = iss.optString("profileUrl", ""),
+                            site = issueSite,
+                            profileUrl = issueUrl,
                             reason = reason,
                             detail = iss.optString("detail", "")
                         )
@@ -284,14 +353,31 @@ object PythonOsintBridge {
             .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
             .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
 
+        val resolvedSites = answeredSites +
+            dedupedHits.map { canonicalSiteKey(it.site) } +
+            dedupedHits.map { canonicalUrlHostKey(it.profileUrl) } +
+            discarded.map { canonicalSiteKey(it) } +
+            controlDiscarded.map { canonicalSiteKey(it) }
+        val resolvedKeys = answeredKeys +
+            dedupedHits.mapNotNull { SiteKey.of(it.profileUrl).takeIf(String::isNotEmpty) }
+        val filteredIssues = issues
+            .filterNot { iss ->
+                canonicalSiteKey(iss.site) in resolvedSites ||
+                    canonicalUrlHostKey(iss.profileUrl) in resolvedSites ||
+                    SiteKey.of(iss.profileUrl).let { k -> k.isNotEmpty() && k in resolvedKeys }
+            }
+            .distinctBy { canonicalSiteKey(it.site).ifEmpty { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } } }
+
         return UsernameScanOutcome(
             sitesChecked = totalChecked,
             confirmed = dedupedHits,
             datasetSizes = datasetCounts,
-            unreachable = issues.size,
+            unreachable = filteredIssues.size,
             discarded = (discarded + controlDiscarded).distinct(),
             namesChecked = listOf(username),
-            issues = issues.distinctBy { it.site.lowercase() }
+            issues = filteredIssues,
+            answeredSites = resolvedSites.filter { it.isNotEmpty() }.toSet(),
+            answeredKeys = resolvedKeys
         )
     }
 
@@ -319,7 +405,7 @@ object PythonOsintBridge {
                             OsintDatasets.evaluate(
                                 probe,
                                 HitVerifier.randomUsername(),
-                                timeoutMs = 10_000
+                                timeoutMs = 6_000
                             ).verdict == ProbeVerdict.FOUND
                         }.getOrDefault(false)
                     }
@@ -371,20 +457,40 @@ object PythonOsintBridge {
         native: UsernameScanOutcome,
         upstream: UsernameScanOutcome
     ): UsernameScanOutcome {
-        val issues = (native.issues + upstream.issues).distinctBy { it.site.lowercase() }
+        val confirmed = (native.confirmed + upstream.confirmed)
+            .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
+            .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
+        val allDiscarded = (native.discarded + upstream.discarded).distinct()
+        val resolvedSites = native.answeredSites +
+            upstream.answeredSites +
+            confirmed.map { canonicalSiteKey(it.site) } +
+            confirmed.map { canonicalUrlHostKey(it.profileUrl) } +
+            allDiscarded.map { canonicalSiteKey(it) }
+        val resolvedKeys = native.answeredKeys +
+            upstream.answeredKeys +
+            confirmed.mapNotNull { SiteKey.of(it.profileUrl).takeIf(String::isNotEmpty) }
+
+        val issues = (native.issues + upstream.issues)
+            .filterNot { iss ->
+                OsintDatasets.isDeadOrBlockedSite(iss.site, iss.profileUrl) ||
+                    canonicalSiteKey(iss.site) in resolvedSites ||
+                    canonicalUrlHostKey(iss.profileUrl) in resolvedSites ||
+                    SiteKey.of(iss.profileUrl).let { k -> k.isNotEmpty() && k in resolvedKeys }
+            }
+            .distinctBy { canonicalSiteKey(it.site).ifEmpty { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } } }
         val datasets = (native.datasetSizes.keys + upstream.datasetSizes.keys).associateWith { key ->
             (native.datasetSizes[key] ?: 0) + (upstream.datasetSizes[key] ?: 0)
         }
         return UsernameScanOutcome(
             sitesChecked = native.sitesChecked + upstream.sitesChecked,
-            confirmed = (native.confirmed + upstream.confirmed)
-                .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
-                .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() })),
+            confirmed = confirmed,
             datasetSizes = datasets,
             unreachable = issues.size,
-            discarded = (native.discarded + upstream.discarded).distinct(),
+            discarded = allDiscarded,
             namesChecked = (native.namesChecked + upstream.namesChecked).distinct(),
-            issues = issues
+            issues = issues,
+            answeredSites = resolvedSites.filter { it.isNotEmpty() }.toSet(),
+            answeredKeys = resolvedKeys
         )
     }
 }

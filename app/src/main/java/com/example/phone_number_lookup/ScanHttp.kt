@@ -1,33 +1,96 @@
 package com.example.phone_number_lookup
 
+import android.content.Context
+import okhttp3.CipherSuite
+import okhttp3.ConnectionPool
+import okhttp3.ConnectionSpec
+import okhttp3.Dispatcher
+import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.TlsVersion
+import okhttp3.brotli.BrotliInterceptor
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.io.Reader
-import java.net.HttpURLConnection
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
+import javax.net.ssl.SSLException
 
 data class HttpResponse(
     val code: Int,
     val body: String,
     val finalUrl: String = "",
-    val isNetworkError: Boolean = (code == -1)
+    val isNetworkError: Boolean = (code == -1),
+    val responseHeaders: Map<String, String> = emptyMap(),
+    val cookies: Map<String, String> = emptyMap(),
+    val errorKind: String = ""
 ) {
     val isOk: Boolean get() = code in 200..299
 }
 
 typealias ScanResponse = HttpResponse
 
+data class BrowserProfile(
+    val userAgent: String,
+    val secChUa: String?,
+    val secChUaMobile: String?,
+    val secChUaPlatform: String?
+)
+
 object ScanHttp {
 
-    val USER_AGENTS = listOf(
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1",
-        "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    val BROWSER_PROFILES = listOf(
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            secChUa = "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+            secChUaMobile = "?1",
+            secChUaPlatform = "\"Android\""
+        ),
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            secChUa = "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+            secChUaMobile = "?0",
+            secChUaPlatform = "\"Windows\""
+        ),
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            secChUa = "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+            secChUaMobile = "?0",
+            secChUaPlatform = "\"macOS\""
+        ),
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+            secChUa = null,
+            secChUaMobile = null,
+            secChUaPlatform = null
+        ),
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            secChUa = "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+            secChUaMobile = "?1",
+            secChUaPlatform = "\"Android\""
+        )
     )
+
+    private val LINUX_DESKTOP_PROFILE = BrowserProfile(
+        userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        secChUa = "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"126\", \"Google Chrome\";v=\"126\"",
+        secChUaMobile = "?0",
+        secChUaPlatform = "\"Linux\""
+    )
+
+    val USER_AGENTS: List<String> = BROWSER_PROFILES.map { it.userAgent }
 
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -35,6 +98,86 @@ object ScanHttp {
     const val DEFAULT_UA = USER_AGENT
 
     private const val MAX_REDIRECTS = 5
+    private const val DEAD_HOST_TTL_MS = 120_000L
+
+    /** Short-lived cache of remote hosts that failed DNS resolution or TLS handshakes. */
+    private val deadHostCache = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    /**
+     * Chrome's modern TLS 1.3 + TLS 1.2 cipher suite order so WAFs (Cloudflare, Akamai, DataDome)
+     * see a browser-grade BoringSSL TLS handshake and HTTP/2 ALPN negotiation.
+     */
+    private val CHROME_TLS_SPEC: ConnectionSpec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+        .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
+        .cipherSuites(
+            CipherSuite.TLS_AES_128_GCM_SHA256,
+            CipherSuite.TLS_AES_256_GCM_SHA384,
+            CipherSuite.TLS_CHACHA20_POLY1305_SHA256,
+            CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+            CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+            CipherSuite.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+            CipherSuite.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+            CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
+            CipherSuite.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
+            CipherSuite.TLS_RSA_WITH_AES_128_GCM_SHA256,
+            CipherSuite.TLS_RSA_WITH_AES_256_GCM_SHA384,
+            CipherSuite.TLS_RSA_WITH_AES_128_CBC_SHA,
+            CipherSuite.TLS_RSA_WITH_AES_256_CBC_SHA
+        )
+        .build()
+
+    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectionSpecs(listOf(CHROME_TLS_SPEC, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
+        .addInterceptor(BrotliInterceptor)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 6
+            }
+        )
+        .build()
+
+    @Suppress("UNUSED_PARAMETER")
+    fun init(context: Context) {
+        clearDeadHostCache()
+    }
+
+    internal fun clearDeadHostCache() {
+        deadHostCache.clear()
+    }
+
+    private fun resolveProfile(explicitUa: String?): BrowserProfile {
+        if (explicitUa.isNullOrBlank()) return BROWSER_PROFILES.random()
+        BROWSER_PROFILES.firstOrNull { it.userAgent == explicitUa }?.let { return it }
+        if ("Chrome/" !in explicitUa) {
+            return BrowserProfile(
+                userAgent = explicitUa,
+                secChUa = null,
+                secChUaMobile = null,
+                secChUaPlatform = null
+            )
+        }
+        if ("X11; Linux" in explicitUa) {
+            return LINUX_DESKTOP_PROFILE.copy(userAgent = explicitUa)
+        }
+        if ("Windows" in explicitUa) {
+            return BROWSER_PROFILES[1].copy(userAgent = explicitUa)
+        }
+        if ("Macintosh" in explicitUa) {
+            return BROWSER_PROFILES[2].copy(userAgent = explicitUa)
+        }
+        if ("iPhone" in explicitUa || "iPad" in explicitUa) {
+            return BROWSER_PROFILES[3].copy(userAgent = explicitUa)
+        }
+        return BROWSER_PROFILES[0].copy(userAgent = explicitUa)
+    }
 
     fun get(
         url: String,
@@ -79,64 +222,194 @@ object ScanHttp {
         var currentUrl = url
         var currentMethod = method.uppercase()
         var currentBody = body
-
-        for (hop in 0..MAX_REDIRECTS) {
-            var connection: HttpURLConnection? = null
-            try {
-                val targetUrl = URL(currentUrl)
-                connection = (targetUrl.openConnection() as HttpURLConnection).apply {
-                    requestMethod = currentMethod
-                    instanceFollowRedirects = false
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", headers["User-Agent"] ?: USER_AGENTS.random())
-                    setRequestProperty(
-                        "Accept",
-                        "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7"
-                    )
-                    setRequestProperty("Accept-Language", "en-GB,en-US;q=0.9,en;q=0.8")
-                    headers.forEach { (key, value) -> setRequestProperty(key, value) }
-                }
-
-                if (currentBody != null && currentMethod == "POST") {
-                    connection.doOutput = true
-                    OutputStreamWriter(connection.outputStream, "UTF-8").use { writer ->
-                        writer.write(currentBody)
-                    }
-                }
-
-                val code = connection.responseCode
-                if (code in setOf(301, 302, 303, 307, 308) && hop < MAX_REDIRECTS) {
-                    val location = connection.getHeaderField("Location")
-                    if (!location.isNullOrBlank()) {
-                        currentUrl = URL(targetUrl, location).toString()
-                        if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
-                            currentMethod = "GET"
-                            currentBody = null
-                        }
-                        connection.disconnect()
-                        continue
-                    }
-                }
-
-                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                val text = stream?.let {
-                    BufferedReader(InputStreamReader(it, "UTF-8")).use { reader ->
-                        readCapped(reader, maxBodyChars)
-                    }
-                } ?: ""
-                val resolvedUrl = connection.url?.toString()?.takeIf { it.isNotBlank() } ?: currentUrl
-                return HttpResponse(code, text, resolvedUrl)
-            } catch (_: Exception) {
-                return HttpResponse(-1, "", currentUrl)
-            } finally {
-                try {
-                    connection?.disconnect()
-                } catch (_: Exception) {
+        val cookieJar = LinkedHashMap<String, String>()
+        headers.entries.firstOrNull { it.key.equals("Cookie", ignoreCase = true) }?.value
+            ?.split(';')
+            ?.forEach { pair ->
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    cookieJar[pair.substring(0, eq).trim()] = pair.substring(eq + 1).trim()
                 }
             }
+
+        val explicitUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        val profile = resolveProfile(explicitUa)
+
+        // Cap TCP/TLS handshake timeout so dead IPs fail fast instead of stalling for full read timeout
+        val connectTimeoutMs = minOf(timeoutMs, 4_000).coerceAtLeast(1_000)
+        val readTimeoutMs = timeoutMs.coerceAtLeast(1_000)
+        val client = okHttpClient.newBuilder()
+            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+
+        for (hop in 0..MAX_REDIRECTS) {
+            val targetUrl = try {
+                URL(currentUrl)
+            } catch (_: Exception) {
+                return HttpResponse(-1, "", currentUrl, errorKind = "INVALID_URL")
+            }
+
+            val host = targetUrl.host?.lowercase().orEmpty()
+            val isLocalHost = host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2"
+            if (!isLocalHost && host.isNotEmpty()) {
+                val cachedDead = deadHostCache[host]
+                if (cachedDead != null) {
+                    if (System.currentTimeMillis() - cachedDead.first < DEAD_HOST_TTL_MS) {
+                        return HttpResponse(-1, "", currentUrl, errorKind = cachedDead.second)
+                    } else {
+                        deadHostCache.remove(host)
+                    }
+                }
+            }
+
+            try {
+                val callerAccept = headers.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
+                val acceptHeader = callerAccept
+                    ?: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,application/json;q=0.8,*/*;q=0.7"
+                val isApiRequest = acceptHeader.startsWith("application/json", ignoreCase = true) ||
+                    acceptHeader.contains("vnd.github", ignoreCase = true) ||
+                    currentMethod == "POST"
+
+                val headerMap = LinkedHashMap<String, String>()
+                headerMap["User-Agent"] = profile.userAgent
+                headerMap["Accept"] = acceptHeader
+                headerMap["Accept-Language"] = "en-GB,en-US;q=0.9,en;q=0.8"
+
+                // Pair User-Agent with matching Sec-CH-UA client hints and Sec-Fetch-* metadata
+                if (profile.secChUa != null) {
+                    headerMap["Sec-CH-UA"] = profile.secChUa
+                }
+                if (profile.secChUaMobile != null) {
+                    headerMap["Sec-CH-UA-Mobile"] = profile.secChUaMobile
+                }
+                if (profile.secChUaPlatform != null) {
+                    headerMap["Sec-CH-UA-Platform"] = profile.secChUaPlatform
+                }
+
+                if (isApiRequest) {
+                    headerMap["Sec-Fetch-Dest"] = "empty"
+                    headerMap["Sec-Fetch-Mode"] = "cors"
+                    headerMap["Sec-Fetch-Site"] = "same-origin"
+                } else {
+                    headerMap["Upgrade-Insecure-Requests"] = "1"
+                    headerMap["Sec-Fetch-Dest"] = "document"
+                    headerMap["Sec-Fetch-Mode"] = "navigate"
+                    headerMap["Sec-Fetch-Site"] = "none"
+                    headerMap["Sec-Fetch-User"] = "?1"
+                }
+
+                headers.forEach { (key, value) ->
+                    if (!key.equals("Cookie", ignoreCase = true)) {
+                        // Replace case-insensitively so caller headers win cleanly
+                        val existingKey = headerMap.keys.firstOrNull { it.equals(key, ignoreCase = true) }
+                        if (existingKey != null && existingKey != key) {
+                            headerMap.remove(existingKey)
+                        }
+                        headerMap[key] = value
+                    }
+                }
+
+                if (cookieJar.isNotEmpty()) {
+                    headerMap["Cookie"] = cookieJar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                }
+
+                val contentTypeHeader = headerMap.entries
+                    .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                    ?.value ?: "application/json; charset=utf-8"
+
+                val reqBody = when {
+                    currentMethod == "POST" -> (currentBody ?: "").toRequestBody(contentTypeHeader.toMediaTypeOrNull())
+                    else -> null
+                }
+
+                val okHeaders = Headers.Builder().apply {
+                    headerMap.forEach { (k, v) ->
+                        runCatching { set(k, v) }
+                    }
+                }.build()
+
+                val request = Request.Builder()
+                    .url(targetUrl)
+                    .headers(okHeaders)
+                    .method(currentMethod, reqBody)
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    val code = response.code
+                    val flatHeaders = LinkedHashMap<String, String>()
+                    val rawHeaders = response.headers
+                    for (i in 0 until rawHeaders.size) {
+                        val name = rawHeaders.name(i)
+                        val value = rawHeaders.value(i)
+                        flatHeaders[name.lowercase()] = value
+                        if (name.equals("Set-Cookie", ignoreCase = true)) {
+                            val firstPart = value.substringBefore(';')
+                            val eq = firstPart.indexOf('=')
+                            if (eq > 0) {
+                                val cName = firstPart.substring(0, eq).trim()
+                                val cVal = firstPart.substring(eq + 1).trim()
+                                if (cName.isNotBlank()) cookieJar[cName] = cVal
+                            }
+                        }
+                    }
+
+                    if (code in setOf(301, 302, 303, 307, 308) && hop < MAX_REDIRECTS) {
+                        val location = response.header("Location")
+                        if (!location.isNullOrBlank()) {
+                            currentUrl = URL(targetUrl, location).toString()
+                            if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
+                                currentMethod = "GET"
+                                currentBody = null
+                            }
+                            return@use null
+                        }
+                    }
+
+                    val bodyStream = response.body?.byteStream()
+                    val contentEncoding = response.header("Content-Encoding")?.lowercase().orEmpty()
+                    val decodedStream = when {
+                        bodyStream == null -> null
+                        contentEncoding == "gzip" -> runCatching { GZIPInputStream(bodyStream) }.getOrDefault(bodyStream)
+                        contentEncoding == "deflate" -> runCatching { InflaterInputStream(bodyStream) }.getOrDefault(bodyStream)
+                        else -> bodyStream
+                    }
+
+                    val text = decodedStream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader ->
+                            readCapped(reader, maxBodyChars)
+                        }
+                    } ?: ""
+
+                    val resolvedUrl = response.request.url.toString().takeIf { it.isNotBlank() } ?: currentUrl
+                    return HttpResponse(
+                        code = code,
+                        body = text,
+                        finalUrl = resolvedUrl,
+                        responseHeaders = flatHeaders,
+                        cookies = cookieJar.toMap()
+                    )
+                }
+            } catch (e: UnknownHostException) {
+                if (!isLocalHost && host.isNotEmpty()) {
+                    deadHostCache[host] = System.currentTimeMillis() to "DNS"
+                }
+                return HttpResponse(-1, "", currentUrl, errorKind = "DNS")
+            } catch (e: SSLException) {
+                if (!isLocalHost && host.isNotEmpty()) {
+                    deadHostCache[host] = System.currentTimeMillis() to "TLS"
+                }
+                return HttpResponse(-1, "", currentUrl, errorKind = "TLS")
+            } catch (e: ConnectException) {
+                return HttpResponse(-1, "", currentUrl, errorKind = "REFUSED")
+            } catch (e: SocketTimeoutException) {
+                return HttpResponse(-1, "", currentUrl, errorKind = "TIMEOUT")
+            } catch (_: Exception) {
+                return HttpResponse(-1, "", currentUrl, errorKind = "NETWORK")
+            }
         }
-        return HttpResponse(-1, "", currentUrl)
+        return HttpResponse(-1, "", currentUrl, errorKind = "TOO_MANY_REDIRECTS")
     }
 
     const val DEFAULT_MAX_BODY_CHARS = 512_000

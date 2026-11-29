@@ -237,10 +237,19 @@ def sherlock(
 
         # Record URL of main site
 
-        # A user agent is needed because some sites don't return the correct
-        # information since they think that we are bots (Which we actually are...)
+        # Pair Chrome User-Agent with matching Sec-CH-UA and Sec-Fetch-* browser headers
         headers = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:129.0) Gecko/20100101 Firefox/129.0",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
+            "Sec-CH-UA": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+            "Sec-CH-UA-Mobile": "?0",
+            "Sec-CH-UA-Platform": '"Windows"',
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
         }
 
         if "headers" in net_info:
@@ -273,7 +282,7 @@ def sherlock(
                 if request_method == "GET":
                     request = session.get
                 elif request_method == "HEAD":
-                    request = session.head
+                    request = session.get
                 elif request_method == "POST":
                     request = session.post
                 elif request_method == "PUT":
@@ -293,16 +302,8 @@ def sherlock(
                 url_probe = interpolate_string(url_probe, username)
 
             if request is None:
-                if net_info["errorType"] == "status_code":
-                    # In most cases when we are detecting by status code,
-                    # it is not necessary to get the entire body:  we can
-                    # detect fine with just the HEAD response.
-                    request = session.head
-                else:
-                    # Either this detect method needs the content associated
-                    # with the GET response, or this specific website will
-                    # not respond properly unless we request the whole page.
-                    request = session.get
+                # Always use GET instead of HEAD: many WAFs (Cloudflare/Akamai) block HEAD with 403.
+                request = session.get
 
             if net_info["errorType"] == "response_url":
                 # Site forwards request to a different URL if username not

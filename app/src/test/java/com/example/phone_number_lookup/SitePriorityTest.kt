@@ -36,6 +36,14 @@ class SitePriorityTest {
     }
 
     @Test
+    fun selfHostedClonesAreNotPromoted() {
+        assertEquals(null, SitePriority.topRank("gitlab.genealogy.net"))
+        assertEquals(null, SitePriority.topRank("Mastodon-social_tchncs"))
+        assertTrue(SitePriority.topRank("mastodon.social") != null)
+        assertTrue(SitePriority.topRank("gitlab.com") != null)
+    }
+
+    @Test
     fun unknownSitesAreOrderedByCategory() {
         val sites = listOf(
             probe("Zeta", "archived"), probe("Beta", "xx NSFW"), probe("Gamma", "misc"),

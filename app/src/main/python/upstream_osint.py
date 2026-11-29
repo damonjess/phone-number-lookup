@@ -22,13 +22,71 @@ TOOKIE_DIR = os.path.join(VENDOR, "tookie_osint")
 BLACKBIRD_EMAIL_URL = "https://raw.githubusercontent.com/p1ngul1n0/blackbird/main/data/email-data.json"
 MAX_EMAIL_DATASET_BYTES = 8 * 1024 * 1024
 
+DEAD_OR_BLOCKED_DOMAINS = (
+    "aminoapps.com",
+    "blip.fm",
+    "forum.3dnews.ru",
+    "3dnews.ru",
+    "chaos.social",
+    "bitcoinforum.com",
+    "keakr.com",
+    "motherless.com",
+    "mapify.travel",
+    "ogu.gg",
+    "pocketstars.com",
+    "hubpages.com",
+    "ask.fm",
+    "vine.co",
+    "periscope.tv",
+    "pscp.tv",
+    "myspace.com",
+    "fotolog.com",
+    "weheartit.com",
+    "tinychat.com",
+    "ello.co",
+    "smashcast.tv",
+    "mixer.com",
+    "angel.co",
+    "voat.co",
+    "gab.com",
+    "icq.com",
+    "cohost.org",
+    "post.news",
+    "raidforums.com",
+    "breached.vc",
+    "cafemom.com",
+    "virgool.io",
+    "8tracks.com",
+    "authorstream.com",
+    "babyblog.ru",
+    "bodyspace.bodybuilding.com",
+    "buymeacoff.ee",
+    "colourlovers.com",
+    "dating.ru",
+    "irc-galleria.net",
+    "lushstories.com",
+    "parler.com",
+    "taringa.net",
+)
 
-def _json_result(sites_checked=0, hits=None, issues=None, error=None):
+
+def _is_dead_site(name: str, url: str) -> bool:
+    lower_name = str(name or "").lower().strip()
+    lower_url = str(url or "").lower()
+    for dead in DEAD_OR_BLOCKED_DOMAINS:
+        base = dead.split(".")[0]
+        if dead in lower_url or lower_name == dead or lower_name == base:
+            return True
+    return False
+
+
+def _json_result(sites_checked=0, hits=None, issues=None, error=None, answered=None):
     return {
         "sitesChecked": int(sites_checked or 0),
         "hits": hits or [],
         "discarded": [],
         "issues": issues or [],
+        "answered": answered or [],
         **({"error": str(error)} if error else {}),
     }
 
@@ -90,23 +148,38 @@ def run_sherlock_python(username, max_sites=150):
                 pass
 
         sites_obj = SitesInformation(data_file_path=os.path.join(SHERLOCK_DIR, "resources", "data.json"))
-        sites = {site.name: site.information for site in sites_obj}
+        sites = {
+            site.name: site.information
+            for site in sites_obj
+            if not _is_dead_site(site.name, site.information.get("urlProbe") or site.information.get("url") or "")
+        }
         if max_sites and int(max_sites) > 0:
             sites = dict(list(sites.items())[:int(max_sites)])
-        raw = sherlock(username=username, site_data=sites, query_notify=SilentNotify(), timeout=15)
-        hits, issues = [], []
+        raw = sherlock(username=username, site_data=sites, query_notify=SilentNotify(), timeout=6)
+        hits, issues, answered = [], [], []
         for name, info in raw.items():
             status = info.get("status")
+            qstatus = getattr(status, "status", None)
             code = info.get("http_status") or 0
             url = info.get("url_user") or ""
-            if getattr(status, "status", None) == QueryStatus.CLAIMED:
+            if qstatus == QueryStatus.CLAIMED:
+                answered.extend([name, url])
                 hits.append({"site": name, "category": "social", "source": "Python: Sherlock upstream",
                              "profileUrl": url, "statusCode": int(code or 200),
                              "evidence": "Sherlock upstream reported a claimed username"})
-            elif code and int(code) not in (404, 410):
-                issues.append({"site": name, "profileUrl": url, "code": int(code),
-                               "detail": "Upstream Sherlock could not confirm this site"})
-        return json.dumps(_json_result(len(sites), hits, issues))
+            elif qstatus == QueryStatus.AVAILABLE:
+                answered.extend([name, url])
+            elif qstatus == QueryStatus.WAF:
+                issues.append({"site": name, "profileUrl": url, "code": 403,
+                               "detail": "Blocked by WAF during Sherlock probe"})
+            elif qstatus == QueryStatus.UNKNOWN:
+                numeric_code = int(code) if str(code).isdigit() else 0
+                if numeric_code in (404, 410):
+                    answered.extend([name, url])
+                else:
+                    issues.append({"site": name, "profileUrl": url, "code": numeric_code,
+                                   "detail": "Upstream Sherlock could not confirm this site"})
+        return json.dumps(_json_result(len(sites), hits, issues, answered=answered))
     except Exception as exc:
         return json.dumps(_json_result(error="Sherlock upstream failed: " + str(exc)))
 
@@ -127,7 +200,7 @@ def _blackbird_config(is_email, target, max_sites):
     config.LOG_PATH = os.path.join(tempfile.gettempdir(), "blackbird.log")
     config.console = Console(file=io.StringIO(), force_terminal=False, no_color=True)
     config.max_concurrent_requests = 16
-    config.timeout = 15
+    config.timeout = 7
     config.proxy = None
     config.verbose = False
     config.filter = None
@@ -137,7 +210,7 @@ def _blackbird_config(is_email, target, max_sites):
     config.aiModel = None
     config.currentUser = target if not is_email else None
     config.currentEmail = target if is_email else None
-    config.userAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125 Mobile Safari/537.36"
+    config.userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     config.instagram_session_id = None
     config.api_url = None
     config.dateRaw = "mobile"
@@ -147,10 +220,16 @@ def _blackbird_config(is_email, target, max_sites):
     config._mobile_dataset_path = None
     config._mobile_email_dataset_path = config.EMAIL_LIST_PATH if is_email and config.EMAIL_LIST_PATH != os.path.join(data_dir, "email-data.json") else None
 
-    if not is_email and max_sites and int(max_sites) > 0:
+    if not is_email:
         with open(config.USERNAME_LIST_PATH, "r", encoding="utf-8") as f:
             dataset = json.load(f)
-        dataset["sites"] = dataset.get("sites", [])[:int(max_sites)]
+        live_sites = [
+            s for s in dataset.get("sites", [])
+            if not _is_dead_site(s.get("name", ""), s.get("uri_check", ""))
+        ]
+        if max_sites and int(max_sites) > 0:
+            live_sites = live_sites[:int(max_sites)]
+        dataset["sites"] = live_sites
         fd, data_path = tempfile.mkstemp(prefix="wmn-mobile-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(dataset, f)
@@ -337,11 +416,14 @@ def run_tookie_python(username, max_sites=150):
         _clear_cli_modules()
         sys.path.insert(0, TOOKIE_DIR)
         from modules.modules import load_sites, load_user_agents, scan_site
-        sites = load_sites()
+        sites = [
+            e for e in load_sites()
+            if not _is_dead_site("", e.get("site", ""))
+        ]
         if max_sites and int(max_sites) > 0:
             sites = sites[:int(max_sites)]
         agents = load_user_agents(os.path.join(TOOKIE_DIR, "sites", "headers.txt"))
-        hits, issues = [], []
+        hits, issues, answered = [], [], []
         with contextlib.redirect_stdout(io.StringIO()):
             with ThreadPoolExecutor(max_workers=12) as pool:
                 filtered_sites = [
@@ -358,15 +440,18 @@ def run_tookie_python(username, max_sites=150):
                         continue
                     if result and result.get("found"):
                         url = result.get("url") or ""
+                        answered.extend([entry.get("site", "Unknown"), url])
                         hits.append({"site": entry.get("site", "Unknown"), "category": "social",
                                      "source": "Python: Tookie-OSINT upstream", "profileUrl": url,
                                      "statusCode": int(result.get("status") or 200),
                                      "evidence": "Tookie upstream scan_site confirmed the profile"})
+                    elif result and result.get("status"):
+                        answered.extend([entry.get("site", "Unknown"), result.get("url") or ""])
                     elif result and not result.get("status"):
                         issues.append({"site": entry.get("site", "Unknown"),
                                        "profileUrl": result.get("url", ""), "code": 0,
                                        "detail": "Tookie upstream could not reach this site"})
-        return json.dumps(_json_result(len(sites), hits, issues))
+        return json.dumps(_json_result(len(sites), hits, issues, answered=answered))
     except Exception as exc:
         return json.dumps(_json_result(error="Tookie upstream failed: " + str(exc)))
 

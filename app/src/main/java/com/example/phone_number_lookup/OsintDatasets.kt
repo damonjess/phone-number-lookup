@@ -27,7 +27,13 @@ data class SiteProbe(
     val foundStrings: List<String>,
     val missingCodes: Set<Int>,
     val missingStrings: List<String>,
-    val missingUrls: List<String>
+    val missingUrls: List<String>,
+    /**
+     * A username the dataset authors say exists on this site (WhatsMyName `known`, Sherlock
+     * `username_claimed`, Maigret `usernameClaimed`). Used as a positive control so an unclear
+     * answer can be settled with evidence instead of guessed.
+     */
+    val knownAccount: String? = null
 )
 
 enum class ProbeVerdict { FOUND, NOT_FOUND, UNKNOWN }
@@ -116,7 +122,18 @@ object OsintDatasets {
         "raidforums.com",
         "breached.vc",
         "cafemom.com",
-        "virgool.io"
+        "virgool.io",
+        "8tracks.com",
+        "authorstream.com",
+        "babyblog.ru",
+        "bodyspace.bodybuilding.com",
+        "buymeacoff.ee",
+        "colourlovers.com",
+        "dating.ru",
+        "irc-galleria.net",
+        "lushstories.com",
+        "parler.com",
+        "taringa.net"
     )
 
     fun isDeadOrBlockedSite(
@@ -161,13 +178,13 @@ object OsintDatasets {
             category = "hobby",
             source = SRC_CURATED,
             method = "GET",
-            urlTemplate = "https://letterboxd.com/{account}/",
+            urlTemplate = "https://letterboxd.com/{account}/rss/",
             accountMode = AccountMode.RAW,
             profileTemplate = "https://letterboxd.com/{account}/",
-            headers = emptyMap(),
+            headers = mapOf("Accept" to "application/rss+xml,application/xml"),
             bodyTemplate = null,
             foundCodes = setOf(200),
-            foundStrings = listOf("letterboxd.com/{account}"),
+            foundStrings = listOf("<rss"),
             missingCodes = setOf(404),
             missingStrings = listOf("Sorry, we can’t find the page", "Letterboxd - Not Found"),
             missingUrls = emptyList()
@@ -500,12 +517,14 @@ object OsintDatasets {
             urlTemplate = "https://www.behance.net/{account}",
             accountMode = AccountMode.RAW,
             profileTemplate = "https://www.behance.net/{account}",
-            headers = emptyMap(),
+            headers = mapOf(
+                "Cookie" to "ilo0=true; bcp=e1000000-0000-4000-8000-000000000001"
+            ),
             bodyTemplate = null,
             foundCodes = setOf(200),
-            foundStrings = listOf("behance.net/{account}"),
+            foundStrings = listOf("behance.net/{account}", "\"entityOwners\":[{\"username"),
             missingCodes = setOf(404),
-            missingStrings = listOf("Oops! We can’t find that page"),
+            missingStrings = listOf("Oops! We can’t find that page", "\"entityOwners\":[]"),
             missingUrls = emptyList()
         ),
         SiteProbe(
@@ -655,8 +674,13 @@ object OsintDatasets {
         }
 
         if (response.isNetworkError) {
+            val detail = if (response.errorKind.isNotBlank()) {
+                "Network error or timeout (${response.errorKind})"
+            } else {
+                "Network error or timeout"
+            }
             return ProbeResult(
-                probe, ProbeVerdict.UNKNOWN, profileUrl, -1, evidence = "Network error or timeout",
+                probe, ProbeVerdict.UNKNOWN, profileUrl, -1, evidence = detail,
                 failure = ProbeFailure.NETWORK
             )
         }
@@ -697,15 +721,16 @@ object OsintDatasets {
 
         val found = codeMatches && stringMatches
         val pageTitle = extractPageTitle(text)
-        val isFalsePositive = found && isFalsePositiveProfilePage(probe.name, account, finalUrl, pageTitle, text)
+        val isFalsePositive = response.isOk && isFalsePositiveProfilePage(probe.name, account, finalUrl, pageTitle, text)
+        val isSoftNotFound = !found && response.isOk && isSoft404Response(url, finalUrl, account, target, text, resolvedFoundStrings)
 
         val verdict = when {
-            isFalsePositive -> ProbeVerdict.NOT_FOUND
+            isFalsePositive || isSoftNotFound -> ProbeVerdict.NOT_FOUND
             found -> ProbeVerdict.FOUND
             else -> ProbeVerdict.UNKNOWN
         }
         val evidence = when {
-            isFalsePositive -> "Filtered out: soft-404 / homepage redirect detected"
+            isFalsePositive || isSoftNotFound -> "Filtered out: soft-404 / homepage redirect detected"
             found && resolvedFoundStrings.isNotEmpty() -> "Matched a site-specific positive marker"
             found && hasFoundSignals -> "Matched expected HTTP ${response.code} status"
             found -> "HTTP ${response.code} response; this site has no positive marker"
@@ -718,6 +743,53 @@ object OsintDatasets {
             null
         }
         return ProbeResult(probe, verdict, profileUrl, response.code, finalUrl, evidence, failure)
+    }
+
+    private val SOFT_404_MARKERS = listOf(
+        "page not found",
+        "user not found",
+        "profile not found",
+        "account not found",
+        "member not found",
+        "channel not found",
+        "doesn't exist",
+        "does not exist",
+        "isn't available",
+        "is not available",
+        "404 not found",
+        "error 404",
+        "no such user",
+        "couldn't find this",
+        "could not be found"
+    )
+
+    private fun isSoft404Response(
+        requestUrl: String,
+        finalUrl: String,
+        account: String,
+        target: String,
+        body: String,
+        resolvedFoundStrings: List<String>
+    ): Boolean {
+        // 1. Redirected away from the requested username path (e.g. to /login, /404, /error, /home)
+        if (finalUrl.isNotBlank() &&
+            requestUrl.contains(target, ignoreCase = true) &&
+            !finalUrl.contains(account, ignoreCase = true) &&
+            !finalUrl.contains(target, ignoreCase = true)
+        ) {
+            return true
+        }
+        // 2. JSON API endpoint returned 200 OK without matching the required positive marker
+        val trimmed = body.trimStart()
+        if (resolvedFoundStrings.isNotEmpty() && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+            return true
+        }
+        // 3. Standard soft-404 phrases in the body
+        val sample = body.take(30_000).lowercase()
+        if (SOFT_404_MARKERS.any { it in sample }) {
+            return true
+        }
+        return false
     }
 
     suspend fun findUsernameProbe(
@@ -786,7 +858,10 @@ object OsintDatasets {
                     fromSherlock +
                     fromTookie,
                 byProfile = true
-            ).filterNot { isDeadOrBlockedSite(it.name, it.urlTemplate, it.profileTemplate) }
+            ).filterNot {
+                isDeadOrBlockedSite(it.name, it.urlTemplate, it.profileTemplate) ||
+                    (it.source != SRC_CURATED && it.name.trim().lowercase() in setOf("twitter", "twitter.com", "x", "x.com"))
+            }
             if (fromWmn.isNotEmpty() && fromSherlock.isNotEmpty()) {
                 cachedUsername = deduped
             }
@@ -861,7 +936,8 @@ object OsintDatasets {
                         missingStrings = listOfNotNull(
                             s.optString("m_string", "").cleanSignal()
                         ),
-                        missingUrls = emptyList()
+                        missingUrls = emptyList(),
+                        knownAccount = s.optJSONArray("known")?.optString(0)?.cleanSignal()
                     )
                 )
             }
@@ -919,7 +995,8 @@ object OsintDatasets {
                         foundStrings = presence,
                         missingCodes = setOf(404, 410),
                         missingStrings = absence,
-                        missingUrls = s.optStringList("errorUrl")
+                        missingUrls = s.optStringList("errorUrl"),
+                        knownAccount = s.optString("usernameClaimed", "").cleanSignal()
                     )
                 )
             }
@@ -1018,7 +1095,8 @@ object OsintDatasets {
                         foundStrings = emptyList(),
                         missingCodes = errorCodes,
                         missingStrings = errorMsgs,
-                        missingUrls = errorUrls
+                        missingUrls = errorUrls,
+                        knownAccount = s.optString("username_claimed", "").cleanSignal()
                     )
                 )
             }

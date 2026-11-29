@@ -30,6 +30,9 @@ object ResilientProbe {
 
         return when (first.failure) {
             ProbeFailure.NETWORK -> {
+                if (first.evidence.contains("(DNS)") || first.evidence.contains("(TLS)")) {
+                    return first
+                }
                 pause(500)
                 call(probe, account, timeoutMs + timeoutMs / 2)
             }

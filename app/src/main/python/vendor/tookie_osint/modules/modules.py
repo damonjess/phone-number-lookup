@@ -259,6 +259,47 @@ _CONTROL_USER = "zq" + "".join(
 )
 _CONTROL_CACHE = {}
 _CONTROL_LOCK = threading.Lock()
+_THREAD_LOCAL = threading.local()
+
+_PAIRED_BROWSER_HEADERS = [
+    {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
+        "Sec-CH-UA": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+        "Sec-CH-UA-Mobile": "?1",
+        "Sec-CH-UA-Platform": '"Android"',
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+    },
+    {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-GB,en-US;q=0.9,en;q=0.8",
+        "Sec-CH-UA": '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+        "Sec-CH-UA-Mobile": "?0",
+        "Sec-CH-UA-Platform": '"Windows"',
+        "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+    },
+]
+
+
+def _get_session():
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=0)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        _THREAD_LOCAL.session = sess
+    return sess
 
 
 def control_response(site, headers):
@@ -268,7 +309,7 @@ def control_response(site, headers):
         if site in _CONTROL_CACHE:
             return _CONTROL_CACHE[site]
     try:
-        control = requests.get(site + _CONTROL_USER, headers=headers, timeout=10)
+        control = _get_session().get(site + _CONTROL_USER, headers=headers, timeout=(3.5, 6.0))
     except requests.RequestException:
         control = None
     with _CONTROL_LOCK:
@@ -328,11 +369,8 @@ def scan_site(entry, user, debug, skip_headers, user_agents, allsites=False, arg
     }
 
     try:
-        headers = None
-        if not skip_headers and user_agents:
-            headers = {"User-Agent": random.choice(user_agents)}
-
-        r = requests.get(url, headers=headers, timeout=10)
+        headers = dict(random.choice(_PAIRED_BROWSER_HEADERS))
+        r = _get_session().get(url, headers=headers, timeout=(3.5, 6.0))
         if shutdown_event.is_set():
             return None
 

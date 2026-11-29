@@ -27,10 +27,20 @@ object SitePriority {
         if (DEMOTED_MARKERS.any { it in lower }) return null
         val n = normalise(name)
         TOP_RANK[n]?.let { return it }
+        // Only allow a bare domain suffix after the key ("github.com", "mastodon.social"), so
+        // self-hosted clones such as "gitlab.genealogy.net" or "Mastodon-social_tchncs" are not
+        // promoted ahead of the real platforms.
         return TOP_SITES.withIndex()
-            .firstOrNull { (_, key) -> key.length >= PREFIX_MIN_LENGTH && n.startsWith(key) }
+            .firstOrNull { (_, key) ->
+                key.length >= PREFIX_MIN_LENGTH && n.startsWith(key) && n.removePrefix(key) in DOMAIN_SUFFIXES
+            }
             ?.index
     }
+
+    private val DOMAIN_SUFFIXES = setOf(
+        "com", "net", "org", "io", "co", "tv", "gg", "me", "app", "social", "dev", "fm", "to",
+        "couk", "comau", "ru", "de"
+    )
 
     internal fun categoryWeight(category: String): Int {
         val c = category.lowercase()

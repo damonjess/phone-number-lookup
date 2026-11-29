@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -53,7 +54,11 @@ data class UsernameScanOutcome(
     /** Every spelling that was searched, original first. */
     val namesChecked: List<String> = emptyList(),
     /** Sites that couldn't be checked automatically, with the reason, so they can be retried or opened by hand. */
-    val issues: List<SiteIssue> = emptyList()
+    val issues: List<SiteIssue> = emptyList(),
+    /** Canonical site names that returned a definitive FOUND or NOT_FOUND answer. */
+    val answeredSites: Set<String> = emptySet(),
+    /** Canonical SiteKeys that returned a definitive FOUND or NOT_FOUND answer. */
+    val answeredKeys: Set<String> = emptySet()
 ) {
     val databasesLoaded: Boolean get() = sitesChecked > 0
 }
@@ -73,10 +78,90 @@ object UsernameScanner {
     private class SiteScan(
         val hits: List<UsernameHit>,
         val discarded: List<String>,
-        val issues: List<SiteIssue>
+        val issues: List<SiteIssue>,
+        val answeredSites: Set<String>,
+        val answeredKeys: Set<String>
     )
 
     private val HIT_ORDER = compareBy<UsernameHit>({ it.category.lowercase() }, { it.site.lowercase() })
+
+    /** Failures where a second request shaped like a same-site page visit sometimes gets through. */
+    private val HEADER_RETRY = setOf(
+        ProbeFailure.FORBIDDEN, ProbeFailure.CHALLENGE, ProbeFailure.RATE_LIMITED,
+        ProbeFailure.SERVER_ERROR, ProbeFailure.HTTP_ERROR
+    )
+
+    /** Failures where the site did answer, but the answer needs a positive control to interpret. */
+    private val CONTROL_CHECK = setOf(ProbeFailure.INCONCLUSIVE, ProbeFailure.HTTP_ERROR)
+
+    private fun hasKnownAccount(site: SiteProbe, name: String): Boolean {
+        val known = site.knownAccount
+        return !known.isNullOrBlank() && !known.equals(name, ignoreCase = true)
+    }
+
+    private fun needsRecovery(r: ProbeResult, name: String): Boolean = when (r.failure) {
+        in HEADER_RETRY -> true
+        ProbeFailure.NETWORK -> r.evidence.contains("(TIMEOUT)")
+        ProbeFailure.INCONCLUSIVE -> hasKnownAccount(r.site, name)
+        else -> false
+    }
+
+    /** Same probe, but sent the way a browser would when following a link within the site. */
+    private fun sameOriginVariant(site: SiteProbe): SiteProbe {
+        val origin = runCatching {
+            java.net.URI(site.urlTemplate.replace("{account}", "x"))
+        }.getOrNull()?.takeIf { !it.host.isNullOrBlank() }?.let { "${it.scheme ?: "https"}://${it.host}/" }
+        val extra = LinkedHashMap<String, String>()
+        extra["User-Agent"] = ScanHttp.BROWSER_PROFILES[1].userAgent
+        if (origin != null) {
+            extra["Referer"] = origin
+            extra["Sec-Fetch-Site"] = "same-origin"
+        }
+        return site.copy(headers = extra + site.headers)
+    }
+
+    /**
+     * One extra attempt for a site that gave no usable answer:
+     *  1. 403 / bot page / 429 / 5xx / odd 4xx: wait, then retry as a same-site navigation
+     *     (Referer + a different browser identity). Some sites only refuse cold, referer-less hits.
+     *  2. Timeouts: retry once with a much longer timeout for slow servers.
+     *  3. A page without the expected marker (or an odd 4xx): load the dataset's known-existing
+     *     account. If that one shows the marker, the probe works and this user's page genuinely
+     *     isn't a profile, so it is NOT_FOUND with that evidence. If the known account also fails,
+     *     the site definition is out of date and the site stays reported.
+     * Nothing is ever marked "not found" without a real answer from the site.
+     */
+    private suspend fun recover(first: ProbeResult, name: String): ProbeResult {
+        var current = first
+        val failure = first.failure
+        if (failure in HEADER_RETRY) {
+            delay(if (failure == ProbeFailure.RATE_LIMITED) 3_000L else 750L)
+            val retried = OsintDatasets.evaluate(sameOriginVariant(first.site), name, timeoutMs = 10_000)
+                .copy(site = first.site)
+            if (retried.verdict != ProbeVerdict.UNKNOWN) {
+                return retried.copy(evidence = retried.evidence + " • answered on same-site retry")
+            }
+            current = retried
+        } else if (failure == ProbeFailure.NETWORK) {
+            val retried = OsintDatasets.evaluate(first.site, name, timeoutMs = 15_000)
+            if (retried.verdict != ProbeVerdict.UNKNOWN) return retried
+            current = retried
+        }
+
+        if (current.failure in CONTROL_CHECK && hasKnownAccount(first.site, name)) {
+            val known = first.site.knownAccount!!
+            val control = OsintDatasets.evaluate(first.site, known, timeoutMs = 10_000)
+            if (control.verdict == ProbeVerdict.FOUND) {
+                return current.copy(
+                    verdict = ProbeVerdict.NOT_FOUND,
+                    failure = null,
+                    evidence = "Known account \"$known\" shows the profile marker; this name does not " +
+                        "(HTTP ${current.statusCode})"
+                )
+            }
+        }
+        return current
+    }
 
     /** Probes [sites] for [name], then control-checks every hit. */
     private suspend fun scanSites(
@@ -87,7 +172,7 @@ object UsernameScanner {
     ): SiteScan = coroutineScope {
         val semaphore = Semaphore(concurrency)
 
-        val results = sites.map { site ->
+        val firstPass = sites.map { site ->
             async {
                 if (!isValidSiteUsername(site.name, name) ||
                     OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate)
@@ -104,7 +189,7 @@ object UsernameScanner {
                 // Space out requests to the same website first, then take a concurrency slot.
                 HostGate.run(HostGate.hostKey(site.urlTemplate)) {
                     semaphore.withPermit {
-                        val result = ResilientProbe.evaluate(site, name)
+                        val result = ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
                         onEach()
                         result
                     }
@@ -112,23 +197,60 @@ object UsernameScanner {
             }
         }.awaitAll()
 
+        // Second pass: give every unanswered site one more, differently-shaped chance before it
+        // is reported. See [recover] for what is (and is not) tried.
+        val results = firstPass.map { r ->
+            async {
+                if (r.verdict != ProbeVerdict.UNKNOWN || !needsRecovery(r, name)) {
+                    r
+                } else {
+                    HostGate.run(HostGate.hostKey(r.site.urlTemplate)) {
+                        semaphore.withPermit { recover(r, name) }
+                    }
+                }
+            }
+        }.awaitAll()
+
+        // A domain that no longer resolves cannot host a profile. Only trust that when other
+        // sites did answer, so a phone that is simply offline still sees its failures.
+        val networkUp = results.count {
+            it.verdict != ProbeVerdict.UNKNOWN && it.statusCode > 0 && !it.evidence.startsWith("Filtered out: invalid")
+        } >= 5
+
+        val answeredResults = results.filter { it.verdict != ProbeVerdict.UNKNOWN }
+        val answeredSites = answeredResults
+            .flatMap { listOf(PythonOsintBridge.canonicalSiteKey(it.site.name), PythonOsintBridge.canonicalUrlHostKey(it.profileUrl)) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val answeredKeys = answeredResults
+            .mapNotNull { SiteKey.of(it.profileUrl).takeIf(String::isNotEmpty) }
+            .toSet()
+
         val issues = results
             .filter {
                 it.verdict == ProbeVerdict.UNKNOWN &&
-                    !OsintDatasets.isDeadOrBlockedSite(it.site.name, it.site.urlTemplate, it.site.profileTemplate)
+                    !OsintDatasets.isDeadOrBlockedSite(it.site.name, it.site.urlTemplate, it.site.profileTemplate) &&
+                    !(networkUp && it.failure == ProbeFailure.NETWORK && it.evidence.contains("(DNS)"))
             }
             .map { SiteIssue(it.site.name, it.profileUrl, it.failure ?: ProbeFailure.INCONCLUSIVE, it.evidence) }
+            .filterNot { iss ->
+                PythonOsintBridge.canonicalSiteKey(iss.site) in answeredSites ||
+                    PythonOsintBridge.canonicalUrlHostKey(iss.profileUrl) in answeredSites ||
+                    SiteKey.of(iss.profileUrl).let { k -> k.isNotEmpty() && k in answeredKeys }
+            }
 
         val found = results.filter { it.verdict == ProbeVerdict.FOUND }
         val (kept, dropped) = HitVerifier.splitByControl(found, concurrency) { hit ->
-            OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 10_000)
+            OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
                 .verdict == ProbeVerdict.FOUND
         }
 
         SiteScan(
             hits = kept.map { toHit(it, name) },
             discarded = dropped.map { it.site.name },
-            issues = issues
+            issues = issues,
+            answeredSites = answeredSites,
+            answeredKeys = answeredKeys
         )
     }
 
@@ -140,7 +262,7 @@ object UsernameScanner {
     suspend fun scan(
         username: String,
         limit: Int = DEFAULT_LIMIT,
-        concurrency: Int = 6,
+        concurrency: Int = 10,
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): UsernameScanOutcome = withContext(Dispatchers.IO) {
         val clean = username.trim().removePrefix("@")
@@ -165,7 +287,9 @@ object UsernameScanner {
             unreachable = scanned.issues.size,
             discarded = scanned.discarded,
             namesChecked = listOf(clean),
-            issues = scanned.issues
+            issues = scanned.issues,
+            answeredSites = scanned.answeredSites,
+            answeredKeys = scanned.answeredKeys
         )
     }
 

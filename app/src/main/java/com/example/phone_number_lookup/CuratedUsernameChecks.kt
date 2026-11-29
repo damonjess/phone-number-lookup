@@ -81,9 +81,14 @@ object CuratedUsernameChecks {
         ),
         bodyTemplate = null,
         foundCodes = setOf(200),
-        foundStrings = listOf("(@{account})", "instagram.com/{account}"),
+        foundStrings = listOf("(@{account})", "instagram.com/{account}", "\"username\":\"{account}\""),
         missingCodes = setOf(404),
-        missingStrings = listOf("Sorry, this page isn't available", "Page Not Found"),
+        missingStrings = listOf(
+            "Sorry, this page isn't available",
+            "Page Not Found",
+            "<title>Instagram</title>",
+            "<title>Login • Instagram</title>"
+        ),
         missingUrls = listOf("instagram.com/accounts/login")
     )
 
@@ -116,15 +121,19 @@ object CuratedUsernameChecks {
         category = "social",
         source = SRC_CURATED,
         method = "GET",
-        urlTemplate = "https://www.threads.net/@{account}",
+        urlTemplate = "https://www.threads.com/@{account}",
         accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.threads.net/@{account}",
+        profileTemplate = "https://www.threads.com/@{account}",
         headers = mapOf("Accept" to "text/html,application/xhtml+xml"),
         bodyTemplate = null,
         foundCodes = setOf(200),
-        foundStrings = listOf("(@{account})", "threads.net/@{account}"),
+        foundStrings = listOf("(@{account})", "threads.com/@{account}", "threads.net/@{account}", "\"username\":\"{account}\""),
         missingCodes = setOf(404),
-        missingStrings = listOf("Sorry, this page isn't available", "Page not found"),
+        missingStrings = listOf(
+            "Sorry, this page isn't available",
+            "Page not found",
+            "<title>Threads</title>"
+        ),
         missingUrls = emptyList()
     )
 
@@ -158,7 +167,12 @@ object CuratedUsernameChecks {
         foundCodes = setOf(200),
         foundStrings = listOf("\"screen_name\":\"{account}\"", "twitter.com/{account}"),
         missingCodes = setOf(404),
-        missingStrings = listOf("This account doesn’t exist", "User is suspended"),
+        missingStrings = listOf(
+            "This account doesn’t exist",
+            "User is suspended",
+            "\"entries\":[]",
+            "\"user\":null"
+        ),
         missingUrls = emptyList()
     )
 
@@ -187,12 +201,15 @@ object CuratedUsernameChecks {
         urlTemplate = "https://www.reddit.com/user/{account}/about.json",
         accountMode = AccountMode.RAW,
         profileTemplate = "https://www.reddit.com/user/{account}",
-        headers = mapOf("Accept" to "application/json"),
+        headers = mapOf(
+            "Accept" to "application/json",
+            "User-Agent" to "android:com.example.phone_number_lookup:v2.0 (by /u/osint_scanner)"
+        ),
         bodyTemplate = null,
         foundCodes = setOf(200),
         foundStrings = listOf("\"kind\": \"t2\"", "\"kind\":\"t2\""),
         missingCodes = setOf(404),
-        missingStrings = listOf("\"error\": 404", "\"is_suspended\": true"),
+        missingStrings = listOf("\"error\": 404", "\"error\":404", "\"is_suspended\": true", "\"message\": \"Not Found\""),
         missingUrls = emptyList()
     )
 
@@ -549,7 +566,7 @@ object CuratedUsernameChecks {
         foundCodes = setOf(200),
         foundStrings = listOf("tgme_page_title"),
         missingCodes = setOf(404),
-        missingStrings = listOf("tgme_page_icon_user"),
+        missingStrings = listOf("tgme_icon_user", "tgme_page_icon_user", "noindex, nofollow"),
         missingUrls = emptyList()
     )
 
@@ -986,12 +1003,15 @@ object CuratedUsernameChecks {
         urlTemplate = "https://www.behance.net/{account}",
         accountMode = AccountMode.RAW,
         profileTemplate = "https://www.behance.net/{account}",
-        headers = mapOf("Accept" to "text/html,application/xhtml+xml"),
+        headers = mapOf(
+            "Accept" to "text/html,application/xhtml+xml",
+            "Cookie" to "ilo0=true; bcp=e1000000-0000-4000-8000-000000000001"
+        ),
         bodyTemplate = null,
         foundCodes = setOf(200),
-        foundStrings = listOf("behance.net/{account}"),
+        foundStrings = listOf("behance.net/{account}", "\"entityOwners\":[{\"username"),
         missingCodes = setOf(404),
-        missingStrings = listOf("Oops! We can’t find that page"),
+        missingStrings = listOf("Oops! We can’t find that page", "\"entityOwners\":[]"),
         missingUrls = emptyList()
     )
 

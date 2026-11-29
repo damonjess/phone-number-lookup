@@ -557,7 +557,25 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             val attribution = EmailAttributionEngine.analyze(target)
             if (!scans.isCurrent(active)) return@start
 
-            _uiState.update { updateUnifiedReport(it.copy(attributionReport = attribution, isAttributionScanning = false)) }
+            _uiState.update { state ->
+                val prior = state.attributionReport
+                val mergedAttr = if (prior == null) {
+                    attribution
+                } else {
+                    attribution.copy(
+                        phonesFound = EmailAttributionEngine.resolveAndUnmaskPhones(
+                            attribution.phonesFound + prior.phonesFound
+                        ).distinctBy { it.value.lowercase().trim() },
+                        locationsFound = (attribution.locationsFound + prior.locationsFound)
+                            .distinctBy { it.value.lowercase().trim() },
+                        namesFound = (attribution.namesFound + prior.namesFound)
+                            .distinctBy { "${it.value.lowercase()}|${it.source.lowercase()}" },
+                        usernamesFound = (attribution.usernamesFound + prior.usernamesFound)
+                            .distinctBy { it.value.removePrefix("@").lowercase() }
+                    )
+                }
+                updateUnifiedReport(state.copy(attributionReport = mergedAttr, isAttributionScanning = false))
+            }
 
             val attributionGoogle = attribution.googleMetadata
             if (attributionGoogle != null) {
@@ -662,6 +680,24 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     }.getOrNull()
                 }
 
+                val publicRecordsDef = async {
+                    val resolvedMeta = metaDef.await()
+                    val candidateFullName = resolvedMeta.fullName?.takeIf { ' ' in it.trim() }
+                        ?: discoveredNames.firstOrNull { ' ' in it.trim() }
+                    val currentLocs = (_uiState.value.attributionReport?.locationsFound.orEmpty() +
+                        resolvedMeta.mappedLocations.map { AttributedValue(it, "Google Maps") })
+                    runCatching {
+                        com.example.phone_number_lookup.FreePublicRecordsAndBreachIntel.enrichTarget(
+                            email = target,
+                            username = target.substringBefore('@'),
+                            fullName = candidateFullName,
+                            discoveredHandles = discoveredHandles,
+                            existingLocations = currentLocs,
+                            existingTimeline = _uiState.value.attributionReport?.timeline.orEmpty()
+                        )
+                    }.getOrNull()
+                }
+
                 val meta = metaDef.await()
                 if (scans.isCurrent(active)) {
                     _uiState.update { state ->
@@ -678,6 +714,16 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                         extraLocations = meta.mappedLocations.map { AttributedValue(it, "Google Maps") },
                         extraNames = listOfNotNull(meta.fullName?.let { AttributedValue(it, "Google Maps") })
                     )
+                }
+
+                val publicRecords = publicRecordsDef.await()
+                if (publicRecords != null && scans.isCurrent(active)) {
+                    val filingAddresses = publicRecords.filings.mapNotNull { f ->
+                        f.addressOrLocation?.takeIf { it.isNotBlank() }?.let { addr ->
+                            AttributedValue(addr, f.category)
+                        }
+                    }
+                    mergeIntoAttribution(extraLocations = filingAddresses)
                 }
 
                 val commentReport = commentsDef.await()
@@ -726,15 +772,18 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     .toSet()
                 val holeheOnly = holeheOutcome.registered.filterNot { it.site.lowercase() in nativeConfirmedNames }
 
-                val holehePhones = holeheOutcome.registered.mapNotNull { hit ->
+                val allRegHits = nativeOutcome.registered + holeheOutcome.registered
+                val recoveryPhones = allRegHits.flatMap { hit ->
+                    val sourceTag = if (hit.source.contains("Holehe", true)) "Holehe (${hit.site})" else "${hit.site} Recovery"
                     val marker = "Recovery phone: "
-                    if (marker in hit.evidence) {
+                    val explicit = if (marker in hit.evidence) {
                         val phone = hit.evidence.substringAfter(marker).substringBefore(" |").substringBefore(" •").trim()
-                        if (phone.isNotBlank()) AttributedValue(phone, "Holehe (${hit.site})") else null
-                    } else null
+                        if (phone.isNotBlank()) listOf(AttributedValue(phone, sourceTag)) else emptyList()
+                    } else emptyList()
+                    explicit + EmailAttributionEngine.extractPhoneNumbersFromText(hit.evidence, sourceTag)
                 }
                 if (scans.isCurrent(active)) {
-                    mergeIntoAttribution(extraPhones = holehePhones)
+                    mergeIntoAttribution(extraPhones = recoveryPhones)
                 }
 
                 nativeOutcome.copy(
@@ -783,6 +832,10 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             val report = EmailScanner.check(target)
             if (scans.isCurrent(active)) {
                 _uiState.update { updateUnifiedReport(it.copy(breachReport = report, isBreachScanning = false)) }
+                mergeIntoAttribution(
+                    extraPhones = report.extractedPhones,
+                    extraLocations = report.extractedAddresses
+                )
             }
         }
 
