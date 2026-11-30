@@ -6,6 +6,7 @@ import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.Dispatcher
 import okhttp3.Headers
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -103,6 +104,21 @@ object ScanHttp {
     /** Short-lived cache of remote hosts that failed DNS resolution or TLS handshakes. */
     private val deadHostCache = ConcurrentHashMap<String, Pair<Long, String>>()
 
+    private val hostLastHit = ConcurrentHashMap<String, Long>()
+    private const val MIN_HOST_GAP_MS = 1_200L
+    private val PACED_HOSTS = setOf("reddit.com", "www.reddit.com", "old.reddit.com")
+
+    private fun paceHostIfNeeded(host: String) {
+        if (host !in PACED_HOSTS) return
+        val now = System.currentTimeMillis()
+        val last = hostLastHit.put(host, now) ?: return
+        val waitMs = (last + MIN_HOST_GAP_MS) - now
+        if (waitMs > 0) {
+            runCatching { Thread.sleep(waitMs) }
+            hostLastHit[host] = System.currentTimeMillis()
+        }
+    }
+
     /**
      * Chrome's modern TLS 1.3 + TLS 1.2 cipher suite order so WAFs (Cloudflare, Akamai, DataDome)
      * see a browser-grade BoringSSL TLS handshake and HTTP/2 ALPN negotiation.
@@ -128,24 +144,60 @@ object ScanHttp {
         )
         .build()
 
-    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-        .connectionSpecs(listOf(CHROME_TLS_SPEC, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
-        .addInterceptor(BrotliInterceptor)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 6
-            }
-        )
-        .build()
+    @Volatile
+    private var okHttpClient: OkHttpClient? = null
 
-    @Suppress("UNUSED_PARAMETER")
+    @Volatile
+    private var okHttpClientUsesCronet: Boolean = false
+
+    private fun buildHttpClient(cronet: Interceptor?): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectionSpecs(listOf(CHROME_TLS_SPEC, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 6
+                }
+            )
+        if (cronet != null) {
+            // Cronet decodes Brotli itself and must be the last application interceptor.
+            builder.addInterceptor(cronet)
+        } else {
+            builder.addInterceptor(BrotliInterceptor)
+        }
+        return builder.build()
+    }
+
+    /**
+     * Returns a client that matches the currently available transport. Cronet is created in
+     * MainActivity.onCreate, which can happen after this object was first touched, so the client
+     * is rebuilt once when Cronet becomes available instead of being a one-shot val.
+     */
+    private fun httpClient(): OkHttpClient {
+        val cronet = CronetTransport.buildInterceptor()
+        val wantsCronet = cronet != null
+        val current = okHttpClient
+        if (current != null && okHttpClientUsesCronet == wantsCronet) return current
+        return synchronized(this) {
+            val again = okHttpClient
+            if (again != null && okHttpClientUsesCronet == wantsCronet) {
+                again
+            } else {
+                buildHttpClient(cronet).also {
+                    okHttpClient = it
+                    okHttpClientUsesCronet = wantsCronet
+                }
+            }
+        }
+    }
+
     fun init(context: Context) {
+        CronetTransport.init(context.applicationContext)
         clearDeadHostCache()
     }
 
@@ -238,7 +290,7 @@ object ScanHttp {
         // Cap TCP/TLS handshake timeout so dead IPs fail fast instead of stalling for full read timeout
         val connectTimeoutMs = minOf(timeoutMs, 4_000).coerceAtLeast(1_000)
         val readTimeoutMs = timeoutMs.coerceAtLeast(1_000)
-        val client = okHttpClient.newBuilder()
+        val client = httpClient().newBuilder()
             .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -264,6 +316,9 @@ object ScanHttp {
                 }
             }
 
+            paceHostIfNeeded(host)
+
+            var executeOnce: (() -> HttpResponse?)? = null
             try {
                 val callerAccept = headers.entries.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value
                 val acceptHeader = callerAccept
@@ -336,61 +391,80 @@ object ScanHttp {
                     .method(currentMethod, reqBody)
                     .build()
 
-                client.newCall(request).execute().use { response ->
-                    val code = response.code
-                    val flatHeaders = LinkedHashMap<String, String>()
-                    val rawHeaders = response.headers
-                    for (i in 0 until rawHeaders.size) {
-                        val name = rawHeaders.name(i)
-                        val value = rawHeaders.value(i)
-                        flatHeaders[name.lowercase()] = value
-                        if (name.equals("Set-Cookie", ignoreCase = true)) {
-                            val firstPart = value.substringBefore(';')
-                            val eq = firstPart.indexOf('=')
-                            if (eq > 0) {
-                                val cName = firstPart.substring(0, eq).trim()
-                                val cVal = firstPart.substring(eq + 1).trim()
-                                if (cName.isNotBlank()) cookieJar[cName] = cVal
+                var redirected = false
+                val exec: () -> HttpResponse? = {
+                    client.newCall(request).execute().use { response ->
+                        val code = response.code
+                        if (code == 429 && host in PACED_HOSTS) {
+                            return@use null // trigger single retry below
+                        }
+                        val flatHeaders = LinkedHashMap<String, String>()
+                        val rawHeaders = response.headers
+                        for (i in 0 until rawHeaders.size) {
+                            val name = rawHeaders.name(i)
+                            val value = rawHeaders.value(i)
+                            flatHeaders[name.lowercase()] = value
+                            if (name.equals("Set-Cookie", ignoreCase = true)) {
+                                val firstPart = value.substringBefore(';')
+                                val eq = firstPart.indexOf('=')
+                                if (eq > 0) {
+                                    val cName = firstPart.substring(0, eq).trim()
+                                    val cVal = firstPart.substring(eq + 1).trim()
+                                    if (cName.isNotBlank()) cookieJar[cName] = cVal
+                                }
                             }
                         }
-                    }
 
-                    if (code in setOf(301, 302, 303, 307, 308) && hop < MAX_REDIRECTS) {
-                        val location = response.header("Location")
-                        if (!location.isNullOrBlank()) {
-                            currentUrl = URL(targetUrl, location).toString()
-                            if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
-                                currentMethod = "GET"
-                                currentBody = null
+                        if (code in setOf(301, 302, 303, 307, 308) && hop < MAX_REDIRECTS) {
+                            val location = response.header("Location")
+                            if (!location.isNullOrBlank()) {
+                                currentUrl = URL(targetUrl, location).toString()
+                                if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
+                                    currentMethod = "GET"
+                                    currentBody = null
+                                }
+                                redirected = true
+                                return@use null
                             }
-                            return@use null
                         }
-                    }
 
-                    val bodyStream = response.body?.byteStream()
-                    val contentEncoding = response.header("Content-Encoding")?.lowercase().orEmpty()
-                    val decodedStream = when {
-                        bodyStream == null -> null
-                        contentEncoding == "gzip" -> runCatching { GZIPInputStream(bodyStream) }.getOrDefault(bodyStream)
-                        contentEncoding == "deflate" -> runCatching { InflaterInputStream(bodyStream) }.getOrDefault(bodyStream)
-                        else -> bodyStream
-                    }
-
-                    val text = decodedStream?.let {
-                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader ->
-                            readCapped(reader, maxBodyChars)
+                        val bodyStream = response.body?.byteStream()
+                        val contentEncoding = response.header("Content-Encoding")?.lowercase().orEmpty()
+                        val decodedStream = when {
+                            bodyStream == null -> null
+                            okHttpClientUsesCronet -> bodyStream // Cronet decodes gzip, deflate, and brotli natively
+                            contentEncoding == "gzip" -> runCatching { GZIPInputStream(bodyStream) }.getOrDefault(bodyStream)
+                            contentEncoding == "deflate" -> runCatching { InflaterInputStream(bodyStream) }.getOrDefault(bodyStream)
+                            else -> bodyStream
                         }
-                    } ?: ""
 
-                    val resolvedUrl = response.request.url.toString().takeIf { it.isNotBlank() } ?: currentUrl
-                    return HttpResponse(
-                        code = code,
-                        body = text,
-                        finalUrl = resolvedUrl,
-                        responseHeaders = flatHeaders,
-                        cookies = cookieJar.toMap()
-                    )
+                        val text = decodedStream?.let {
+                            BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader ->
+                                readCapped(reader, maxBodyChars)
+                            }
+                        } ?: ""
+
+                        val resolvedUrl = response.request.url.toString().takeIf { it.isNotBlank() } ?: currentUrl
+                        HttpResponse(
+                            code = code,
+                            body = text,
+                            finalUrl = resolvedUrl,
+                            responseHeaders = flatHeaders,
+                            cookies = cookieJar.toMap()
+                        )
+                    }
                 }
+                executeOnce = exec
+
+                val firstAttempt = exec()
+                if (firstAttempt != null) return firstAttempt
+                if (redirected) continue
+
+                // Single backoff retry for HTTP 429 on paced hosts
+                runCatching { Thread.sleep(1_500L) }
+                exec()?.let { return it }
+                if (redirected) continue
+                return HttpResponse(429, "", currentUrl, errorKind = "RATE_LIMITED")
             } catch (e: UnknownHostException) {
                 if (!isLocalHost && host.isNotEmpty()) {
                     deadHostCache[host] = System.currentTimeMillis() to "DNS"
@@ -402,11 +476,37 @@ object ScanHttp {
                 }
                 return HttpResponse(-1, "", currentUrl, errorKind = "TLS")
             } catch (e: ConnectException) {
+                if (host in PACED_HOSTS) {
+                    runCatching { Thread.sleep(1_500L) }
+                    executeOnce?.invoke()?.let { return it }
+                }
                 return HttpResponse(-1, "", currentUrl, errorKind = "REFUSED")
             } catch (e: SocketTimeoutException) {
                 return HttpResponse(-1, "", currentUrl, errorKind = "TIMEOUT")
-            } catch (_: Exception) {
-                return HttpResponse(-1, "", currentUrl, errorKind = "NETWORK")
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                val kind = when {
+                    "ERR_NAME_NOT_RESOLVED" in msg -> {
+                        if (!isLocalHost && host.isNotEmpty()) {
+                            deadHostCache[host] = System.currentTimeMillis() to "DNS"
+                        }
+                        "DNS"
+                    }
+                    "ERR_SSL" in msg || "ERR_CERT" in msg -> {
+                        if (!isLocalHost && host.isNotEmpty()) {
+                            deadHostCache[host] = System.currentTimeMillis() to "TLS"
+                        }
+                        "TLS"
+                    }
+                    "ERR_CONNECTION_REFUSED" in msg -> "REFUSED"
+                    "ERR_TIMED_OUT" in msg || "ERR_CONNECTION_TIMED_OUT" in msg -> "TIMEOUT"
+                    else -> "NETWORK"
+                }
+                if (kind == "REFUSED" && host in PACED_HOSTS) {
+                    runCatching { Thread.sleep(1_500L) }
+                    executeOnce?.invoke()?.let { return it }
+                }
+                return HttpResponse(-1, "", currentUrl, errorKind = kind)
             }
         }
         return HttpResponse(-1, "", currentUrl, errorKind = "TOO_MANY_REDIRECTS")

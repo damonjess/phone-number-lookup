@@ -79,6 +79,9 @@ import com.example.phone_number_lookup.ui.theme.PhonenumberlookupTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Cronet's first native init can take a while; keep it off the UI thread so the window
+        // draws immediately. Some OEMs freeze apps that have no visible window during startup.
+        Thread({ CronetTransport.init(applicationContext) }, "CronetWarmup").start()
         ScanHttp.init(applicationContext)
         NativeWebScraper.init(applicationContext)
         OsintDatasets.init(applicationContext)

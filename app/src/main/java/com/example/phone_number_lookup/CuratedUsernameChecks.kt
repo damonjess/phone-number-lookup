@@ -64,7 +64,10 @@ object CuratedUsernameChecks {
         untappd(),
         behance(),
         dribbble(),
-        giphy()
+        giphy(),
+        roblox(),
+        wikipedia(),
+        rubyGems()
     )
 
     private fun instagram() = SiteProbe(
@@ -101,19 +104,27 @@ object CuratedUsernameChecks {
         accountMode = AccountMode.RAW,
         profileTemplate = "https://www.facebook.com/{account}",
         headers = mapOf(
-            "Accept" to "text/html,application/xhtml+xml",
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language" to "en-GB,en;q=0.9"
         ),
         bodyTemplate = null,
         foundCodes = setOf(200),
-        foundStrings = listOf("facebook.com/{account}\"", "fb://profile/"),
+        foundStrings = listOf(
+            "facebook.com/{account}\"",
+            "facebook.com/{account}/\"",
+            "facebook.com\\/{account}",
+            "\"vanity\":\"{account}\"",
+            "fb://profile/",
+            "fb://page/"
+        ),
         missingCodes = setOf(404),
         missingStrings = listOf(
             "This content isn't available right now",
             "The link you followed may be broken",
             "Page Not Found"
         ),
-        missingUrls = listOf("facebook.com/login")
+        missingUrls = emptyList()
     )
 
     private fun threads() = SiteProbe(
@@ -1047,5 +1058,69 @@ object CuratedUsernameChecks {
         missingCodes = setOf(404),
         missingStrings = listOf("Oops! There’s nothing here"),
         missingUrls = emptyList()
+    )
+
+    private fun roblox() = SiteProbe(
+        name = "Roblox",
+        category = "gaming",
+        source = SRC_CURATED,
+        method = "POST",
+        urlTemplate = "https://users.roblox.com/v1/usernames/users",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://www.roblox.com/search/users?keyword={account}",
+        headers = mapOf(
+            "Accept" to "application/json",
+            "Content-Type" to "application/json"
+        ),
+        bodyTemplate = """{"usernames":["{account}"],"excludeBannedUsers":false}""",
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"requestedUsername\""),
+        missingCodes = setOf(404),
+        missingStrings = listOf("\"data\":[]", "\"data\": []"),
+        missingUrls = emptyList()
+    )
+
+    private fun wikipedia() = SiteProbe(
+        name = "Wikipedia",
+        category = "tech",
+        source = SRC_CURATED,
+        method = "GET",
+        urlTemplate = "https://en.wikipedia.org/w/api.php?action=query&meta=globaluserinfo&guiuser={account}&format=json",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://en.wikipedia.org/wiki/User:{account}",
+        headers = mapOf("Accept" to "application/json"),
+        bodyTemplate = null,
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"globaluserinfo\":"),
+        missingCodes = setOf(404),
+        missingStrings = listOf("\"missing\":"),
+        missingUrls = emptyList()
+    )
+
+    private fun rubyGems() = SiteProbe(
+        name = "RubyGems",
+        category = "coding",
+        source = SRC_CURATED,
+        method = "GET",
+        urlTemplate = "https://rubygems.org/api/v1/owners/{account}/gems.json",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://rubygems.org/profiles/{account}",
+        headers = mapOf("Accept" to "application/json"),
+        bodyTemplate = null,
+        foundCodes = setOf(200),
+        foundStrings = emptyList(),
+        missingCodes = setOf(404),
+        missingStrings = listOf("Owner could not be found"),
+        missingUrls = emptyList()
+    )
+}
+
+fun checkFediverseAccount(instanceHost: String, username: String): HttpResponse {
+    val cleanHost = instanceHost.removePrefix("https://").removeSuffix("/")
+    val url = "https://$cleanHost/api/v1/accounts/lookup?acct=${ScanHttp.encode(username)}"
+    return ScanHttp.get(
+        url = url,
+        timeoutMs = 8_000,
+        headers = mapOf("Accept" to "application/json")
     )
 }

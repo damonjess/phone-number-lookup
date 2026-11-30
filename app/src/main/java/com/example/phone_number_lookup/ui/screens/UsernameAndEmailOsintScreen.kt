@@ -356,7 +356,8 @@ fun UsernameAndEmailOsintScreen(
                                     issues = uiState.usernameIssues,
                                     isRetrying = uiState.isRetryingIssues,
                                     onRetry = viewModel::retryBlockedUsernameSites,
-                                    onOpen = { url -> openUrl(context, url) }
+                                    onOpen = { url -> openUrl(context, url) },
+                                    username = uiState.activeTarget ?: uiState.targetInput
                                 )
                             }
                             else -> {
@@ -380,7 +381,8 @@ fun UsernameAndEmailOsintScreen(
                                     issues = uiState.usernameIssues,
                                     isRetrying = uiState.isRetryingIssues,
                                     onRetry = viewModel::retryBlockedUsernameSites,
-                                    onOpen = { url -> openUrl(context, url) }
+                                    onOpen = { url -> openUrl(context, url) },
+                                    username = uiState.activeTarget ?: uiState.targetInput
                                 )
                                 uiState.liveHits.forEach { hit ->
                                     OsintResultCard(
@@ -926,6 +928,7 @@ fun UsernameAndEmailOsintScreen(
                             isRetrying = uiState.isRetryingRegistrationIssues,
                             onRetry = viewModel::retryEmailIssues,
                             onOpen = { url -> openUrl(context, url) },
+                            username = uiState.activeTarget ?: uiState.targetInput
                         )
                     }
 

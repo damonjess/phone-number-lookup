@@ -10,3 +10,9 @@
 #-keepclassmembers class fqcn.of.javascript.interface.for.webview {
 #   public *;
 #}
+
+# Cronet's native JNI callbacks. Cronet repackages jni_zero under internal.*
+-keepclasseswithmembers,includedescriptorclasses class ** {
+    @internal.org.jni_zero.CalledByNative <methods>;
+}
+-keep class org.chromium.net.** { *; }

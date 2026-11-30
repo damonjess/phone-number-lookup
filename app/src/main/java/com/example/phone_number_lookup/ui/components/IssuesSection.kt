@@ -1,6 +1,5 @@
 package com.example.phone_number_lookup.ui.components
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,7 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,10 +22,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.phone_number_lookup.ProbeFailure
 import com.example.phone_number_lookup.ProbeFailures
+import com.example.phone_number_lookup.QuickCheckTabs
 import com.example.phone_number_lookup.SiteIssue
 
 private const val COLLAPSED_COUNT = 6
@@ -52,10 +55,11 @@ private fun ProbeFailure.pillTone() = when (this) {
 @Composable
 fun IssuesSection(
     issues: List<SiteIssue>,
-    isRetrying: Boolean,
-    onRetry: () -> Unit,
-    onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isRetrying: Boolean = false,
+    onRetry: () -> Unit = {},
+    onOpen: (String) -> Unit = {},
+    username: String? = null,
 ) {
     if (issues.isEmpty()) return
     var showAll by rememberSaveable { mutableStateOf(false) }
@@ -77,28 +81,17 @@ fun IssuesSection(
             )
         }
 
-        val context = LocalContext.current
         SubHeading("Check these yourself")
         shown.forEach { issue ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (issue.url.startsWith("http")) {
-                            com.example.phone_number_lookup.ui.components.openUrl(context, issue.url)
-                        }
-                    }
-                    .padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = issue.site,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Pill(text = issue.reason.shortLabel(), tone = Tone.WARNING)
-            }
+            val handle = username?.trim()?.removePrefix("@")?.ifBlank { null }
+                ?: issue.url.trimEnd('/').substringAfterLast('/').removePrefix("@")
+            ManualCheckRow(
+                siteName = issue.site,
+                statusLabel = issue.reason.shortLabel(),
+                profileUrl = issue.url,
+                username = handle,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
         }
         if (issues.size > COLLAPSED_COUNT) {
             TextButton(onClick = { showAll = !showAll }) {
@@ -106,6 +99,44 @@ fun IssuesSection(
                     text = if (showAll) "Show fewer" else "Show all ${issues.size}",
                     style = MaterialTheme.typography.labelMedium,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun ManualCheckRow(
+    siteName: String,
+    statusLabel: String,
+    profileUrl: String,
+    username: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+
+    Card(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = siteName, fontWeight = FontWeight.SemiBold)
+                Text(text = statusLabel)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    onClick = { QuickCheckTabs.openSiteSearch(context, profileUrl, username) }
+                ) {
+                    Text("Search")
+                }
+                OutlinedButton(
+                    onClick = { QuickCheckTabs.openUrl(context, profileUrl) }
+                ) {
+                    Text("Open")
+                }
             }
         }
     }

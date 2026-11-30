@@ -103,6 +103,20 @@ dependencies {
     implementation(libs.libphonenumber)
     implementation(libs.okhttp)
     implementation(libs.okhttp.brotli)
+
+    // Chromium network stack: bundled native TLS, HTTP/2, HTTP/3/QUIC and Brotli.
+    // Pinned to 500.0.2; 500.1.0 is avoided because of its R8 release-build regression.
+    implementation("org.chromium.net:cronet-bundled:500.0.2")
+
+    // Bridges OkHttp requests through Cronet. Exclude its transitive Cronet 500.1.0
+    // so the bundled 500.0.2 pin above is the only implementation on the classpath.
+    implementation("com.google.net.cronet:cronet-okhttp:0.1.2") {
+        exclude(group = "org.chromium.net", module = "cronet")
+    }
+
+    // Chrome Custom Tabs for opening sites that still refuse automated probes.
+    implementation("androidx.browser:browser:1.10.0")
+
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

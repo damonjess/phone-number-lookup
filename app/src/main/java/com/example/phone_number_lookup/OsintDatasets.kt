@@ -136,6 +136,16 @@ object OsintDatasets {
         "taringa.net"
     )
 
+    fun isFediverseProbe(probe: SiteProbe): Boolean {
+        val nameLower = probe.name.lowercase()
+        val urlLower = probe.urlTemplate.lowercase()
+        return nameLower.contains("mastodon") ||
+            nameLower.contains("fediverse") ||
+            urlLower.contains("/api/v1/accounts/lookup") ||
+            urlLower.contains("expressional.social") ||
+            urlLower.contains("fosstodon.org")
+    }
+
     fun isDeadOrBlockedSite(
         siteName: String,
         urlTemplate: String,
@@ -144,6 +154,15 @@ object OsintDatasets {
         val lowerUrl = urlTemplate.lowercase()
         val lowerProfile = profileTemplate.lowercase()
         val lowerName = siteName.lowercase().trim()
+
+        val host = runCatching { java.net.URI(lowerUrl).host }.getOrNull().orEmpty()
+        if (ScanFilterConfig.isExcludedHost(host) ||
+            ScanFilterConfig.isExcludedHost(lowerUrl) ||
+            ScanFilterConfig.isExcludedHost(lowerName)
+        ) {
+            return true
+        }
+
         return DEAD_OR_BLOCKED_DOMAINS.any { dead ->
             val deadBase = dead.substringBefore(".")
             lowerUrl.contains(dead) ||
@@ -663,6 +682,34 @@ object OsintDatasets {
                 probe, ProbeVerdict.NOT_FOUND, profileUrl, 200, "",
                 "Filtered out: handle contains characters invalid for subdomain"
             )
+        }
+
+        if (isFediverseProbe(probe)) {
+            val host = runCatching { java.net.URI(probe.urlTemplate.replace("{account}", "x")).host }.getOrNull()
+                ?: probe.urlTemplate.substringAfter("://").substringBefore('/')
+            val resp = checkFediverseAccount(host, target)
+            val fedProfileUrl = "https://$host/@$target"
+            return when {
+                resp.code == 200 && "\"id\"" in resp.body -> {
+                    ProbeResult(probe, ProbeVerdict.FOUND, fedProfileUrl, 200, fedProfileUrl, "Matched Fediverse WebFinger account API")
+                }
+                resp.code == 404 -> {
+                    ProbeResult(probe, ProbeVerdict.NOT_FOUND, fedProfileUrl, 404, fedProfileUrl, "HTTP 404 — account not found on $host")
+                }
+                resp.isNetworkError || resp.code >= 500 -> {
+                    ProbeResult(
+                        probe, ProbeVerdict.UNKNOWN, fedProfileUrl, resp.code, fedProfileUrl,
+                        "Offline or unreachable Fediverse instance (${if (resp.isNetworkError) resp.errorKind else "HTTP " + resp.code})",
+                        failure = if (resp.isNetworkError) ProbeFailure.NETWORK else ProbeFailure.SERVER_ERROR
+                    )
+                }
+                else -> {
+                    ProbeResult(
+                        probe, ProbeVerdict.NOT_FOUND, fedProfileUrl, resp.code, fedProfileUrl,
+                        "HTTP ${resp.code} — account not found or instance response unexpected"
+                    )
+                }
+            }
         }
 
         val body = probe.bodyTemplate?.replace("{account}", target)

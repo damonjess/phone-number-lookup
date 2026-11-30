@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -384,5 +385,26 @@ fun openUrl(context: Context, url: String) {
         Toast.makeText(context, "No app available to handle this link", Toast.LENGTH_SHORT).show()
     } catch (e: Exception) {
         Toast.makeText(context, "Could not open link: ${e.localizedMessage ?: "Unknown error"}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/**
+ * Opens a site that blocked an automated probe in the device browser's Custom Tab, so it uses
+ * the real signed-in browser session. Falls back to the in-app browser when Custom Tabs is
+ * unavailable.
+ */
+fun openBlockedSiteInCustomTab(context: Context, url: String) {
+    val sanitized = sanitizeUrlForOpening(OsintDatasets.cleanProfileUrl("", url))
+    if (!sanitized.startsWith("http://") && !sanitized.startsWith("https://")) {
+        openUrl(context, url)
+        return
+    }
+    try {
+        CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .build()
+            .launchUrl(context, Uri.parse(sanitized))
+    } catch (_: Exception) {
+        openUrl(context, sanitized)
     }
 }

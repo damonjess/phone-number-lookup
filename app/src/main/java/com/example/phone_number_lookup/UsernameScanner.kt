@@ -186,8 +186,21 @@ object UsernameScanner {
                         evidence = "Filtered out: invalid or dead site for ${site.name}"
                     )
                 }
+                val hostKey = HostGate.hostKey(site.urlTemplate)
+                if (ScanFilterConfig.isManualOnlyHost(hostKey) || ScanFilterConfig.isManualOnlyHost(site.name)) {
+                    onEach()
+                    val pUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name))
+                    return@async ProbeResult(
+                        site = site,
+                        verdict = ProbeVerdict.UNKNOWN,
+                        profileUrl = pUrl,
+                        statusCode = 403,
+                        evidence = "Manual check required for login-walled target",
+                        failure = ProbeFailure.CHALLENGE
+                    )
+                }
                 // Space out requests to the same website first, then take a concurrency slot.
-                HostGate.run(HostGate.hostKey(site.urlTemplate)) {
+                HostGate.run(hostKey) {
                     semaphore.withPermit {
                         val result = ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
                         onEach()
