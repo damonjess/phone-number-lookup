@@ -24,6 +24,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -297,6 +298,63 @@ fun LoadingRow(text: String, modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             softWrap = true,
         )
+    }
+}
+
+/**
+ * The shared scan progress bar. It shows only the fraction that really finished, so the
+ * percentage never claims more than the scan has done.
+ */
+@Composable
+fun ScanProgressBar(
+    done: Int,
+    total: Int,
+    label: String,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+) {
+    val safeTotal = total.coerceAtLeast(0)
+    val safeDone = if (safeTotal > 0) done.coerceIn(0, safeTotal) else 0
+    val fraction = if (safeTotal > 0) safeDone.toFloat() / safeTotal.toFloat() else 0f
+    // Truncate, so 100% is only shown when every item really finished.
+    val percent = if (safeTotal > 0 && safeDone >= safeTotal) 100 else (fraction * 100f).toInt()
+    Column(modifier = modifier.fillMaxWidth().padding(vertical = Space.xs)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+                softWrap = true,
+            )
+            Spacer(Modifier.width(Space.sm))
+            Text(
+                text = "$percent%",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        )
+        if (detail != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                softWrap = true,
+            )
+        }
     }
 }
 

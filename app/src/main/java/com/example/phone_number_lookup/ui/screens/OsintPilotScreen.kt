@@ -87,6 +87,7 @@ import com.example.phone_number_lookup.SourcedFinding
 import com.example.phone_number_lookup.formatPilotDuration
 import com.example.phone_number_lookup.ui.components.Notice
 import com.example.phone_number_lookup.ui.components.Pill
+import com.example.phone_number_lookup.ui.components.ScanProgressBar
 import com.example.phone_number_lookup.ui.components.SectionCard
 import com.example.phone_number_lookup.ui.components.Space
 import com.example.phone_number_lookup.ui.components.SubHeading
@@ -123,6 +124,9 @@ fun OsintPilotScreen(
                 aliasesInput = uiState.aliasesInput,
                 isContextExpanded = uiState.isContextExpanded,
                 isInvestigating = uiState.isInvestigating,
+                progressDone = uiState.report?.progressDone ?: 0,
+                progressTotal = uiState.report?.progressTotal ?: 0,
+                progressLabel = uiState.report?.progressLabel,
                 onInputChange = viewModel::onTargetInputChanged,
                 onTypeSelect = viewModel::onTargetTypeSelected,
                 onLocationChange = viewModel::onLocationHintChanged,
@@ -342,6 +346,9 @@ private fun PilotTargetInputCard(
     aliasesInput: String,
     isContextExpanded: Boolean,
     isInvestigating: Boolean,
+    progressDone: Int,
+    progressTotal: Int,
+    progressLabel: String?,
     onInputChange: (String) -> Unit,
     onTypeSelect: (PilotTargetType) -> Unit,
     onLocationChange: (String) -> Unit,
@@ -452,6 +459,16 @@ private fun PilotTargetInputCard(
         }
 
         Spacer(Modifier.height(14.dp))
+
+        if (isInvestigating && progressTotal > 0) {
+            ScanProgressBar(
+                done = progressDone,
+                total = progressTotal,
+                label = progressLabel ?: "Starting sources",
+                detail = "The bar follows the checks that answered."
+            )
+            Spacer(Modifier.height(12.dp))
+        }
 
         Button(
             onClick = onLaunch,

@@ -71,6 +71,23 @@ class ProbeFailureTest {
     }
 
     @Test
+    fun profilePagesAreJudgedByTheirOwnWords() {
+        assertEquals(PageWall.NONE, PageWalls.detect("<html><body>Real profile</body></html>"))
+        assertEquals(PageWall.NOT_FOUND, PageWalls.detect("This profile doesn't exist. Claim it by logging in."))
+        assertEquals(PageWall.VERIFICATION, PageWalls.detect("Os visitantes devem verificar a sua idade para aceder."))
+    }
+
+    @Test
+    fun nextJsPageDataWithANullPlayerMeansNoProfile() {
+        assertEquals(PageWall.NOT_FOUND, PageWalls.detect("<script id=\"__NEXT_DATA__\">{\"pageProps\":{\"player\":null}}</script>"))
+        // A real CSSBattle profile carries an object, not null, and must not be flagged.
+        assertEquals(
+            PageWall.NONE,
+            PageWalls.detect("<script id=\"__NEXT_DATA__\">{\"player\":{\"id\":\"8wBrf\"}}</script>")
+        )
+    }
+
+    @Test
     fun summaryHandlesOneAndNone() {
         assertEquals("", ProbeFailures.summarize(emptyList()))
         assertEquals(

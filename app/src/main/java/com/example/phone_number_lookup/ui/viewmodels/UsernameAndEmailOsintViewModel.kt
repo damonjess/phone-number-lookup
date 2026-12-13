@@ -333,8 +333,25 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     val nativeLimit = if (limit <= 0) UsernameScanner.FULL_NATIVE_LIMIT else limit
                     // Native merged-database coverage (WhatsMyName, Maigret, Social Analyzer,
                     // curated) runs alongside the embedded Python tools; results are merged.
+                    // Report real site-by-site progress so the UI percentage matches work done.
+                    val lastPercent = java.util.concurrent.atomic.AtomicInteger(-1)
                     val nativeDef = async {
-                        runCatching { UsernameScanner.scan(target, limit = nativeLimit) }.getOrNull()
+                        runCatching {
+                            UsernameScanner.scan(
+                                username = target,
+                                limit = nativeLimit,
+                                onProgress = { checked, total ->
+                                    val percent = if (total > 0) checked * 100 / total else -1
+                                    if (percent != lastPercent.getAndSet(percent) || checked == total) {
+                                        if (scans.isCurrent(active)) {
+                                            _uiState.update {
+                                                it.copy(scanProgress = checked, scanTotal = total)
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }.getOrNull()
                     }
                     val upstream = PythonOsintBridge.scanUsername(getApplication(), target, mode, limit)
                     nativeDef.await()?.let { native ->

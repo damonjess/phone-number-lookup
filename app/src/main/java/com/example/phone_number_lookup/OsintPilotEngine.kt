@@ -111,8 +111,90 @@ data class PilotInvestigationReport(
     val findings: List<SourcedFinding> = emptyList(),
     val rawMarkdownReport: String = "",
     val aiSummary: String? = null,
-    val aiRiskLevel: String? = null
+    val aiRiskLevel: String? = null,
+    // Live progress in thousandths of one step, so a partly finished source counts too.
+    val progressDone: Int = 0,
+    val progressTotal: Int = 0,
+    val progressLabel: String? = null
 )
+
+/**
+ * Live progress for one Pilot run. Every source is one step. A source that reports its own
+ * site count fills its step in small parts, so the percentage is always the share of work
+ * that really finished.
+ */
+internal class PilotRunProgress(
+    private val initialReport: PilotInvestigationReport,
+    private val onUpdate: (PilotInvestigationReport) -> Unit,
+    totalSteps: Int,
+    initialLabel: String
+) {
+    private val stepMillis = IntArray(totalSteps.coerceAtLeast(1))
+    // One unit per source, unless the source reports its own site count. Then it weighs that
+    // count, so a 300-site scan is not treated like a single quick lookup.
+    private val stepWeights = IntArray(stepMillis.size) { 1 }
+    private var label: String = initialLabel
+    private var lastEmitAt = 0L
+
+    init {
+        emit(force = true)
+    }
+
+    /** Reports [done] of [total] answers inside one source step. */
+    fun part(step: Int, done: Int, total: Int, text: String) {
+        if (step !in stepMillis.indices || total <= 0) return
+        val value = ((done.toFloat() / total.toFloat()) * 1000f).toInt().coerceIn(0, 1000)
+        var changed = false
+        var finished = false
+        var newWeight = false
+        synchronized(this) {
+            if (total > stepWeights[step]) {
+                stepWeights[step] = total
+                changed = true
+                newWeight = true
+            }
+            if (value > stepMillis[step] || value >= 1000) {
+                stepMillis[step] = value
+                label = text
+                changed = true
+                finished = value >= 1000
+            }
+        }
+        // A newly known site total changes the scale, so show it at once.
+        if (changed) emit(force = finished || newWeight)
+    }
+
+    /** Marks one source step as finished. */
+    fun complete(step: Int, text: String) {
+        if (step !in stepMillis.indices) return
+        synchronized(this) {
+            stepMillis[step] = 1000
+            label = text
+        }
+        emit(force = true)
+    }
+
+    private fun emit(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastEmitAt < 120L) return
+        lastEmitAt = now
+        val doneMillis: Int
+        val totalMillis: Int
+        val text: String
+        synchronized(this) {
+            doneMillis = stepMillis.indices.sumOf { stepMillis[it] * stepWeights[it] }
+            totalMillis = stepWeights.sum() * 1000
+            text = label
+        }
+        onUpdate(
+            initialReport.copy(
+                progressDone = doneMillis,
+                progressTotal = totalMillis,
+                progressLabel = text
+            )
+        )
+    }
+}
 
 object OsintPilotEngine {
 
@@ -193,6 +275,8 @@ object OsintPilotEngine {
         val publicRecords = mutableListOf<AttributedValue>()
         val breaches = mutableListOf<BreachDetail>()
 
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 5, initialLabel = "Checking number sources")
+
         val carrierHint = PhoneDirectoryScraper.lookupUkOriginalCarrier(localFormat)
         val areaHint = PhoneNumberUtils.getAreaInfo(normalized)
         val lineType = PhoneNumberUtils.getLineType(normalized)
@@ -220,8 +304,11 @@ object OsintPilotEngine {
         }
 
         val spamReport = spamDef.await()
+        progress.complete(1, "Caller report source answered")
         val reputationReports = reputationDef.await()
+        progress.complete(2, "Reputation sources answered")
         val fastApi = fastApiDef.await()
+        progress.complete(4, "Local bridge answered")
         val verdict = RiskAssessor.assess(facts, spam = spamReport, reputation = reputationReports, userStatus = null, stillChecking = false)
 
         carrierHint?.let {
@@ -247,7 +334,9 @@ object OsintPilotEngine {
             }
         }
 
-        builtInDef.await()?.scans?.firstOrNull { it.scanner == "ovh" }?.let { ovh ->
+        val builtIn = builtInDef.await()
+        progress.complete(3, "PhoneInfoga answered")
+        builtIn?.scans?.firstOrNull { it.scanner == "ovh" }?.let { ovh ->
             ovh.message?.let { msg ->
                 findings += SourcedFinding(category = "Telemetry", claim = msg, sourceName = "OVH Telecom API", confidence = ConfidenceLevel.HIGH)
             }
@@ -265,6 +354,7 @@ object OsintPilotEngine {
         )
 
         val footprint = footprintDef.await()
+        progress.complete(0, "Directory and web scrape answered")
         footprint?.let { fp ->
             accounts.addAll(fp.accountRegistrations)
             fp.accountRegistrations.forEach { hit ->
@@ -408,6 +498,8 @@ object OsintPilotEngine {
         val phones = mutableListOf<String>()
         val discoveredEmails = mutableListOf(cleanEmail)
 
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 13, initialLabel = "Checking email sources")
+
         context.locationHint?.let {
             locations += AttributedValue(it, "User Context Hint")
         }
@@ -432,7 +524,11 @@ object OsintPilotEngine {
 
         // 4. Direct Email Registrations (Curated + Blackbird + optional Python Holehe)
         val regDef = async {
-            val native = runCatching { EmailRegistrationScanner.scan(cleanEmail) }.getOrNull()
+            val native = runCatching {
+                EmailRegistrationScanner.scan(cleanEmail) { checked, total ->
+                    progress.part(3, checked, total, "Registration sites checked: $checked of $total")
+                }
+            }.getOrNull()
             val holehe = context.appContext?.let { app ->
                 runCatching { PythonOsintBridge.scanEmailHolehePython(app, cleanEmail) }.getOrNull()
             }
@@ -447,7 +543,13 @@ object OsintPilotEngine {
         val handleScanDef = async {
             if (localPart.length >= 4) {
                 val ktScan = runCatching {
-                    UsernameScanner.scanWithVariants(localPart, limit = UsernameScanner.STANDARD_LIMIT).confirmed
+                    UsernameScanner.scanWithVariants(
+                        localPart,
+                        limit = UsernameScanner.STANDARD_LIMIT,
+                        onProgress = { checked, total ->
+                            progress.part(4, checked, total, "Profile sites checked: $checked of $total")
+                        }
+                    ).confirmed
                 }.getOrDefault(emptyList())
                 val pyScan = context.appContext?.let { app ->
                     runCatching {
@@ -495,7 +597,9 @@ object OsintPilotEngine {
 
         // Await Attribution + Handle Hits
         val attribution = attrDef.await()
+        progress.complete(0, "Email attribution answered")
         val handleUsernameHits = handleScanDef.await()
+        progress.complete(4, "Profile sites answered")
 
         // 8. Run DeepProfileScraper across the handle + discovered usernames + confirmed handle hits!
         val allHandlesToEnrich = buildList {
@@ -516,6 +620,7 @@ object OsintPilotEngine {
             existingLocations = attribution?.locationsFound.orEmpty(),
             existingTimeline = attribution?.timeline.orEmpty()
         )
+        progress.complete(12, "Public records answered")
 
         // 1. Add Exposed PII & Password Storage Patterns to Breach Agent
         if (deepPublicRecords.piiSummary.exposedFields.isNotEmpty()) {
@@ -632,7 +737,9 @@ object OsintPilotEngine {
         }
 
         // Process Direct Email Registrations (Curated + Blackbird + Holehe)
-        regDef.await().forEach { hit ->
+        val registrations = regDef.await()
+        progress.complete(3, "Registration sites answered")
+        registrations.forEach { hit ->
             val cleanUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)
             val isConfirmed = hit.verificationStatus == "Registered response"
             accounts += PhoneAccountHit(
@@ -690,7 +797,9 @@ object OsintPilotEngine {
         }
 
         // Process Deep Profile Dossiers (TikTok, YouTube, Reddit, Steam, Telegram, SoundCloud, GitHub, etc.)
-        val validatedDeepDossiers = deepDossiersDef.await().filter { card ->
+        val dossiers = deepDossiersDef.await()
+        progress.complete(9, "Deep profile APIs answered")
+        val validatedDeepDossiers = dossiers.filter { card ->
             OsintProfileValidator.hasValidProfilePath(card.profileUrl) &&
             OsintProfileValidator.isValidPlatformUsername(card.platform, card.handle, card.profileUrl) &&
             !OsintProfileValidator.isBoilerplateOrMismatchedDossier(
@@ -735,7 +844,9 @@ object OsintPilotEngine {
             )
         }
 
-        socialMediaDef.await().forEach { social ->
+        val socialMedia = socialMediaDef.await()
+        progress.complete(8, "Social media pages answered")
+        socialMedia.forEach { social ->
             accounts += PhoneAccountHit(
                 platform = "${social.platform} (${social.matchedIdentifier})",
                 status = if (social.verifiedByEmail) "Email Match" else "Handle Match",
@@ -752,7 +863,9 @@ object OsintPilotEngine {
             )
         }
 
-        facebookDef.await().forEach { fb ->
+        val facebookHits = facebookDef.await()
+        progress.complete(11, "Facebook index answered")
+        facebookHits.forEach { fb ->
             accounts += PhoneAccountHit(
                 platform = "Facebook (Public Index)",
                 status = "Web Footprint Match",
@@ -772,6 +885,7 @@ object OsintPilotEngine {
 
         // Process Breaches (Synthesizing BreachDetail for ALL breachNames including Naz.API, AlienStealerLogs, HudsonRock, COMB, Pastebin)
         val breachOutcome = breachDef.await()
+        progress.complete(1, "Breach catalogues answered")
         breachOutcome?.let { bo ->
             val allSynthesized = synthesizeBreachDetails(bo)
             breaches.addAll(allSynthesized)
@@ -787,6 +901,7 @@ object OsintPilotEngine {
 
         // Process Identity Enrichment (Keybase, PGP, Wayback Machine)
         val enrichment = enrichDef.await()
+        progress.complete(2, "Identity enrichment answered")
         enrichment?.let { en ->
             en.keybaseDisplayName?.let {
                 names += AttributedValue(it, "Keybase Profile")
@@ -822,14 +937,18 @@ object OsintPilotEngine {
         }
 
         // Process Email Domain & Network OSINT
-        emailDomainDef.await()?.let { ed ->
+        val emailDomain = emailDomainDef.await()
+        progress.complete(5, "Email domain checks answered")
+        emailDomain?.let { ed ->
             val summary = "Mail Provider: ${ed.mxProvider ?: domain} • Quality Score: ${ed.qualityScore ?: "N/A"}/100 • SPF: ${ed.spf} • DMARC: ${ed.dmarc}"
             publicRecords += AttributedValue(summary, "Email DNS Security")
             ed.reasons.forEach { r ->
                 findings += SourcedFinding(category = "Telemetry", claim = r, sourceName = "Email Domain Scanner", confidence = ConfidenceLevel.HIGH)
             }
         }
-        domainDef.await()?.let { dom ->
+        val domainReport = domainDef.await()
+        progress.complete(6, "Domain network checks answered")
+        domainReport?.let { dom ->
             if (dom.mxRecords.isNotEmpty()) {
                 publicRecords += AttributedValue("MX Records: ${dom.mxRecords.joinToString(", ")}", "DNS")
             }
@@ -839,13 +958,16 @@ object OsintPilotEngine {
         }
 
         // Process Gravatar Photo
-        gravatarCheck.await()?.let { gravatarPhoto ->
+        val gravatar = gravatarCheck.await()
+        progress.complete(7, "Gravatar lookup answered")
+        gravatar?.let { gravatarPhoto ->
             photos += gravatarPhoto
             findings += SourcedFinding(category = "Media", claim = "Gravatar Face Profile Picture Recovered", sourceName = "Gravatar", sourceUrl = gravatarUrl, confidence = ConfidenceLevel.HIGH)
         }
 
         // Process Google & Web Comments
         val commentReport = commentsDef.await()
+        progress.complete(10, "Comment search answered")
         commentReport?.comments?.forEach { hit ->
             publicRecords += AttributedValue("[${hit.platform}] ${hit.title} (${hit.authorMatch}): \"${hit.commentSnippet.take(180)}\"", hit.url)
             findings += SourcedFinding(
@@ -914,6 +1036,8 @@ object OsintPilotEngine {
         context.locationHint?.let { locations += AttributedValue(it, "User Context Hint") }
         context.knownAliases.forEach { aliases += AttributedValue("@$it", "User Context Hint") }
 
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 7, initialLabel = "Checking profile sources")
+
         // 1. Identity & Keybase / PGP / Wayback
         val enrichDef = async {
             runCatching { IdentityEnricher.enrich(clean, isEmail = false) }.getOrNull()
@@ -922,7 +1046,13 @@ object OsintPilotEngine {
         // 2. Username Scanning across 300+ databases + embedded Python engines + PublicProfileApis
         val userScanDef = async {
             val ktHits = runCatching {
-                UsernameScanner.scanWithVariants(clean, limit = UsernameScanner.STANDARD_LIMIT).confirmed
+                UsernameScanner.scanWithVariants(
+                    clean,
+                    limit = UsernameScanner.STANDARD_LIMIT,
+                    onProgress = { checked, total ->
+                        progress.part(1, checked, total, "Profile sites checked: $checked of $total")
+                    }
+                ).confirmed
             }.getOrDefault(emptyList())
             val pyHits = context.appContext?.let { app ->
                 runCatching {
@@ -951,6 +1081,7 @@ object OsintPilotEngine {
         }
 
         val confirmedHits = userScanDef.await()
+        progress.complete(1, "Profile sites answered")
 
         // 4. Deep Profile Dossiers across 24+ APIs and OpenGraph HTML
         val dossiersDef = async {
@@ -958,6 +1089,7 @@ object OsintPilotEngine {
         }
 
         val enrichment = enrichDef.await()
+        progress.complete(0, "Identity enrichment answered")
         enrichment?.let { en ->
             en.keybaseDisplayName?.let {
                 names += AttributedValue(it, "Keybase Profile")
@@ -997,7 +1129,9 @@ object OsintPilotEngine {
             )
         }
 
-        val validatedDossiers = dossiersDef.await().filter { card ->
+        val dossiers = dossiersDef.await()
+        progress.complete(4, "Deep profile APIs answered")
+        val validatedDossiers = dossiers.filter { card ->
             OsintProfileValidator.hasValidProfilePath(card.profileUrl) &&
             OsintProfileValidator.isValidPlatformUsername(card.platform, card.handle, card.profileUrl) &&
             !OsintProfileValidator.isBoilerplateOrMismatchedDossier(
@@ -1054,7 +1188,9 @@ object OsintPilotEngine {
             )
         }
 
-        webDef.await()?.let { web ->
+        val webResult = webDef.await()
+        progress.complete(2, "Open web pages answered")
+        webResult?.let { web ->
             discoveredEmails.addAll(web.extractedEmails.map { it.value })
             discoveredPhones.addAll(web.extractedPhones.map { it.value })
             aliases.addAll(web.extractedHandles)
@@ -1065,7 +1201,9 @@ object OsintPilotEngine {
             }
         }
 
-        commentsDef.await()?.comments?.forEach { hit ->
+        val commentHits = commentsDef.await()
+        progress.complete(3, "Comment search answered")
+        commentHits?.comments?.forEach { hit ->
             publicRecords += AttributedValue("[Google Maps / Web] ${hit.title}: \"${hit.commentSnippet.take(160)}\"", hit.url)
             findings += SourcedFinding(
                 category = "Public Record",
@@ -1088,6 +1226,7 @@ object OsintPilotEngine {
             discoveredHandles = aliases.map { it.value.removePrefix("@") },
             existingLocations = locations
         )
+        progress.complete(5, "Public records answered")
 
         if (deepPublicRecords.piiSummary.exposedFields.isNotEmpty()) {
             val piiClaim = "Exposed PII Classes for @$clean: ${deepPublicRecords.piiSummary.exposedFields.joinToString(", ")}"
@@ -1162,6 +1301,7 @@ object OsintPilotEngine {
                 }
             }
         }
+        progress.complete(6, "Linked email breach checks answered")
 
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }
@@ -1217,6 +1357,8 @@ object OsintPilotEngine {
         context.locationHint?.let { locations += AttributedValue(it, "User Context Hint") }
         context.knownAliases.forEach { aliases += AttributedValue("@$it", "User Context Hint") }
 
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 4, initialLabel = "Checking name sources")
+
         val query = "\"$name\" ${context.locationHint.orEmpty()}".trim()
         val webDef = async {
             runCatching {
@@ -1241,7 +1383,9 @@ object OsintPilotEngine {
             )
         }
 
-        ghUsersDef.await().forEach { u ->
+        val ghUsers = ghUsersDef.await()
+        progress.complete(1, "GitHub search answered")
+        ghUsers.forEach { u ->
             accounts += PhoneAccountHit("GitHub (@${u.login})", "Matched Name Search", "GitHub user matching \"$name\"", u.htmlUrl, confirmed = true)
             aliases += AttributedValue("@${u.login}", "GitHub")
             if (u.avatarUrl.startsWith("http")) {
@@ -1250,7 +1394,9 @@ object OsintPilotEngine {
             findings += SourcedFinding(category = "Registration", claim = "GitHub Profile matching \"$name\": @${u.login}", sourceName = "GitHub Search", sourceUrl = u.htmlUrl, confidence = ConfidenceLevel.MEDIUM)
         }
 
-        webDef.await()?.let { web ->
+        val nameWeb = webDef.await()
+        progress.complete(0, "Open web pages answered")
+        nameWeb?.let { web ->
             discoveredEmails.addAll(web.extractedEmails.map { it.value })
             discoveredPhones.addAll(web.extractedPhones.map { it.value })
             aliases.addAll(web.extractedHandles)
@@ -1268,6 +1414,7 @@ object OsintPilotEngine {
         }
 
         val deepPublicRecords = deepRecordsDef.await()
+        progress.complete(2, "Public records answered")
         deepPublicRecords.filings.forEach { filing ->
             publicRecords += AttributedValue("[${filing.category}] ${filing.title} — ${filing.detail}", filing.url)
             filing.addressOrLocation?.let { addr ->
@@ -1305,6 +1452,7 @@ object OsintPilotEngine {
                 }
             }
         }
+        progress.complete(3, "Linked email breach checks answered")
 
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }

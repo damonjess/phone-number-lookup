@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class PythonToolMode(val label: String) {
     SHERLOCK_PY("Python: Sherlock"),
@@ -349,7 +350,10 @@ object PythonOsintBridge {
         }
 
         val (verifiedHits, controlDiscarded) = verifyUpstreamHits(username, hits)
+        // A page that says the profile is not there is not a result: drop it, the same way a
+        // recheck removes a "Not found" row. Its site stays counted as answered.
         val dedupedHits = verifiedHits
+            .filterNot { it.verificationStatus == "Not found" }
             .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
             .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
 
@@ -394,6 +398,8 @@ object PythonOsintBridge {
         // Load once: a failed dataset download would otherwise be retried for every hit.
         val sites = runCatching { OsintDatasets.loadUsernameDatabases() }.getOrDefault(emptyList())
         val semaphore = Semaphore(6)
+        // One page read per hit that has no local probe, capped so a slow site cannot stall a scan.
+        val pageBudget = AtomicInteger(MAX_PAGE_INSPECTIONS)
         val classified = hits.map { hit ->
             async {
                 semaphore.withPermit {
@@ -409,10 +415,16 @@ object PythonOsintBridge {
                             ).verdict == ProbeVerdict.FOUND
                         }.getOrDefault(false)
                     }
+                    val wall = if (probe == null && pageBudget.getAndDecrement() > 0) {
+                        inspectProfilePage(hit.profileUrl)
+                    } else {
+                        PageWall.NONE
+                    }
                     classifyUpstreamHit(
                         hit,
                         hasProbe = probe != null,
-                        controlSaysFound = controlSaysFound
+                        controlSaysFound = controlSaysFound,
+                        wall = wall
                     )
                 }
             }
@@ -429,13 +441,39 @@ object PythonOsintBridge {
         return sites.firstOrNull { SiteKey.of(it.profileTemplate.replace("{account}", username)) == key }
     }
 
+    /**
+     * Reads a profile page once and reports what the site really served. A page that is an age
+     * check, a country block or a "no such profile" message cannot support a match.
+     */
+    private suspend fun inspectProfilePage(url: String): PageWall {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return PageWall.NONE
+        val response = runCatching { ScanHttp.get(url = url, timeoutMs = 6_000) }.getOrNull()
+            ?: return PageWall.NONE
+        // Only a page we could actually read can be judged. A refusal (403, Cloudflare, bot
+        // check) says nothing about the profile: Medium, Behance and Letterboxd refuse the
+        // app's request even for profiles that exist and open in a browser.
+        if (response.isNetworkError || response.code !in 200..299) return PageWall.NONE
+        return PageWalls.detect(response.body)
+    }
+
     /** Null means the upstream hit failed its control check and must be discarded. */
     internal fun classifyUpstreamHit(
         hit: UsernameHit,
         hasProbe: Boolean,
-        controlSaysFound: Boolean
+        controlSaysFound: Boolean,
+        wall: PageWall = PageWall.NONE
     ): UsernameHit? = when {
         controlSaysFound -> null
+        wall == PageWall.NOT_FOUND -> hit.copy(
+            evidence = hit.evidence + " • the page says this profile does not exist",
+            confidence = "Low (the site says the profile is not there)",
+            verificationStatus = "Not found"
+        )
+        wall == PageWall.VERIFICATION -> hit.copy(
+            evidence = hit.evidence + " • the page shows an age, country or bot check instead of the profile",
+            confidence = "Low (the profile page could not be seen)",
+            verificationStatus = "Blocked / needs manual check"
+        )
         hasProbe -> hit.copy(
             evidence = hit.evidence + " • control check passed",
             confidence = "Medium (control check passed)",
@@ -448,6 +486,9 @@ object PythonOsintBridge {
             verificationStatus = "Upstream match (unverified)"
         )
     }
+
+    /** Page reads per scan; keeps the extra accuracy from slowing a scan down without limit. */
+    private const val MAX_PAGE_INSPECTIONS = 12
 
     /**
      * Runs the native merged-database scan and an embedded-Python scan into one result.

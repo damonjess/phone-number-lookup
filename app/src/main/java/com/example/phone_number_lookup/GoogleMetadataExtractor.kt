@@ -1,5 +1,6 @@
 package com.example.phone_number_lookup
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -186,7 +187,23 @@ object GoogleMetadataExtractor {
 
     private val extractCache = ConcurrentHashMap<String, GoogleAccountMetadata>()
 
+    private const val GOOGLE_KEY_WARNING =
+        "Google access key is expired or revoked. Add a new refresh token to secrets.properties and rebuild the app."
+
+    private fun logD(tag: String, msg: String) {
+        runCatching { Log.d(tag, msg) }.onFailure { println("[$tag] $msg") }
+    }
+    private fun logW(tag: String, msg: String) {
+        runCatching { Log.w(tag, msg) }.onFailure { println("[$tag] $msg") }
+    }
+    private fun logE(tag: String, msg: String) {
+        runCatching { Log.e(tag, msg) }.onFailure { println("[$tag] $msg") }
+    }
+
+    /** Set when Google rejects the refresh token, so the card can explain its missing fields. */
     @Volatile
+    internal var tokenWarning: String? = null
+
     private var cachedRefreshedAccessToken: String? = null
     @Volatile
     private var cachedTokenExpiryMs: Long = 0L
@@ -408,6 +425,7 @@ object GoogleMetadataExtractor {
                 calendarPublic = calendarInfo.isPublic,
                 calendarSummary = calendarInfo.summary,
                 discoveryNotes = notes,
+                error = if (mergedGaia == null) tokenWarning else null,
                 playGamesUsername = harvested?.playGamesUsername ?: seedContributor?.playGamesUsername,
                 playGamesId = harvested?.playGamesId ?: seedContributor?.playGamesId,
                 playGamesTitle = harvested?.playGamesTitle ?: seedContributor?.playGamesTitle,
@@ -430,8 +448,13 @@ object GoogleMetadataExtractor {
     }
 
     internal suspend fun resolveGaiaViaGooglePeopleApi(email: String): ParsedContribData? {
+        logD("GooglePeopleApi", "resolveGaiaViaGooglePeopleApi called for email: $email")
         var token = getActiveGooglePeopleToken(forceRefresh = false)
-            ?: return NativeWebScraper.loadResolvedGaiaIndex(email)
+        logD("GooglePeopleApi", "Initial token retrieved: ${token?.take(15)}...")
+        if (token == null) {
+            logW("GooglePeopleApi", "token is null, returning loadResolvedGaiaIndex")
+            return NativeWebScraper.loadResolvedGaiaIndex(email)
+        }
         val createUrl = "https://people.googleapis.com/v1/people:createContact?personFields=names,photos,metadata,emailAddresses"
         val payload = JSONObject().apply {
             put("emailAddresses", JSONArray().put(JSONObject().put("value", email.trim())))
@@ -447,10 +470,13 @@ object GoogleMetadataExtractor {
                 "Accept" to "application/json"
             )
         )
+        logD("GooglePeopleApi", "createContact response code: ${resp.code}, isOk: ${resp.isOk}, body length: ${resp.body.length}, body: ${resp.body}")
 
         // If the ya29 access token expired, force a refresh using GOOGLE_REFRESH_TOKEN and retry immediately
         if (!resp.isOk || resp.body.isBlank()) {
+            logW("GooglePeopleApi", "createContact failed with code ${resp.code}. Forcing refresh...")
             val refreshed = getActiveGooglePeopleToken(forceRefresh = true)
+            logD("GooglePeopleApi", "Refreshed token: ${refreshed?.take(15)}...")
             if (refreshed != null && refreshed != token) {
                 token = refreshed
                 resp = ScanHttp.post(
@@ -463,10 +489,13 @@ object GoogleMetadataExtractor {
                         "Accept" to "application/json"
                     )
                 )
+                logD("GooglePeopleApi", "Retry createContact response code: ${resp.code}, isOk: ${resp.isOk}, body: ${resp.body}")
             }
         }
 
         if (!resp.isOk || resp.body.isBlank()) {
+            logE("GooglePeopleApi", "Final createContact failed with code ${resp.code}, body: ${resp.body}")
+            if (resp.code == 401 || resp.code == 403) tokenWarning = GOOGLE_KEY_WARNING
             return NativeWebScraper.loadResolvedGaiaIndex(email)
         }
 
@@ -623,23 +652,42 @@ object GoogleMetadataExtractor {
 
         val clientId = runCatching {
             BuildConfig::class.java.getField("GOOGLE_CLIENT_ID").get(null) as? String
-        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: "407408718192.apps.googleusercontent.com"
 
         val clientSecret = runCatching {
             BuildConfig::class.java.getField("GOOGLE_CLIENT_SECRET").get(null) as? String
-        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        }.getOrNull()?.trim().orEmpty()
 
-        if (!refreshToken.isNullOrBlank() && !clientId.isNullOrBlank() && !clientSecret.isNullOrBlank()) {
-            val formBody = "client_id=${ScanHttp.encode(clientId)}" +
-                "&client_secret=${ScanHttp.encode(clientSecret)}" +
-                "&refresh_token=${ScanHttp.encode(refreshToken)}" +
-                "&grant_type=refresh_token"
-            val tokenResp = ScanHttp.post(
-                url = "https://oauth2.googleapis.com/token",
-                body = formBody,
-                contentType = "application/x-www-form-urlencoded",
-                timeoutMs = 8_000
-            )
+        if (!refreshToken.isNullOrBlank() && !clientId.isNullOrBlank()) {
+            val formBody = buildString {
+                append("client_id=").append(ScanHttp.encode(clientId))
+                if (clientSecret.isNotBlank()) {
+                    append("&client_secret=").append(ScanHttp.encode(clientSecret))
+                }
+                append("&refresh_token=").append(ScanHttp.encode(refreshToken))
+                append("&grant_type=refresh_token")
+            }
+            val tokenResp = try {
+                val conn = (URL("https://oauth2.googleapis.com/token").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    setRequestProperty("User-Agent", "google-oauth-playground")
+                }
+                conn.outputStream.use { os ->
+                    os.write(formBody.toByteArray(Charsets.UTF_8))
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val respText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                HttpResponse(code, respText)
+            } catch (e: Exception) {
+                HttpResponse(-1, e.message.orEmpty())
+            }
+            logD("GooglePeopleApi", "oauth2 token refresh resp code: ${tokenResp.code}, isOk: ${tokenResp.isOk}, body: ${tokenResp.body}")
             if (tokenResp.isOk && tokenResp.body.isNotBlank()) {
                 val json = runCatching { JSONObject(tokenResp.body) }.getOrNull()
                 val fresh = json?.optString("access_token")?.takeIf { it.isNotBlank() }
@@ -647,9 +695,12 @@ object GoogleMetadataExtractor {
                 if (fresh != null) {
                     cachedRefreshedAccessToken = fresh
                     cachedTokenExpiryMs = now + (expiresInSec - 120L) * 1000L
+                    tokenWarning = null
                     return fresh
                 }
             }
+            logW("GooglePeopleApi", "oauth2 token refresh failed! code: ${tokenResp.code}, body: ${tokenResp.body}")
+            tokenWarning = GOOGLE_KEY_WARNING
         }
 
         if (forceRefresh) return null

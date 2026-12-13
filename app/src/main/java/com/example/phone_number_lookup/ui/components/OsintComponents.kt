@@ -89,6 +89,17 @@ fun OsintToolSectionCard(
     )
 }
 
+/** Green only for a checked match; walls and missing profiles must not look like one. */
+private fun statusTone(status: String): Tone = when {
+    status.startsWith("Blocked", ignoreCase = true) -> Tone.DANGER
+    status.startsWith("Not found", ignoreCase = true) ||
+        status.startsWith("Unavailable", ignoreCase = true) -> Tone.WARNING
+    status.contains("unverified", ignoreCase = true) -> Tone.INFO
+    status.startsWith("Matched", ignoreCase = true) ||
+        status.contains("Registered response", ignoreCase = true) -> Tone.ACCENT
+    else -> Tone.NEUTRAL
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OsintResultCard(
@@ -131,7 +142,7 @@ fun OsintResultCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (verificationStatus.isNotBlank()) {
-                    Pill(verificationStatus, tone = Tone.ACCENT)
+                    Pill(verificationStatus, tone = statusTone(verificationStatus))
                 }
                 if (confidence.isNotBlank()) {
                     Text(

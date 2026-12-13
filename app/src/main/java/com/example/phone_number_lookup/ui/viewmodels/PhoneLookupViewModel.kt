@@ -63,6 +63,9 @@ data class PhoneLookupUiState(
     val isCheckingHealth: Boolean = false,
     val deepFootprint: DeepPhoneOsintReport? = null,
     val isDeepFootprintScanning: Boolean = false,
+    /** Real counters for the parallel phone checks, so the UI bar never guesses. */
+    val scanSourcesDone: Int = 0,
+    val scanSourcesTotal: Int = 0,
     val isLoading: Boolean = false,
     val phoneIntelligenceReport: UnifiedPhoneIntelligenceReport? = null,
 )
@@ -137,6 +140,9 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 isPhoneInfogaServerRunning = false,
                 deepFootprint = null,
                 isDeepFootprintScanning = true,
+                // Web search, caller reports, reputation sites and directory footprint.
+                scanSourcesDone = 0,
+                scanSourcesTotal = 4,
                 isLoading = true,
                 phoneIntelligenceReport = null,
             )
@@ -191,7 +197,9 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } finally {
                 if (scans.isCurrent(active)) {
-                    _uiState.update { it.copy(isSearching = false) }
+                    _uiState.update {
+                        it.copy(isSearching = false, scanSourcesDone = it.scanSourcesDone + 1)
+                    }
                 }
             }
         }
@@ -205,7 +213,9 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } finally {
                 if (scans.isCurrent(active)) {
-                    _uiState.update { it.copy(isSpamScanning = false) }
+                    _uiState.update {
+                        it.copy(isSpamScanning = false, scanSourcesDone = it.scanSourcesDone + 1)
+                    }
                     refreshVerdict()
                 }
             }
@@ -220,7 +230,9 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } finally {
                 if (scans.isCurrent(active)) {
-                    _uiState.update { it.copy(isReputationScanning = false) }
+                    _uiState.update {
+                        it.copy(isReputationScanning = false, scanSourcesDone = it.scanSourcesDone + 1)
+                    }
                     refreshVerdict()
                 }
             }
@@ -271,7 +283,9 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 }
             } finally {
                 if (scans.isCurrent(active)) {
-                    _uiState.update { it.copy(isDeepFootprintScanning = false) }
+                    _uiState.update {
+                        it.copy(isDeepFootprintScanning = false, scanSourcesDone = it.scanSourcesDone + 1)
+                    }
                     refreshVerdict()
                 }
             }

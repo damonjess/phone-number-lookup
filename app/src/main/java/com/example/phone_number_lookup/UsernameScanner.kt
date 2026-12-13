@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -200,9 +201,19 @@ object UsernameScanner {
                     )
                 }
                 // Space out requests to the same website first, then take a concurrency slot.
+                // The deadline covers only the request itself, never the wait for a slot.
                 HostGate.run(hostKey) {
                     semaphore.withPermit {
-                        val result = ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
+                        val result = withTimeoutOrNull(PROBE_DEADLINE_MS) {
+                            ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
+                        } ?: ProbeResult(
+                            site = site,
+                            verdict = ProbeVerdict.UNKNOWN,
+                            profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+                            statusCode = -1,
+                            evidence = "No answer before the probe deadline",
+                            failure = ProbeFailure.NETWORK
+                        )
                         onEach()
                         result
                     }
@@ -218,7 +229,9 @@ object UsernameScanner {
                     r
                 } else {
                     HostGate.run(HostGate.hostKey(r.site.urlTemplate)) {
-                        semaphore.withPermit { recover(r, name) }
+                        semaphore.withPermit {
+                            withTimeoutOrNull(PROBE_DEADLINE_MS) { recover(r, name) } ?: r
+                        }
                     }
                 }
             }
@@ -460,6 +473,9 @@ object UsernameScanner {
     fun availableSiteCount(): Int = OsintDatasets.cachedUsernameCount()
 
     /** Sites scanned by each depth button. The labels in the UI are built from these. */
+    /** Hard cap for one site check, including its retry. */
+    private const val PROBE_DEADLINE_MS = 25_000L
+
     const val QUICK_LIMIT = 150
     const val DEFAULT_LIMIT = 300
     const val STANDARD_LIMIT = DEFAULT_LIMIT

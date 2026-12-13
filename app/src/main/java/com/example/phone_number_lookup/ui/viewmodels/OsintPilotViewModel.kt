@@ -36,6 +36,8 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
     val uiState: StateFlow<OsintPilotUiState> = _uiState.asStateFlow()
 
     private var investigationJob: Job? = null
+    // Bumped on every launch, clear and restore, so a late update from a cancelled run is dropped.
+    private var runToken = 0
 
     fun onTargetInputChanged(input: String) {
         _uiState.update { it.copy(targetInput = input) }
@@ -62,6 +64,7 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
         if (target.isBlank()) return
 
         investigationJob?.cancel()
+        val token = ++runToken
 
         val context = PilotContext(
             locationHint = _uiState.value.locationHint.trim().takeIf { it.isNotBlank() },
@@ -86,23 +89,29 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
                     explicitType = _uiState.value.targetType,
                     context = context
                 ) { update ->
+                    if (token == runToken) {
+                        _uiState.update { state ->
+                            state.copy(
+                                report = update,
+                                isInvestigating = update.isRunning
+                            )
+                        }
+                    }
+                }
+                if (token == runToken) {
                     _uiState.update { state ->
+                        val history = (listOf(finalReport) + state.investigationHistory).distinctBy { it.investigationId }
                         state.copy(
-                            report = update,
-                            isInvestigating = update.isRunning
+                            report = finalReport,
+                            isInvestigating = false,
+                            investigationHistory = history
                         )
                     }
                 }
-                _uiState.update { state ->
-                    val history = (listOf(finalReport) + state.investigationHistory).distinctBy { it.investigationId }
-                    state.copy(
-                        report = finalReport,
-                        isInvestigating = false,
-                        investigationHistory = history
-                    )
-                }
             }.onFailure { err ->
-                _uiState.update { it.copy(isInvestigating = false, exportStatus = "Investigation failed: ${err.message}") }
+                if (token == runToken) {
+                    _uiState.update { it.copy(isInvestigating = false, exportStatus = "Investigation failed: ${err.message}") }
+                }
             }
         }
     }
@@ -110,6 +119,7 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
     /** Reopens a finished report from the session history without re-running it. */
     fun restoreReport(report: PilotInvestigationReport) {
         investigationJob?.cancel()
+        runToken++
         _uiState.update {
             it.copy(report = report, isInvestigating = false, exportStatus = null)
         }
@@ -117,6 +127,7 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clear() {
         investigationJob?.cancel()
+        runToken++
         _uiState.update {
             it.copy(
                 targetInput = "",

@@ -70,6 +70,7 @@ import com.example.phone_number_lookup.ui.components.OsintToolSectionCard
 import com.example.phone_number_lookup.ui.components.PhoneProfileSummaryCard
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.ResultRow
+import com.example.phone_number_lookup.ui.components.ScanProgressBar
 import com.example.phone_number_lookup.ui.components.ScreenHeader
 import com.example.phone_number_lookup.ui.components.SearchField
 import com.example.phone_number_lookup.ui.components.SectionCard
@@ -258,6 +259,17 @@ fun PhoneLookupScreen(
             val carrierHint = PhoneNumberUtils.getUkCarrierHint(normalized)
                 ?: uiState.deepFootprint?.carrierAllocationHint
             val isValidNumber = PhoneNumberUtils.isValid(normalized)
+
+            // Real percentage over the parallel phone checks, counted by the view model.
+            if (uiState.scanSourcesTotal > 0 && uiState.scanSourcesDone < uiState.scanSourcesTotal) {
+                ScanProgressBar(
+                    done = uiState.scanSourcesDone,
+                    total = uiState.scanSourcesTotal,
+                    label = "Scanning sources",
+                    detail = "${uiState.scanSourcesDone} of ${uiState.scanSourcesTotal} sources answered.",
+                )
+                Spacer(modifier = Modifier.height(Space.md))
+            }
 
             uiState.verdict?.let { verdict ->
                 VerdictCard(verdict)

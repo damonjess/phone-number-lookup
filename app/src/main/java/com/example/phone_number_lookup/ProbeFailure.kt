@@ -79,3 +79,50 @@ object ProbeFailures {
         return "$n ${if (n == 1) "site" else "sites"} couldn't be checked automatically: $parts."
     }
 }
+
+/**
+ * What a profile address really served. Upstream tools mark a site "found" from a status code
+ * alone, so a page that is really an age check, a country block or a "no such profile" message
+ * would otherwise reach the user as a result and fail when opened.
+ */
+enum class PageWall {
+    NONE,
+
+    /** Age check, country block or bot check shown instead of the profile. */
+    VERIFICATION,
+
+    /** The site itself says this profile does not exist. */
+    NOT_FOUND,
+}
+
+object PageWalls {
+
+    /** Wording that a real profile page does not carry. */
+    private val VERIFICATION_MARKERS = listOf(
+        "verify your age", "verifie a sua idade", "verificar a sua idade", "verifique a sua idade",
+        "age verification", "adult verification", "you must be 18", "must be 18 or older",
+        "access restricted", "temporarily block access", "not available in your country",
+        "not available in your region",
+    )
+
+    private val NOT_FOUND_MARKERS = listOf(
+        "this profile doesn't exist", "this profile does not exist",
+        "this user doesn't exist", "this user does not exist",
+        "user not found", "profile not found", "account not found", "no such user",
+        // Pages that build with Next.js often put the record itself in the page data, with no
+        // "not found" text in the HTML at all. A null record is a missing profile (CSSBattle).
+        "\"player\":null", "\"player\": null",
+    )
+
+    private const val SCAN_CHARS = 200_000
+
+    fun detect(body: String): PageWall {
+        if (body.isEmpty()) return PageWall.NONE
+        val text = body.take(SCAN_CHARS).lowercase()
+        return when {
+            NOT_FOUND_MARKERS.any { it in text } -> PageWall.NOT_FOUND
+            VERIFICATION_MARKERS.any { it in text } -> PageWall.VERIFICATION
+            else -> PageWall.NONE
+        }
+    }
+}

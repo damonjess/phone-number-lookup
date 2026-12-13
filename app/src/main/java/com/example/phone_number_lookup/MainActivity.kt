@@ -2,6 +2,7 @@ package com.example.phone_number_lookup
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
@@ -18,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -55,11 +57,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -159,12 +164,18 @@ private fun InAppOsintBrowserDialog(
     var isDesktopMode by remember { mutableStateOf(false) }
     var httpErrorCode by remember(request.url) { mutableIntStateOf(0) }
     var hasNetworkError by remember(request.url) { mutableStateOf(false) }
+    // Kept false until the WebView has a real frame, so the empty surface never shows.
+    var pageVisible by remember(request.url) { mutableStateOf(false) }
+    // What the loaded page really is, read from its own visible text.
+    var wallKind by remember(request.url) { mutableStateOf(PageWall.NONE) }
 
     val defaultUa = remember(context) { WebSettings.getDefaultUserAgent(context) }
     val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     val reloadPage = {
         isLoading = true
+        pageVisible = false
+        wallKind = PageWall.NONE
         httpErrorCode = 0
         hasNetworkError = false
         webViewRef?.let { webView ->
@@ -201,39 +212,28 @@ private fun InAppOsintBrowserDialog(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 2.dp
                 ) {
+                    // One row squeezed the title onto four lines and cut the address to
+                    // "https:", so the controls and the address each get their own row.
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(start = 4.dp, end = 4.dp, top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             IconButton(onClick = dismissAndHarvest) {
                                 Icon(Icons.Filled.Close, contentDescription = "Close in-app view")
                             }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 6.dp)
-                            ) {
-                                Text(
-                                    text = "IN-APP NATIVE BROWSER",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = currentUrl,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            IconButton(
-                                onClick = { reloadPage() }
-                            ) {
+                            Text(
+                                text = "IN-APP BROWSER",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { reloadPage() }) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Reload page")
                             }
                             TextButton(
@@ -244,22 +244,42 @@ private fun InAppOsintBrowserDialog(
                             ) {
                                 Text(if (isDesktopMode) "Mob" else "Desk")
                             }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 8.dp, end = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             TextButton(
                                 onClick = {
                                     if (webViewRef?.canGoBack() == true) {
                                         webViewRef?.goBack()
                                     }
                                 },
-                                enabled = webViewRef?.canGoBack() == true
+                                enabled = webViewRef?.canGoBack() == true,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             ) {
-                                Text("Back")
+                                Text("‹ Back")
                             }
+                            Text(
+                                text = currentUrl,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 4.dp),
+                            )
                             TextButton(
                                 onClick = {
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
                                     }
-                                }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             ) {
                                 Text("Ext ↗")
                             }
@@ -304,80 +324,154 @@ private fun InAppOsintBrowserDialog(
                     }
                 }
 
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            webViewRef = this
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = true
-                                setSupportZoom(true)
-                                builtInZoomControls = true
-                                displayZoomControls = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString = defaultUa
+                if (wallKind != PageWall.NONE) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (wallKind == PageWall.NOT_FOUND) {
+                                    "The site says this profile does not exist."
+                                } else {
+                                    "The site shows an age, country or bot check instead of the profile."
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                softWrap = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("Chrome")
                             }
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    req: WebResourceRequest?
-                                ): Boolean {
-                                    val target = req?.url?.toString() ?: return false
-                                    if (!target.startsWith("http://") && !target.startsWith("https://")) {
-                                        runCatching {
-                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                                        }
-                                        return true
-                                    }
-                                    currentUrl = target
-                                    return false
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    isLoading = false
-                                    if (!url.isNullOrBlank()) currentUrl = url
-                                    CookieManager.getInstance().flush()
-                                    if (view != null && url != null) {
-                                        NativeWebScraper.attachInteractiveHarvester(view, url)
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        isLoading = false
-                                        val code = errorResponse?.statusCode ?: 0
-                                        if (code >= 400) {
-                                            httpErrorCode = code
-                                        }
-                                    }
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        isLoading = false
-                                        hasNetworkError = true
-                                    }
-                                }
-                            }
-                            loadUrl(request.url)
                         }
                     }
-                )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        // Pages are light. A white base stops the dark app window showing
+                        // through as a black screen while the WebView paints its first frame.
+                        .background(Color.White),
+                ) {
+                    AndroidView(
+                        // Hidden until the first frame is ready, so a tap is never needed to paint.
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (pageVisible) 1f else 0f),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                webViewRef = this
+                                setBackgroundColor(android.graphics.Color.WHITE)
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = true
+                                    setSupportZoom(true)
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    userAgentString = defaultUa
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        isLoading = true
+                                        pageVisible = false
+                                        wallKind = PageWall.NONE
+                                    }
+
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        req: WebResourceRequest?
+                                    ): Boolean {
+                                        val target = req?.url?.toString() ?: return false
+                                        if (!target.startsWith("http://") && !target.startsWith("https://")) {
+                                            runCatching {
+                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                            }
+                                            return true
+                                        }
+                                        currentUrl = target
+                                        return false
+                                    }
+
+                                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                        isLoading = false
+                                        pageVisible = true
+                                        // Some devices hold the first frame until the view is
+                                        // invalidated, which is why a tap used to reveal the page.
+                                        view?.invalidate()
+                                        view?.postInvalidateOnAnimation()
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        isLoading = false
+                                        pageVisible = true
+                                        if (!url.isNullOrBlank()) currentUrl = url
+                                        CookieManager.getInstance().flush()
+                                        view?.postInvalidate()
+                                        if (view != null && url != null) {
+                                            NativeWebScraper.attachInteractiveHarvester(view, url)
+                                        }
+                                        // Ask the page what it really shows, so a check or a missing
+                                        // profile is named instead of looking like a broken app.
+                                        view?.evaluateJavascript(
+                                            "(function() { return document.body ? (document.body.innerText || '').slice(0, 4000) : ''; })();"
+                                        ) { raw ->
+                                            val text = NativeWebScraper.decodeJsString(raw).orEmpty()
+                                            wallKind = PageWalls.detect(text)
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            isLoading = false
+                                            pageVisible = true
+                                            val code = errorResponse?.statusCode ?: 0
+                                            if (code >= 400) {
+                                                httpErrorCode = code
+                                            }
+                                        }
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            isLoading = false
+                                            pageVisible = true
+                                            hasNetworkError = true
+                                        }
+                                    }
+                                }
+                                loadUrl(request.url)
+                                post { invalidate() }
+                            }
+                        }
+                    )
+                }
             }
         }
     }
