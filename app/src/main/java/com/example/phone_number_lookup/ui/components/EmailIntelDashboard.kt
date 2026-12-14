@@ -150,8 +150,10 @@ fun EmailIntelDashboard(
             null
         } else {
             val primary = sources.first()
+            val mergedGaiaId = sources.firstNotNullOfOrNull { it.gaiaId }
             primary.copy(
-                gaiaId = sources.firstNotNullOfOrNull { it.gaiaId },
+                gaiaId = mergedGaiaId,
+                error = if (mergedGaiaId == null) sources.firstNotNullOfOrNull { it.error } else null,
                 fullName = sources.firstNotNullOfOrNull { it.fullName?.takeUnless { n -> NativeWebScraper.isBogusGoogleName(n) } },
                 firstName = sources.firstNotNullOfOrNull { it.firstName },
                 lastName = sources.firstNotNullOfOrNull { it.lastName },
@@ -1584,6 +1586,10 @@ private fun IntelBaseGoogleFullCard(
                         }
                     }
                 }
+            }
+
+            if (!google.error.isNullOrBlank()) {
+                Notice(text = google.error!!, tone = Tone.DANGER)
             }
 
             if (!google.fullName.isNullOrBlank() || !profileUrl.isNullOrBlank() || !google.avatarUrl.isNullOrBlank()) {

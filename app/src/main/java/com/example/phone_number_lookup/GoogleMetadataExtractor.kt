@@ -188,7 +188,7 @@ object GoogleMetadataExtractor {
     private val extractCache = ConcurrentHashMap<String, GoogleAccountMetadata>()
 
     private const val GOOGLE_KEY_WARNING =
-        "Google access key is expired or revoked. Add a new refresh token to secrets.properties and rebuild the app."
+        "Google refused the saved key (expired, revoked, or from another OAuth client). Add a new refresh token to secrets.properties, then rebuild the app."
 
     private fun logD(tag: String, msg: String) {
         runCatching { Log.d(tag, msg) }.onFailure { println("[$tag] $msg") }
@@ -204,6 +204,7 @@ object GoogleMetadataExtractor {
     @Volatile
     internal var tokenWarning: String? = null
 
+    @Volatile
     private var cachedRefreshedAccessToken: String? = null
     @Volatile
     private var cachedTokenExpiryMs: Long = 0L
@@ -248,6 +249,7 @@ object GoogleMetadataExtractor {
         hintLocations: List<String> = emptyList()
     ): GoogleAccountMetadata = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
+        tokenWarning = null
         if (cleanEmail.isBlank() || '@' !in cleanEmail) {
             return@withContext finalizeMetadata(GoogleAccountMetadata(email = cleanEmail, accountStatus = "Invalid email format"))
         }
@@ -495,9 +497,14 @@ object GoogleMetadataExtractor {
 
         if (!resp.isOk || resp.body.isBlank()) {
             logE("GooglePeopleApi", "Final createContact failed with code ${resp.code}, body: ${resp.body}")
-            if (resp.code == 401 || resp.code == 403) tokenWarning = GOOGLE_KEY_WARNING
+            tokenWarning = when {
+                resp.code == 403 -> "Google refused the People API request (403). Check that the People API is enabled and that the key has the contacts scope."
+                resp.code == 401 -> tokenWarning ?: GOOGLE_KEY_WARNING
+                else -> tokenWarning ?: "Google People API request failed (HTTP ${resp.code}). Try again later."
+            }
             return NativeWebScraper.loadResolvedGaiaIndex(email)
         }
+        tokenWarning = null
 
         var currentJson = runCatching { JSONObject(resp.body) }.getOrNull() ?: return null
         val resourceName = currentJson.optString("resourceName").takeIf { it.isNotBlank() }
@@ -652,13 +659,13 @@ object GoogleMetadataExtractor {
 
         val clientId = runCatching {
             BuildConfig::class.java.getField("GOOGLE_CLIENT_ID").get(null) as? String
-        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: "407408718192.apps.googleusercontent.com"
+        }.getOrNull()?.trim().orEmpty()
 
         val clientSecret = runCatching {
             BuildConfig::class.java.getField("GOOGLE_CLIENT_SECRET").get(null) as? String
         }.getOrNull()?.trim().orEmpty()
 
-        if (!refreshToken.isNullOrBlank() && !clientId.isNullOrBlank()) {
+        if (!refreshToken.isNullOrBlank() && clientId.isNotBlank()) {
             val formBody = buildString {
                 append("client_id=").append(ScanHttp.encode(clientId))
                 if (clientSecret.isNotBlank()) {
@@ -700,7 +707,15 @@ object GoogleMetadataExtractor {
                 }
             }
             logW("GooglePeopleApi", "oauth2 token refresh failed! code: ${tokenResp.code}, body: ${tokenResp.body}")
-            tokenWarning = GOOGLE_KEY_WARNING
+            val googleError = runCatching {
+                JSONObject(tokenResp.body).optString("error")
+            }.getOrNull().orEmpty()
+            tokenWarning = when {
+                // code -1 is a transport failure, not a rejected key.
+                tokenResp.code == -1 -> "Google token refresh failed: no network. Check your internet connection and try again."
+                googleError.isNotBlank() -> "$GOOGLE_KEY_WARNING (Google error: $googleError)"
+                else -> GOOGLE_KEY_WARNING
+            }
         }
 
         if (forceRefresh) return null
