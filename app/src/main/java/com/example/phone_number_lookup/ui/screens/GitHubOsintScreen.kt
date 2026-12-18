@@ -161,6 +161,66 @@ fun GitHubOsintScreen(
                 if (p.sshKeys.isNotEmpty()) {
                     MetadataBlock("Published SSH keys (${p.sshKeys.size})", p.sshKeys)
                 }
+                if (p.sshSigningKeys.isNotEmpty()) {
+                    MetadataBlock("SSH signing keys (${p.sshSigningKeys.size})", p.sshSigningKeys)
+                }
+                if (p.socialAccounts.isNotEmpty()) {
+                    MetadataBlock("Linked social accounts", p.socialAccounts)
+                }
+                if (p.orgs.isNotEmpty()) {
+                    MetadataBlock("Organisations", p.orgs)
+                }
+                if (p.recentRepos.isNotEmpty()) {
+                    Spacer(Modifier.height(Space.md))
+                    Text(
+                        text = "Recently updated repositories",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    p.recentRepos.forEach { repo ->
+                        Surface(
+                            onClick = { openUrl(context, repo.htmlUrl) },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = repo.fullName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    softWrap = true,
+                                )
+                                val meta = buildList {
+                                    repo.language?.let { add(it) }
+                                    repo.stars?.let { add("★ $it") }
+                                    repo.forks?.let { add("${it} forks") }
+                                }.joinToString(" • ")
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        text = meta,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                repo.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (p.recentActivity.isNotEmpty()) {
+                    MetadataBlock("Recent public activity", p.recentActivity)
+                }
                 if (p.gists.isNotEmpty()) {
                     Spacer(Modifier.height(Space.md))
                     Text(

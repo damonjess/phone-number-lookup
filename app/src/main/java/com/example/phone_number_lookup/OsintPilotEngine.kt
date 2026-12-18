@@ -479,6 +479,59 @@ object OsintPilotEngine {
                     )
                 }
             }
+            u.ofcomLive?.let { block ->
+                val detail = buildString {
+                    append("Ofcom block ${block.block}: ${block.status}")
+                    block.provider?.let { append(" • holder $it") }
+                    block.allocationDate?.let { append(" • allocated $it") }
+                }
+                publicRecords += AttributedValue(detail, "Ofcom Numbering Data")
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = detail,
+                    sourceName = "Ofcom Numbering Data",
+                    sourceUrl = block.sourceUrl.takeIf { it.isNotBlank() },
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            u.usComplaints?.takeIf { it.checked }?.let { c ->
+                if (c.ftcTotal > 0) {
+                    val detail = buildString {
+                        append("FTC Do Not Call complaints: ${c.ftcTotal}")
+                        if (c.ftcRobocalls > 0) append(" (${c.ftcRobocalls} robocall)")
+                        if (c.ftcStatesReporting > 0) append(" • ${c.ftcStatesReporting} states reporting")
+                        c.ftcFirstSeen?.let { append(" • first $it") }
+                        c.ftcLastSeen?.let { append(" • latest $it") }
+                        val top = c.ftcTopSubjects.take(3).joinToString(", ") { "${it.label} (${it.count})" }
+                        if (top.isNotBlank()) append(" • top: $top")
+                    }
+                    publicRecords += AttributedValue(detail, "FTC Do Not Call (via USACallerLookup)")
+                    findings += SourcedFinding(
+                        category = "Public Record",
+                        claim = detail,
+                        sourceName = "FTC Do Not Call complaints",
+                        sourceUrl = "https://www.donotcall.gov/",
+                        confidence = ConfidenceLevel.MEDIUM
+                    )
+                }
+                if (c.fccTotal > 0) {
+                    val detail = buildString {
+                        append("FCC unwanted-call complaints: ${c.fccTotal}")
+                        c.fccFirstSeen?.let { append(" • first $it") }
+                        c.fccLastSeen?.let { append(" • latest $it") }
+                        val top = c.fccTopIssues.take(3).joinToString(", ") { "${it.label} (${it.count})" }
+                        if (top.isNotBlank()) append(" • top: $top")
+                    }
+                    publicRecords += AttributedValue(detail, "FCC Consumer Complaints")
+                    findings += SourcedFinding(
+                        category = "Public Record",
+                        claim = detail,
+                        sourceName = "FCC Consumer Complaints",
+                        sourceUrl = "https://opendata.fcc.gov/resource/vakf-fz8e.json",
+                        confidence = ConfidenceLevel.MEDIUM
+                    )
+                }
+            }
         }
         mergeWorkstationMessaging(
             fastApi = fastApi,
@@ -1080,6 +1133,16 @@ object OsintPilotEngine {
                     confidence = ConfidenceLevel.HIGH
                 )
             }
+            en.avatarUrls.forEach { avatar ->
+                photos += PilotMediaPhoto(avatar.value, "unavatar.io", "Profile photo (${avatar.source})")
+                findings += SourcedFinding(
+                    category = "Media",
+                    claim = "Profile photo via unavatar (${avatar.source})",
+                    sourceName = "unavatar.io",
+                    sourceUrl = avatar.value,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
         }
 
         // Process Email Domain & Network OSINT
@@ -1100,6 +1163,80 @@ object OsintPilotEngine {
             }
             dom.rdap?.registrar?.let { reg ->
                 publicRecords += AttributedValue("Domain Registrar: $reg (Registered: ${dom.rdap.registeredDate ?: "Unknown"})", "RDAP")
+            }
+            dom.passiveDns.take(10).forEach { rec ->
+                publicRecords += AttributedValue(
+                    "Passive DNS: ${rec.query} → ${rec.answer} (${rec.rrType}${rec.lastSeen?.let { ", last seen $it" } ?: ""})",
+                    "mnemonic PassiveDNS"
+                )
+            }
+            if (dom.passiveDns.isNotEmpty()) {
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = "Passive DNS history: ${dom.passiveDns.size} record(s) across ${dom.passiveDns.map { it.answer }.distinct().size} answer(s)",
+                    sourceName = "mnemonic PassiveDNS",
+                    sourceUrl = "https://passivedns.mnemonic.no/",
+                    confidence = ConfidenceLevel.HIGH
+                )
+                dom.passiveDns.map { it.answer }.distinct().take(8).forEach { answer ->
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = "Historical DNS answer: $answer",
+                        sourceName = "mnemonic PassiveDNS",
+                        confidence = ConfidenceLevel.MEDIUM
+                    )
+                }
+            }
+            dom.passiveDnsReverse.take(8).forEach { rec ->
+                publicRecords += AttributedValue(
+                    "Reverse passive DNS: ${rec.query} → ${rec.answer} (${rec.rrType})",
+                    "mnemonic PassiveDNS"
+                )
+            }
+            dom.websiteChecks?.let { web ->
+                if (web.hasData) {
+                    web.observatory?.let { obs ->
+                        findings += SourcedFinding(
+                            category = "Telemetry",
+                            claim = "MDN HTTP Observatory: grade ${obs.grade ?: "?"} (${obs.score ?: 0}/100)",
+                            sourceName = "MDN HTTP Observatory",
+                            sourceUrl = "https://developer.mozilla.org/en-US/observatory?host=$domain",
+                            confidence = ConfidenceLevel.HIGH
+                        )
+                    }
+                    web.sslLabs?.let { ssl ->
+                        findings += SourcedFinding(
+                            category = "Telemetry",
+                            claim = "SSL Labs TLS grade: ${ssl.grade ?: "?"} • ${ssl.status}",
+                            sourceName = "Qualys SSL Labs",
+                            sourceUrl = "https://www.ssllabs.com/ssltest/analyze.html?d=$domain",
+                            confidence = ConfidenceLevel.HIGH
+                        )
+                    }
+                    web.securityTxt?.takeIf { it.present }?.let { sec ->
+                        val detail = buildString {
+                            append("security.txt present")
+                            if (sec.contacts.isNotEmpty()) append(" • contacts: ${sec.contacts.take(2).joinToString(", ")}")
+                            sec.policy?.let { append(" • policy: $it") }
+                            sec.expires?.let { append(" • expires: $it") }
+                        }
+                        findings += SourcedFinding(category = "Telemetry", claim = detail, sourceName = "security.txt", sourceUrl = "https://$domain/.well-known/security.txt", confidence = ConfidenceLevel.MEDIUM)
+                    }
+                    web.robots?.takeIf { it.present }?.let { robots ->
+                        val detail = "robots.txt present • ${robots.disallowCount} disallow / ${robots.allowCount} allow • ${robots.sitemaps.size} sitemap link(s)"
+                        findings += SourcedFinding(category = "Telemetry", claim = detail, sourceName = "robots.txt", sourceUrl = "https://$domain/robots.txt", confidence = ConfidenceLevel.LOW)
+                    }
+                    if (web.sitemapUrlCount > 0) {
+                        val sample = web.sitemapSample.firstOrNull()
+                        findings += SourcedFinding(
+                            category = "Telemetry",
+                            claim = "Sitemap lists ${web.sitemapUrlCount} URL(s)" + (sample?.let { ", e.g. $it" } ?: ""),
+                            sourceName = "Sitemap",
+                            sourceUrl = sample,
+                            confidence = ConfidenceLevel.LOW
+                        )
+                    }
+                }
             }
         }
 
@@ -1184,11 +1321,6 @@ object OsintPilotEngine {
 
         val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 7, initialLabel = "Checking profile sources")
 
-        // 1. Identity & Keybase / PGP / Wayback
-        val enrichDef = async {
-            runCatchingCancellable { IdentityEnricher.enrich(clean, isEmail = false) }.getOrNull()
-        }
-
         // 2. Username Scanning across 300+ databases + embedded Python engines + PublicProfileApis
         val userScanDef = async {
             val ktHits = runCatchingCancellable {
@@ -1229,6 +1361,17 @@ object OsintPilotEngine {
         val confirmedHits = userScanDef.await()
         progress.complete(1, "Profile sites answered")
 
+        // 1. Identity & Keybase / PGP / Wayback + unavatar profile photos + Hudson Rock stealer logs
+        val enrichDef = async {
+            runCatchingCancellable {
+                IdentityEnricher.enrich(
+                    clean,
+                    isEmail = false,
+                    knownSites = confirmedHits.map { it.site }.distinct()
+                )
+            }.getOrNull()
+        }
+
         // 4. Deep Profile Dossiers across 24+ APIs and OpenGraph HTML
         val dossiersDef = async {
             runCatchingCancellable { DeepProfileScraper.scanUsernameDossierWithFallback(clean, confirmedHits) }.getOrDefault(emptyList())
@@ -1249,6 +1392,40 @@ object OsintPilotEngine {
             en.waybackSnapshots.forEach { wb ->
                 publicRecords += AttributedValue("Wayback Archive: ${wb.targetUrl} (${wb.snapshotCount} snapshots, ${wb.firstSeen ?: "?"} → ${wb.lastSeen ?: "?"})", wb.latestArchiveUrl ?: "Internet Archive")
                 findings += SourcedFinding(category = "Public Record", claim = "Wayback Machine Archive: ${wb.targetUrl} (${wb.snapshotCount} snapshots)", sourceName = "Internet Archive", sourceUrl = wb.latestArchiveUrl, confidence = ConfidenceLevel.HIGH)
+            }
+            en.avatarUrls.forEach { avatar ->
+                photos += PilotMediaPhoto(avatar.value, "unavatar.io", "Profile photo (${avatar.source})")
+                findings += SourcedFinding(
+                    category = "Media",
+                    claim = "Profile photo via unavatar (${avatar.source})",
+                    sourceName = "unavatar.io",
+                    sourceUrl = avatar.value,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+            en.hudsonRockHits.forEach { hit ->
+                val detail = listOfNotNull(
+                    hit.stealerFamily?.let { "infostealer $it" },
+                    hit.dateCompromised?.let { "date $it" },
+                    hit.ip?.let { "IP $it" },
+                    hit.computerName?.let { "device ${it.take(40)}" },
+                    hit.operatingSystem?.let { "OS $it" },
+                    hit.topPasswords.take(3).takeIf { it.isNotEmpty() }?.let { pw -> "top passwords: ${pw.joinToString(", ")}" }
+                ).joinToString(" • ")
+                breaches += BreachDetail(
+                    name = "Hudson Rock Infostealer Log" + (hit.stealerFamily?.let { " ($it)" } ?: ""),
+                    breachDate = hit.dateCompromised,
+                    description = "Credential stealer infection linked to this username" + (if (detail.isNotBlank()) ": $detail" else ""),
+                    dataClasses = listOf("Stealer log credentials", "Device and IP metadata"),
+                    verified = true
+                )
+                findings += SourcedFinding(
+                    category = "Breach",
+                    claim = "Hudson Rock stealer log: $detail",
+                    sourceName = "Hudson Rock Cavalier",
+                    sourceUrl = "https://cavalier.hudsonrock.com/",
+                    confidence = ConfidenceLevel.HIGH
+                )
             }
         }
 
@@ -1513,7 +1690,7 @@ object OsintPilotEngine {
         context.locationHint?.let { locations += AttributedValue(it, "User Context Hint") }
         context.knownAliases.forEach { aliases += AttributedValue("@$it", "User Context Hint") }
 
-        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 4, initialLabel = "Checking name sources")
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 5, initialLabel = "Checking name sources")
 
         val query = "\"$name\" ${context.locationHint.orEmpty()}".trim()
         val webDef = async {
@@ -1528,6 +1705,11 @@ object OsintPilotEngine {
         }
         val ghUsersDef = async {
             runCatchingCancellable { GitHubOsint.searchUsers(name, limit = 5) }.getOrDefault(emptyList())
+        }
+        val sanctionsDef = async {
+            withTimeoutOrNull(60_000L) {
+                runCatchingCancellable { SanctionsScreener.screen(name, context.appContext) }.getOrNull()
+            }
         }
 
         // Run Real-Time Public Records (UK Companies House, Official Gazette, UK National Archives Case Law, GLEIF)
@@ -1609,6 +1791,48 @@ object OsintPilotEngine {
             }
         }
         progress.complete(3, "Linked email breach checks answered")
+
+        val sanctions = sanctionsDef.await()
+        progress.complete(4, "Sanctions screening answered")
+        sanctions?.let { screen ->
+            screen.matches.forEach { m ->
+                val detail = buildString {
+                    append("Sanctions list match (${m.listName}): ${m.entityName}")
+                    if (m.aliases.isNotEmpty()) append(" • aliases: ${m.aliases.joinToString(", ")}")
+                    m.birthDate?.let { append(" • DOB: $it") }
+                    if (m.countries.isNotEmpty()) append(" • countries: ${m.countries.joinToString(", ")}")
+                    if (m.addresses.isNotEmpty()) append(" • addresses: ${m.addresses.take(2).joinToString("; ").take(120)}")
+                    if (m.identifiers.isNotEmpty()) append(" • IDs: ${m.identifiers.take(2).joinToString("; ").take(80)}")
+                    if (m.sanctionSummary.isNotBlank()) append(" • ${m.sanctionSummary.take(140)}")
+                    append(" • ${m.matchReason}")
+                }
+                publicRecords += AttributedValue(detail, "OpenSanctions / ${m.listName}")
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = detail,
+                    sourceName = "Sanctions list: ${m.listName}",
+                    sourceUrl = m.entityUrl.takeIf { it.isNotBlank() },
+                    confidence = if (m.matchReason.startsWith("Exact")) ConfidenceLevel.HIGH else ConfidenceLevel.LOW
+                )
+            }
+            if (screen.matches.isNotEmpty()) {
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "Sanctions screening: ${screen.matches.size} possible name match(es) across ${screen.listsChecked.size} list(s). A name match is not proof of identity; confirm date of birth and country.",
+                    sourceName = "OpenSanctions bulk data",
+                    sourceUrl = "https://www.opensanctions.org/",
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            } else if (screen.listsChecked.isNotEmpty()) {
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "Sanctions screening: no name match in ${screen.listsChecked.joinToString(", ")}",
+                    sourceName = "OpenSanctions bulk data",
+                    sourceUrl = "https://www.opensanctions.org/",
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+        }
 
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }

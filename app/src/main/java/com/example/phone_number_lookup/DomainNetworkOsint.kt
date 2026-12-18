@@ -3,6 +3,7 @@ package com.example.phone_number_lookup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -50,6 +51,9 @@ data class DomainOsintReport(
     val shodanHost: ShodanHostReport? = null,
     val ipInfo: IpGeoSummary? = null,
     val wayback: WaybackSummary? = null,
+    val passiveDns: List<PassiveDnsRecord> = emptyList(),
+    val passiveDnsReverse: List<PassiveDnsRecord> = emptyList(),
+    val websiteChecks: WebsiteChecksReport? = null,
     val error: String? = null
 )
 
@@ -82,6 +86,16 @@ object DomainNetworkOsint {
         val primaryIp = aRecords.firstOrNull { it.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) }
         val shodanDef = async { primaryIp?.let { fetchShodanInternetDb(it) } }
         val ipInfoDef = async { primaryIp?.let { fetchIpInfo(it) } }
+        val passiveDef = async {
+            withTimeoutOrNull(12_000L) { MnemonicPassiveDns.lookup(domain) }.orEmpty()
+        }
+        val passiveReverseDef = async {
+            if (primaryIp == null) emptyList()
+            else withTimeoutOrNull(12_000L) { MnemonicPassiveDns.lookup(primaryIp) }.orEmpty()
+        }
+        val websiteDef = async {
+            withTimeoutOrNull(25_000L) { WebsiteInspector.inspect(domain) }
+        }
 
         DomainOsintReport(
             domain = domain,
@@ -94,7 +108,10 @@ object DomainNetworkOsint {
             subdomains = crtDef.await(),
             shodanHost = shodanDef.await(),
             ipInfo = ipInfoDef.await(),
-            wayback = waybackDef.await()
+            wayback = waybackDef.await(),
+            passiveDns = passiveDef.await(),
+            passiveDnsReverse = passiveReverseDef.await(),
+            websiteChecks = websiteDef.await()
         )
     }
 

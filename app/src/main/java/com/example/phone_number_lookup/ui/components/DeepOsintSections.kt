@@ -1726,6 +1726,14 @@ fun UnifiedPhoneIntelligenceDashboard(
                     AttributedRow("Country", PhoneNumberUtils.getCountry(report.telecom.e164Format))
                     AttributedRow("Line Type", report.telecom.lineType)
                     AttributedRow("Carrier Allocation", carrierHint ?: "Not available from offline numbering data")
+                    report.ofcomLive?.let { blk ->
+                        AttributedRow(
+                            "Ofcom Live Block",
+                            "${blk.block} · ${blk.status}" + (blk.provider?.let { " · $it" } ?: "")
+                        )
+                        blk.allocationDate?.let { AttributedRow("Block Allocated", it) }
+                        blk.notes?.let { AttributedRow("Ofcom Notes", it) }
+                    }
                     if (report.telecom.isPossibleVoipOrVirtual) {
                         AttributedRow("Line Risk", "VoIP / virtual forwarding range — caller may not be where the number suggests")
                     }
@@ -1780,6 +1788,54 @@ fun UnifiedPhoneIntelligenceDashboard(
                                 )
                                 Text(
                                     text = comment.comment,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                report.usComplaints?.takeIf { it.checked }?.let { c ->
+                    OsintCardContainer(
+                        title = "🏛️ US REGULATOR COMPLAINTS (FTC & FCC)",
+                        badge = "${c.ftcTotal + c.fccTotal} COMPLAINTS",
+                        tone = if (c.hasComplaints) Tone.WARNING else Tone.NEUTRAL
+                    ) {
+                        if (!c.hasComplaints) {
+                            val partial = !c.ftcChecked || !c.fccChecked
+                            Notice(
+                                if (partial) "No complaints found in the source(s) that answered. ${c.sourceNote}"
+                                else "No FTC Do Not Call or FCC unwanted-call complaints found for this number.",
+                                tone = if (partial) Tone.WARNING else Tone.NEUTRAL
+                            )
+                        } else {
+                            if (c.ftcChecked) {
+                                AttributedRow("FTC Do Not Call Complaints", c.ftcTotal.toString())
+                                if (c.ftcRobocalls > 0) AttributedRow("FTC Robocall Complaints", c.ftcRobocalls.toString())
+                                if (c.ftcStatesReporting > 0) AttributedRow("States Reporting", c.ftcStatesReporting.toString())
+                                if (c.ftcFirstSeen != null || c.ftcLastSeen != null) {
+                                    AttributedRow("FTC First / Latest", "${c.ftcFirstSeen ?: "?"} → ${c.ftcLastSeen ?: "?"}")
+                                }
+                                if (c.ftcTopSubjects.isNotEmpty()) {
+                                    AttributedRow("Top FTC Subjects", c.ftcTopSubjects.take(3).joinToString(", ") { "${it.label} (${it.count})" })
+                                }
+                            } else {
+                                AttributedRow("FTC Do Not Call Complaints", "Source did not answer")
+                            }
+                            if (c.fccChecked) {
+                                AttributedRow("FCC Unwanted-Call Complaints", c.fccTotal.toString())
+                                if (c.fccFirstSeen != null || c.fccLastSeen != null) {
+                                    AttributedRow("FCC First / Latest", "${c.fccFirstSeen ?: "?"} → ${c.fccLastSeen ?: "?"}")
+                                }
+                            } else {
+                                AttributedRow("FCC Unwanted-Call Complaints", "Source did not answer")
+                            }
+                            if (c.fccTopIssues.isNotEmpty()) {
+                                AttributedRow("Top FCC Issues", c.fccTopIssues.take(3).joinToString(", ") { "${it.label} (${it.count})" })
+                            }
+                            if (c.sourceNote.isNotBlank()) {
+                                Text(
+                                    text = c.sourceNote,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

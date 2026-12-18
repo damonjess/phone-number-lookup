@@ -38,7 +38,9 @@ data class IdentityEnrichment(
     val keybaseProofs: List<KeybaseProof> = emptyList(),
     val pgpKeys: List<PgpKeyRecord> = emptyList(),
     val waybackSnapshots: List<WaybackSummary> = emptyList(),
-    val providersChecked: Int = 3,
+    val avatarUrls: List<AttributedValue> = emptyList(),
+    val hudsonRockHits: List<HudsonRockUsernameHit> = emptyList(),
+    val providersChecked: Int = 5,
     val providersFailed: Int = 0
 ) {
     val pgpRecords: List<PgpKeyRecord> get() = pgpKeys
@@ -48,7 +50,9 @@ data class IdentityEnrichment(
         get() = keybaseUsername != null ||
             keybaseProofs.isNotEmpty() ||
             pgpKeys.isNotEmpty() ||
-            waybackSnapshots.isNotEmpty()
+            waybackSnapshots.isNotEmpty() ||
+            avatarUrls.isNotEmpty() ||
+            hudsonRockHits.isNotEmpty()
 
     val completedCleanly: Boolean
         get() = providersChecked > 0 && providersFailed < providersChecked
@@ -56,7 +60,11 @@ data class IdentityEnrichment(
 
 object IdentityEnricher {
 
-    suspend fun enrich(query: String, isEmail: Boolean): IdentityEnrichment = withContext(Dispatchers.IO) {
+    suspend fun enrich(
+        query: String,
+        isEmail: Boolean,
+        knownSites: List<String> = emptyList()
+    ): IdentityEnrichment = withContext(Dispatchers.IO) {
         val clean = query.trim().removePrefix("@")
         if (clean.isBlank()) return@withContext IdentityEnrichment(query = query)
 
@@ -105,6 +113,29 @@ object IdentityEnricher {
             }
         }
 
+        val avatarDeferred = async {
+            runCatching {
+                if (isEmail) {
+                    listOfNotNull(UnavatarLookup.lookupByEmail(clean))
+                } else {
+                    // Only ask unavatar for sites where the handle was already confirmed.
+                    if (knownSites.isEmpty()) emptyList()
+                    else UnavatarLookup.lookupBySites(clean, knownSites)
+                }
+            }.getOrElse {
+                synchronized(this) { failedCount++ }
+                emptyList()
+            }
+        }
+        val hudsonRockDeferred = async {
+            runCatching {
+                if (isEmail) emptyList() else HudsonRockUsername.lookup(clean)
+            }.getOrElse {
+                synchronized(this) { failedCount++ }
+                emptyList()
+            }
+        }
+
         val (kbName, kbBio, kbProofs) = keybaseDeferred.await()
         IdentityEnrichment(
             query = query,
@@ -113,7 +144,9 @@ object IdentityEnricher {
             keybaseProofs = kbProofs,
             pgpKeys = pgpDeferred.await(),
             waybackSnapshots = waybackDeferred.await(),
-            providersChecked = 3,
+            avatarUrls = avatarDeferred.await(),
+            hudsonRockHits = hudsonRockDeferred.await(),
+            providersChecked = 5,
             providersFailed = failedCount
         )
     }

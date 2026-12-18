@@ -3,6 +3,7 @@ package com.example.phone_number_lookup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -89,23 +90,67 @@ object PublicProfileApis {
         }.getOrNull()
     }
 
-    private fun gitlab(handle: String): UsernameHit? {
+    private suspend fun gitlab(handle: String): UsernameHit? {
         val response = ScanHttp.get(
             "https://gitlab.com/api/v4/users?username=${ScanHttp.encode(handle)}",
             timeoutMs = 8_000,
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
-            val users = JSONArray(response.body)
-            if (users.length() == 0) return null
-            val user = users.optJSONObject(0) ?: return null
-            val username = user.optString("username").takeIf { it.isNotBlank() } ?: return null
-            val facts = buildList {
-                user.optString("name").takeIf { it.isNotBlank() }?.let { add("name: $it") }
-                user.optString("created_at").substringBefore('T').takeIf { it.isNotBlank() }
-                    ?.let { add("joined $it") }
+        val users = runCatching { JSONArray(response.body) }.getOrNull() ?: return null
+        if (users.length() == 0) return null
+        val user = users.optJSONObject(0) ?: return null
+        val username = user.optString("username").takeIf { it.isNotBlank() } ?: return null
+        val id = user.optInt("id", 0)
+
+        val facts = coroutineScope {
+            val detailDef = async { if (id > 0) fetchJsonObject("https://gitlab.com/api/v4/users/$id") else null }
+            val projectsDef = async {
+                if (id > 0) fetchJsonArray("https://gitlab.com/api/v4/users/$id/projects?per_page=5&order_by=last_activity_at") else null
             }
+            val keysDef = async { if (id > 0) fetchJsonArray("https://gitlab.com/api/v4/users/$id/keys") else null }
+            val gpgDef = async { if (id > 0) fetchJsonArray("https://gitlab.com/api/v4/users/$id/gpg_keys") else null }
+            val statusDef = async { if (id > 0) fetchJsonObject("https://gitlab.com/api/v4/users/$id/status") else null }
+            val followersDef = async { if (id > 0) fetchJsonArray("https://gitlab.com/api/v4/users/$id/followers?per_page=100") else null }
+            val followingDef = async { if (id > 0) fetchJsonArray("https://gitlab.com/api/v4/users/$id/following?per_page=100") else null }
+
+            val detail = detailDef.await()
+            val projects = projectsDef.await()
+            val keysCount = keysDef.await()?.length() ?: 0
+            val gpgCount = gpgDef.await()?.length() ?: 0
+            val status = statusDef.await()
+            val followersCount = followersDef.await()?.length() ?: 0
+            val followingCount = followingDef.await()?.length() ?: 0
+
+            buildList {
+                (user.optString("name").takeIf { it.isNotBlank() } ?: detail?.optString("name")?.takeIf { it.isNotBlank() })
+                    ?.let { add("name: ${it.take(60)}") }
+                detail?.optString("bio")?.replace(Regex("\\s+"), " ")?.trim()?.take(110)
+                    ?.takeIf { it.isNotBlank() }?.let { add("bio: $it") }
+                detail?.optString("public_email")?.takeIf { it.isNotBlank() }?.let { add("public email: $it") }
+                detail?.optString("organization")?.takeIf { it.isNotBlank() }?.let { add("organisation: ${it.take(60)}") }
+                detail?.optString("job_title")?.takeIf { it.isNotBlank() }?.let { add("job: ${it.take(60)}") }
+                (detail?.optString("location")?.takeIf { it.isNotBlank() } ?: user.optString("location").takeIf { it.isNotBlank() })
+                    ?.let { add("location: ${it.take(60)}") }
+                (detail?.optString("created_at") ?: user.optString("created_at")).substringBefore('T').takeIf { it.isNotBlank() }
+                    ?.let { add("joined $it") }
+                detail?.optString("last_activity_on")?.takeIf { it.isNotBlank() }?.let { add("last active $it") }
+                status?.optString("message")?.replace(Regex("\\s+"), " ")?.trim()?.take(60)
+                    ?.takeIf { it.isNotBlank() }?.let { add("status: $it") }
+                projects?.let { arr ->
+                    val names = (0 until arr.length()).mapNotNull { i ->
+                        arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }
+                    }
+                    if (names.isNotEmpty()) add("projects: ${names.joinToString(", ")}")
+                    if (arr.length() > 0) add("${arr.length()} recent project(s)")
+                }
+                if (keysCount > 0) add("$keysCount SSH key(s)")
+                if (gpgCount > 0) add("$gpgCount GPG key(s)")
+                if (followersCount > 0) add("$followersCount followers")
+                if (followingCount > 0) add("$followingCount following")
+            }
+        }
+        return runCatching {
             hit(
                 site = "GitLab",
                 category = "developer",
@@ -168,35 +213,54 @@ object PublicProfileApis {
         }.getOrNull()
     }
 
-    private fun stackExchange(handle: String): UsernameHit? {
+    private suspend fun stackExchange(handle: String): UsernameHit? {
         val response = ScanHttp.get(
             "https://api.stackexchange.com/2.3/users?inname=${ScanHttp.encode(handle)}&site=stackoverflow",
             timeoutMs = 8_000,
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
-            val items = JSONObject(response.body).optJSONArray("items") ?: return null
-            for (i in 0 until items.length()) {
-                val user = items.optJSONObject(i) ?: continue
-                val display = user.optString("display_name").takeIf { it.isNotBlank() } ?: continue
-                // inname is a fuzzy search, so only an exact (case-insensitive) handle counts.
-                if (!display.equals(handle, ignoreCase = true)) continue
-                val facts = buildList {
-                    user.optString("location").takeIf { it.isNotBlank() }?.let { add("location: $it") }
-                    user.optLong("creation_date", 0L).takeIf { it > 0 }?.let { add("joined ${dateOf(it)}") }
-                    add("reputation ${user.optInt("reputation", 0)}")
+        val items = runCatching { JSONObject(response.body).optJSONArray("items") }.getOrNull() ?: return null
+        for (i in 0 until items.length()) {
+            val user = items.optJSONObject(i) ?: continue
+            val display = user.optString("display_name").takeIf { it.isNotBlank() } ?: continue
+            // inname is a fuzzy search, so only an exact (case-insensitive) handle counts.
+            if (!display.equals(handle, ignoreCase = true)) continue
+            val userId = user.optInt("user_id", 0)
+            val associated = if (userId > 0) {
+                fetchJsonObject("https://api.stackexchange.com/2.3/users/$userId/associated")?.optJSONArray("items")
+            } else null
+            val otherSites = mutableListOf<String>()
+            if (associated != null) {
+                for (j in 0 until associated.length()) {
+                    val acc = associated.optJSONObject(j) ?: continue
+                    val site = acc.optString("site_name").trim().takeIf { it.isNotBlank() } ?: continue
+                    if (site.equals("Stack Overflow", ignoreCase = true)) continue
+                    otherSites += "$site (${acc.optInt("reputation", 0)} rep)"
                 }
-                return hit(
-                    site = "Stack Overflow",
-                    category = "developer",
-                    url = user.optString("link", "https://stackoverflow.com/users/${user.optInt("user_id")}"),
-                    handle = display,
-                    evidence = facts.joinToString(" · "),
-                )
             }
-            null
-        }.getOrNull()
+            val badges = user.optJSONObject("badge_counts")
+            val facts = buildList {
+                user.optString("location").takeIf { it.isNotBlank() }?.let { add("location: $it") }
+                user.optString("website_url").takeIf { it.isNotBlank() }?.let { add("website: $it") }
+                user.optLong("creation_date", 0L).takeIf { it > 0 }?.let { add("joined ${dateOf(it)}") }
+                add("reputation ${user.optInt("reputation", 0)}")
+                if (badges != null) {
+                    add("${badges.optInt("gold", 0)} gold / ${badges.optInt("silver", 0)} silver / ${badges.optInt("bronze", 0)} bronze badges")
+                }
+                user.optString("about_me").replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                    .take(100).takeIf { it.isNotBlank() }?.let { add(it) }
+                if (otherSites.isNotEmpty()) add("also on: ${otherSites.take(6).joinToString(", ")}")
+            }
+            return hit(
+                site = "Stack Overflow",
+                category = "developer",
+                url = user.optString("link", "https://stackoverflow.com/users/$userId"),
+                handle = display,
+                evidence = facts.joinToString(" · "),
+            )
+        }
+        return null
     }
 
     private fun mastodon(handle: String): UsernameHit? {
@@ -339,7 +403,7 @@ object PublicProfileApis {
      * Bluesky handles are domains, so only the default `handle.bsky.social` form can be guessed.
      * A profile there is real, but it is not proof that it belongs to this person, hence Low.
      */
-    private fun bluesky(handle: String): UsernameHit? {
+    private suspend fun bluesky(handle: String): UsernameHit? {
         val actor = "$handle.bsky.social"
         val response = ScanHttp.get(
             "https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${ScanHttp.encode(actor)}",
@@ -347,16 +411,52 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
-            val root = JSONObject(response.body)
-            val resolved = root.optString("handle").takeIf { it.isNotBlank() } ?: return null
-            val facts = buildList {
-                root.optString("displayName").takeIf { it.isNotBlank() }?.let { add("name: $it") }
-                root.optString("createdAt").substringBefore('T').takeIf { it.isNotBlank() }
-                    ?.let { add("joined $it") }
-                root.optInt("followersCount", 0).takeIf { it > 0 }?.let { add("$it followers") }
-                add("default @$actor handle")
+        val root = runCatching { JSONObject(response.body) }.getOrNull() ?: return null
+        val resolved = root.optString("handle").takeIf { it.isNotBlank() } ?: return null
+        val did = root.optString("did")
+
+        val social = if (did.isNotBlank()) coroutineScope {
+            val followsDef = async {
+                fetchJsonObject("https://public.api.bsky.app/xrpc/app.bsky.graph.getFollows?actor=${ScanHttp.encode(did)}&limit=5")
             }
+            val feedDef = async {
+                fetchJsonObject("https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${ScanHttp.encode(did)}&limit=3")
+            }
+            followsDef.await() to feedDef.await()
+        } else null to null
+
+        val facts = buildList {
+            root.optString("displayName").takeIf { it.isNotBlank() }?.let { add("name: $it") }
+            root.optString("description").replace(Regex("\\s+"), " ").trim().take(110)
+                .takeIf { it.isNotBlank() }?.let { add("bio: $it") }
+            root.optString("createdAt").substringBefore('T').takeIf { it.isNotBlank() }
+                ?.let { add("joined $it") }
+            val followers = root.optInt("followersCount", 0)
+            val followsCount = root.optInt("followsCount", 0)
+            val posts = root.optInt("postsCount", 0)
+            if (followers > 0) add("$followers followers")
+            if (followsCount > 0) add("$followsCount following")
+            if (posts > 0) add("$posts posts")
+            social.first?.optJSONArray("follows")?.let { arr ->
+                val handles = (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.optString("handle")?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                }
+                if (handles.isNotEmpty()) add("follows ${handles.joinToString(", ")}")
+            }
+            social.second?.optJSONArray("feed")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val post = arr.optJSONObject(i)?.optJSONObject("post") ?: continue
+                    val record = post.optJSONObject("record") ?: continue
+                    val text = record.optString("text").replace(Regex("\\s+"), " ").trim()
+                    if (text.isNotBlank()) {
+                        add("latest post: \"${text.take(90)}\"")
+                        break
+                    }
+                }
+            }
+            add("default @$actor handle")
+        }
+        return runCatching {
             hit(
                 site = "Bluesky",
                 category = "social",
@@ -663,4 +763,26 @@ object PublicProfileApis {
     private fun dateOf(epochSeconds: Long): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             .format(java.util.Date(epochSeconds * 1000L))
+
+    private fun fetchJsonObject(url: String, timeoutMs: Int = 8_000): JSONObject? {
+        val response = ScanHttp.get(
+            url = url,
+            timeoutMs = timeoutMs,
+            headers = mapOf("Accept" to "application/json"),
+            maxBodyChars = 250_000
+        )
+        if (!response.isOk || response.body.isBlank()) return null
+        return runCatching { JSONObject(response.body) }.getOrNull()
+    }
+
+    private fun fetchJsonArray(url: String, timeoutMs: Int = 8_000): JSONArray? {
+        val response = ScanHttp.get(
+            url = url,
+            timeoutMs = timeoutMs,
+            headers = mapOf("Accept" to "application/json"),
+            maxBodyChars = 250_000
+        )
+        if (!response.isOk || response.body.isBlank()) return null
+        return runCatching { JSONArray(response.body) }.getOrNull()
+    }
 }

@@ -24,7 +24,12 @@ data class GitHubUserResult(
     val commitIdentities: List<String> = emptyList(),
     val sshKeys: List<String> = emptyList(),
     val gpgKeys: List<String> = emptyList(),
-    val gists: List<GitHubGistResult> = emptyList()
+    val gists: List<GitHubGistResult> = emptyList(),
+    val socialAccounts: List<String> = emptyList(),
+    val sshSigningKeys: List<String> = emptyList(),
+    val orgs: List<String> = emptyList(),
+    val recentRepos: List<GitHubRepoResult> = emptyList(),
+    val recentActivity: List<String> = emptyList()
 )
 
 data class GitHubRepoResult(
@@ -82,9 +87,14 @@ object GitHubOsint {
         val sshDef = async { getJsonArray("$API/users/$encoded/keys") }
         val gpgDef = async { getJsonArray("$API/users/$encoded/gpg_keys") }
         val gistsDef = async { getUserGists(login) }
+        val socialDef = async { getJsonArray("$API/users/$encoded/social_accounts") }
+        val signingDef = async { getJsonArray("$API/users/$encoded/ssh_signing_keys") }
+        val orgsDef = async { getJsonArray("$API/users/$encoded/orgs?per_page=10") }
+        val reposDef = async { getJsonArray("$API/users/$encoded/repos?per_page=8&sort=updated") }
 
         val body = userDef.await() ?: return@withContext null
-        val commitIdentities = extractCommitIdentities(eventsDef.await())
+        val events = eventsDef.await()
+        val commitIdentities = extractCommitIdentities(events)
         val sshKeys = extractSshKeys(sshDef.await())
         val gpgKeys = extractGpgKeys(gpgDef.await())
         val gists = gistsDef.await()
@@ -106,8 +116,85 @@ object GitHubOsint {
             commitIdentities = commitIdentities,
             sshKeys = sshKeys,
             gpgKeys = gpgKeys,
-            gists = gists
+            gists = gists,
+            socialAccounts = extractSocialAccounts(socialDef.await()),
+            sshSigningKeys = extractSshSigningKeys(signingDef.await()),
+            orgs = extractOrgs(orgsDef.await()),
+            recentRepos = extractRepos(reposDef.await()),
+            recentActivity = extractRecentActivity(events)
         )
+    }
+
+    internal fun extractSocialAccounts(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val provider = obj.optString("provider").trim()
+            val url = obj.optString("url").trim()
+            when {
+                provider.isNotBlank() && url.isNotBlank() -> "$provider: $url"
+                url.isNotBlank() -> url
+                else -> null
+            }
+        }.distinct().take(8)
+    }
+
+    internal fun extractSshSigningKeys(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val key = obj.optString("key").trim()
+            if (key.isBlank()) return@mapNotNull null
+            val parts = key.split(' ')
+            val type = parts.getOrNull(0).orEmpty()
+            val snippet = parts.getOrNull(1)?.let { "${it.take(14)}…${it.takeLast(10)}" }.orEmpty()
+            val title = obj.optString("title").trim().takeIf { it.isNotBlank() && it != "null" }
+            listOfNotNull(title, "$type $snippet".trim().takeIf { it.isNotBlank() }).joinToString(" · ")
+        }.take(6)
+    }
+
+    internal fun extractOrgs(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.optString("login")?.trim()?.takeIf { it.isNotBlank() }
+        }.distinct().take(10)
+    }
+
+    internal fun extractRepos(arr: JSONArray?): List<GitHubRepoResult> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            GitHubRepoResult(
+                fullName = o.optString("full_name"),
+                description = o.optStringOrNull("description"),
+                htmlUrl = o.optString("html_url"),
+                language = o.optStringOrNull("language"),
+                stars = o.optInt("stargazers_count", -1).takeIf { it >= 0 },
+                forks = o.optInt("forks_count", -1).takeIf { it >= 0 }
+            )
+        }
+    }
+
+    internal fun extractRecentActivity(events: JSONArray?): List<String> {
+        if (events == null) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val type = ev.optString("type").removeSuffix("Event").trim()
+            val repo = ev.optJSONObject("repo")?.optString("name").orEmpty()
+            val date = ev.optString("created_at").substringBefore('T')
+            val line = buildString {
+                if (type.isNotBlank()) append(type)
+                if (repo.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(repo)
+                }
+                if (date.isNotBlank()) append(" ($date)")
+            }
+            if (line.isNotBlank()) out += line
+            if (out.size >= 8) break
+        }
+        return out.toList()
     }
 
     suspend fun getUserGists(login: String, limit: Int = 10): List<GitHubGistResult> =

@@ -3,6 +3,7 @@ package com.example.phone_number_lookup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 data class EmailDomainReport(
@@ -17,7 +18,14 @@ data class EmailDomainReport(
     val roleAddress: Boolean,
     val qualityScore: Int?,
     val reasons: List<String>,
-    val error: String? = null
+    val error: String? = null,
+    val disifyChecked: Boolean = false,
+    val disifyDisposable: Boolean? = null,
+    val disifyDns: Boolean? = null,
+    val disifyRole: Boolean? = null,
+    val disifyFree: Boolean? = null,
+    val disifyConfidence: Int? = null,
+    val disifySignals: List<String> = emptyList()
 )
 
 object EmailDomainScanner {
@@ -74,9 +82,9 @@ object EmailDomainScanner {
         val at = clean.lastIndexOf('@')
         val local = clean.substring(0, at)
         val domain = clean.substring(at + 1)
-        val free = domain in freeProviders
+        val freeDomain = domain in freeProviders
         val baseLocal = local.substringBefore('+')
-        val role = baseLocal in rolePrefixes
+        val localRole = baseLocal in rolePrefixes
 
         val disposableDeferred = async { isDisposableDomain(domain) }
         val mxDeferred = async { query(domain, "MX") }
@@ -84,13 +92,20 @@ object EmailDomainScanner {
         val dmarcDeferred = async { query("_dmarc.$domain", "TXT") }
         val bimiDeferred = async { query("default._bimi.$domain", "TXT") }
         val gravatarDeferred = async { fetchGravatarSummary(clean) }
+        val disifyDeferred = async {
+            withTimeoutOrNull(9_000L) { DisifyChecker.check(clean) }
+        }
 
-        val disposable = disposableDeferred.await()
+        val localDisposable = disposableDeferred.await()
         val mx = mxDeferred.await()
         val txt = txtDeferred.await()
         val dmarcTxt = dmarcDeferred.await()
         val bimiTxt = bimiDeferred.await()
         val gravatarInfo = gravatarDeferred.await()
+        val disify = disifyDeferred.await()
+        val disposable = localDisposable || disify?.disposable == true
+        val free = freeDomain || disify?.freeProvider == true
+        val role = localRole || disify?.role == true
 
         if (mx == null && txt == null && dmarcTxt == null) {
             return@withContext EmailDomainReport(
@@ -157,12 +172,25 @@ object EmailDomainScanner {
 
         if (disposable) {
             score -= 35
-            reasons += "Domain matches the disposable/burner email blocklist"
+            reasons += if (localDisposable) {
+                "Domain matches the disposable/burner email blocklist"
+            } else {
+                "Disify flagged this address as disposable/temporary (confidence ${disify?.confidence ?: 0}%)"
+            }
         }
         if (free) reasons += "Free/consumer mail provider domain"
         if (role) {
             score -= 5
-            reasons += "Role-style mailbox name ($baseLocal@)"
+            reasons += if (localRole) {
+                "Role-style mailbox name ($baseLocal@)"
+            } else {
+                "Disify flagged this as a role-based mailbox ($baseLocal@)"
+            }
+        }
+        if (disify != null) {
+            if (!disify.dns) reasons += "Disify could not find usable mail DNS for this domain"
+            if (disify.signals.isNotEmpty()) reasons += "Disify signals: ${disify.signals.joinToString(", ")}"
+            if (disify.freeProvider) reasons += "Disify lists the domain as a free email provider"
         }
 
         EmailDomainReport(
@@ -176,7 +204,14 @@ object EmailDomainScanner {
             freeProvider = free,
             roleAddress = role,
             qualityScore = score.coerceIn(0, 100),
-            reasons = reasons
+            reasons = reasons,
+            disifyChecked = disify != null,
+            disifyDisposable = disify?.disposable,
+            disifyDns = disify?.dns,
+            disifyRole = disify?.role,
+            disifyFree = disify?.freeProvider,
+            disifyConfidence = disify?.confidence,
+            disifySignals = disify?.signals.orEmpty()
         )
     }
 

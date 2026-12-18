@@ -453,9 +453,13 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         scans.start(token) { active ->
             try {
                 val enrichment = runCatching {
-                    IdentityEnricher.enrich(target, isEmail = false)
+                    IdentityEnricher.enrich(
+                        target,
+                        isEmail = false,
+                        knownSites = _uiState.value.liveHits.map { it.site }.distinct()
+                    )
                 }.getOrElse {
-                    IdentityEnrichment(query = target, providersChecked = 3, providersFailed = 3)
+                    IdentityEnrichment(query = target, providersChecked = 5, providersFailed = 5)
                 }
                 if (scans.isCurrent(active)) {
                     _uiState.update {

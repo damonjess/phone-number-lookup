@@ -2,6 +2,7 @@ package com.example.phone_number_lookup.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.example.phone_number_lookup.AttributedProfileLink
 import com.example.phone_number_lookup.AttributedValue
 import com.example.phone_number_lookup.EmailLinkedAccounts
@@ -1018,6 +1021,17 @@ fun UsernameAndEmailOsintScreen(
                                 ResultRow("Free provider", domain.freeProvider.toString())
                                 ResultRow("Disposable-like", domain.disposable.toString())
                                 ResultRow("Role mailbox", domain.roleAddress.toString())
+                                if (domain.disifyChecked) {
+                                    SubHeading("Disify email validation")
+                                    ResultRow("Disposable", domain.disifyDisposable?.toString() ?: "Unknown")
+                                    ResultRow("DNS valid", domain.disifyDns?.toString() ?: "Unknown")
+                                    ResultRow("Role address", domain.disifyRole?.toString() ?: "Unknown")
+                                    ResultRow("Free provider", domain.disifyFree?.toString() ?: "Unknown")
+                                    ResultRow("Disify confidence", domain.disifyConfidence?.let { "$it%" } ?: "Unknown")
+                                    if (domain.disifySignals.isNotEmpty()) {
+                                        ResultRow("Disify signals", domain.disifySignals.joinToString(", "))
+                                    }
+                                }
                                 domain.qualityScore?.let { ResultRow("Local quality assessment", "$it / 100") }
                                 if (domain.reasons.isNotEmpty()) {
                                     SubHeading("Why")
@@ -1083,6 +1097,33 @@ fun UsernameAndEmailOsintScreen(
                                         softWrap = true,
                                         modifier = Modifier.padding(vertical = 1.dp)
                                     )
+                                }
+                                report.orelys?.takeIf { it.breaches.isNotEmpty() }?.let { orelys ->
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    SubHeading("Orelys breach details (${orelys.count} found)")
+                                    orelys.breaches.take(12).forEach { b ->
+                                        Text(
+                                            text = "• ${b.name}" + (b.breachDate?.let { " ($it)" } ?: ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            softWrap = true
+                                        )
+                                        if (b.dataTypes.isNotEmpty()) {
+                                            Text(
+                                                text = "  Data types: ${b.dataTypes.joinToString(", ")}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                softWrap = true
+                                            )
+                                        }
+                                    }
+                                    if (orelys.hidden > 0) {
+                                        Text(
+                                            text = "+ ${orelys.hidden} more breach record(s) not shown",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 SubHeading("Evidence timeline")
@@ -1388,6 +1429,58 @@ fun UsernameAndEmailOsintScreen(
                                         }
                                     }
                                 }
+
+                                if (net.passiveDns.isNotEmpty()) {
+                                    SubHeading("Passive DNS history · ${net.passiveDns.size} records")
+                                    net.passiveDns.take(15).forEach { rec ->
+                                        Text(
+                                            "${rec.rrType} ${rec.query} → ${rec.answer}" +
+                                                " (${rec.times}×" + (rec.lastSeen?.let { ", last $it" } ?: "") + ")",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            softWrap = true,
+                                            modifier = Modifier.padding(vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                                if (net.passiveDnsReverse.isNotEmpty()) {
+                                    SubHeading("Reverse IP · domains sharing the address")
+                                    net.passiveDnsReverse.take(10).forEach { rec ->
+                                        Text(
+                                            "${rec.query} → ${rec.answer} (${rec.times}×)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            softWrap = true,
+                                            modifier = Modifier.padding(vertical = 1.dp),
+                                        )
+                                    }
+                                }
+
+                                net.websiteChecks?.takeIf { it.hasData }?.let { web ->
+                                    SubHeading("Website checks")
+                                    if (web.httpStatus != null) ResultRow("HTTP status", web.httpStatus.toString())
+                                    web.observatory?.let { obs ->
+                                        ResultRow("MDN HTTP Observatory", "Grade ${obs.grade} (${obs.score}/100) · ${obs.testsPassed} passed, ${obs.testsFailed} failed")
+                                        obs.detailsUrl?.let { url ->
+                                            TextButton(onClick = { openUrl(context, url) }) { Text("Observatory report ↗") }
+                                        }
+                                    }
+                                    web.sslLabs?.let { ssl ->
+                                        ResultRow("SSL Labs TLS", ssl.status + (ssl.grade?.let { " · grade $it" } ?: "") + (ssl.issuer?.let { " · $it" } ?: ""))
+                                    }
+                                    if (web.headers.isNotEmpty()) {
+                                        ResultRow("Headers", web.headers.entries.take(8).joinToString("\n") { "${it.key}: ${it.value}" })
+                                    }
+                                    web.robots?.takeIf { it.present }?.let { robots ->
+                                        ResultRow("robots.txt", "${robots.disallowCount} disallow · ${robots.allowCount} allow" + if (robots.sitemaps.isNotEmpty()) " · sitemaps: ${robots.sitemaps.joinToString(", ")}" else "")
+                                    }
+                                    if (web.sitemapUrlCount > 0) {
+                                        ResultRow("Sitemap", "${web.sitemapUrlCount} URL(s), e.g. ${web.sitemapSample.firstOrNull() ?: "—"}")
+                                    }
+                                    web.securityTxt?.takeIf { it.present }?.let { sec ->
+                                        ResultRow("security.txt", sec.contacts.joinToString(", ").ifBlank { "Present" } + (sec.expires?.let { " (expires $it)" } ?: ""))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1416,11 +1509,12 @@ private fun IdentityEnrichmentSection(
         )
         enrichment != null && enrichment.hasAnyData -> {
             val count = enrichment.keybaseProofs.size + enrichment.pgpKeys.size + enrichment.waybackSnapshots.size +
+                enrichment.avatarUrls.size + enrichment.hudsonRockHits.size +
                 (if (enrichment.keybaseUsername != null) 1 else 0)
             Triple(
                 "Results",
                 Tone.ACCENT,
-                "$count enrichment record(s) resolved across Keybase, OpenPGP, and Internet Archive."
+                "$count enrichment record(s) resolved across Keybase, OpenPGP, Internet Archive, unavatar and Hudson Rock."
             )
         }
         enrichment != null && enrichment.completedCleanly -> Triple(
@@ -1436,8 +1530,8 @@ private fun IdentityEnrichmentSection(
     }
 
     OsintToolSectionCard(
-        toolTitle = "Cryptographic Proofs, PGP & Archive History",
-        subtitle = "Keybase proofs, public PGP keys and archived captures",
+        toolTitle = "Cryptographic Proofs, PGP, Photos & Archive History",
+        subtitle = "Keybase proofs, public PGP keys, profile photos, stealer logs and archived captures",
         containerColor = MaterialTheme.colorScheme.secondaryContainer
     ) {
         Row(
@@ -1476,6 +1570,56 @@ private fun IdentityEnrichmentSection(
                         if (proof.proofUrl.startsWith("http")) {
                             TextButton(onClick = { onOpenUrl(proof.proofUrl) }) { Text("Open") }
                         }
+                    }
+                }
+            }
+            if (enrichment.avatarUrls.isNotEmpty()) {
+                SubHeading("Profile photos (unavatar)")
+                enrichment.avatarUrls.forEach { avatar ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = avatar.value,
+                            contentDescription = "Profile photo",
+                            modifier = Modifier.size(40.dp).clip(CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = avatar.source,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            softWrap = true
+                        )
+                        TextButton(onClick = { onOpenUrl(avatar.value) }) { Text("Open") }
+                    }
+                }
+            }
+            if (enrichment.hudsonRockHits.isNotEmpty()) {
+                SubHeading("Hudson Rock infostealer records")
+                enrichment.hudsonRockHits.forEach { hit ->
+                    val line = listOfNotNull(
+                        hit.stealerFamily,
+                        hit.dateCompromised,
+                        hit.ip,
+                        hit.computerName,
+                        hit.operatingSystem,
+                        if (hit.corporateServices > 0) "${hit.corporateServices} corporate credential(s)" else null
+                    ).joinToString(" • ")
+                    Text(
+                        "• " + line.ifBlank { "Infostealer record" },
+                        style = MaterialTheme.typography.bodySmall,
+                        softWrap = true,
+                        modifier = Modifier.padding(vertical = 1.dp)
+                    )
+                    if (hit.topPasswords.isNotEmpty()) {
+                        Text(
+                            "  Top passwords: ${hit.topPasswords.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = true
+                        )
                     }
                 }
             }

@@ -111,7 +111,9 @@ data class UnifiedPhoneIntelligenceReport(
     val viberDeepLink: String? = fastApiResult?.viberDeepLink,
     val aiEnabled: Boolean = fastApiResult?.aiEnabled ?: false,
     val aiSummary: String? = fastApiResult?.aiSummary,
-    val aiRiskLevel: String? = fastApiResult?.aiRiskLevel
+    val aiRiskLevel: String? = fastApiResult?.aiRiskLevel,
+    val usComplaints: UsPhoneComplaintsReport? = null,
+    val ofcomLive: OfcomNumberBlock? = null
 )
 
 object PhoneReputationAndOsintEngine {
@@ -163,6 +165,18 @@ object PhoneReputationAndOsintEngine {
                 } ?: FastApiPhoneResult(serverReachable = false)
             }
 
+            // 5. US FTC/FCC complaint counts (+1 numbers only) and live Ofcom block holder (+44 numbers)
+            val complaintsDef = async {
+                if (telecom.e164Format.startsWith("+1")) {
+                    withTimeoutOrNull(16_000L) { UsPhoneComplaints.lookup(telecom.e164Format) }
+                } else null
+            }
+            val ofcomDef = async {
+                if (telecom.e164Format.startsWith("+44")) {
+                    withTimeoutOrNull(15_000L) { OfcomNumberingData.lookup(telecom.e164Format) }
+                } else null
+            }
+
             val spamReport = spamDef.await()
             val reputationReports = reputationDef.await()
             val mergedReputation = buildReputationSummary(spamReport, reputationReports)
@@ -171,6 +185,33 @@ object PhoneReputationAndOsintEngine {
             val corporateFilings = corporateDef.await()
             val messagingApps = messagingDef.await()
             val fastApi = fastApiDef.await()
+            val usComplaints = complaintsDef.await()
+            val ofcomLive = ofcomDef.await()
+            if (ofcomLive != null) {
+                sourceHealth += SourceHealthItem(
+                    sourceName = "Ofcom Numbering Data",
+                    status = "OK",
+                    confidence = "High",
+                    detail = "${ofcomLive.block}: ${ofcomLive.status}${ofcomLive.provider?.let { " • $it" } ?: ""}",
+                    url = ofcomLive.sourceUrl
+                )
+            } else if (telecom.e164Format.startsWith("+44")) {
+                sourceHealth += SourceHealthItem(
+                    sourceName = "Ofcom Numbering Data",
+                    status = "Unavailable",
+                    confidence = "Medium",
+                    detail = "Could not load the Ofcom numbering file for this range"
+                )
+            }
+            if (usComplaints?.checked == true) {
+                sourceHealth += SourceHealthItem(
+                    sourceName = "FTC & FCC Complaints",
+                    status = "OK",
+                    confidence = "Medium",
+                    detail = "FTC Do Not Call: ${usComplaints.ftcTotal} • FCC unwanted calls: ${usComplaints.fccTotal}",
+                    url = "https://opendata.fcc.gov/resource/vakf-fz8e.json"
+                )
+            }
 
             // 4. Extract Entities with Strict Proximity Validation (Eliminates Screwfix/Gov.uk spam noise)
             val emails = mutableListOf<AttributedValue>()
@@ -378,7 +419,9 @@ object PhoneReputationAndOsintEngine {
                 viberDeepLink = fastApi.viberDeepLink,
                 aiEnabled = fastApi.aiEnabled,
                 aiSummary = fastApi.aiSummary,
-                aiRiskLevel = fastApi.aiRiskLevel
+                aiRiskLevel = fastApi.aiRiskLevel,
+                usComplaints = usComplaints,
+                ofcomLive = ofcomLive
             )
         }
     }

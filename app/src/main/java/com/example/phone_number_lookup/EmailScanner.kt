@@ -58,7 +58,9 @@ data class BreachReport(
     /** Phone numbers & masked recovery hints recovered from paste dumps & breach records. */
     val extractedPhones: List<AttributedValue> = emptyList(),
     /** Physical / street / postal addresses recovered from paste dumps & breach records. */
-    val extractedAddresses: List<AttributedValue> = emptyList()
+    val extractedAddresses: List<AttributedValue> = emptyList(),
+    /** Free, keyless Orelys breach check: names, dates and exposed data types (no values). */
+    val orelys: OrelysBreachReport? = null
 )
 
 object EmailScanner {
@@ -144,6 +146,9 @@ object EmailScanner {
         val webCredsDeferred = async {
             withTimeoutOrNull(7_000L) { checkWebCredentialSnippets(clean) } ?: PasteDumpResult()
         }
+        val orelysDeferred = async {
+            withTimeoutOrNull(20_000L) { OrelysBreachChecker.check(clean) }
+        }
 
         val response = basicDeferred.await()
         val analyticsResponse = analyticsDeferred.await()
@@ -152,9 +157,17 @@ object EmailScanner {
         val comb = combDeferred.await()
         val handleComb = handleCombDeferred.await()
         val webCreds = webCredsDeferred.await()
+        val orelys = orelysDeferred.await()
+        val orelysFindings = orelys?.breaches.orEmpty().map { breach ->
+            val meta = listOfNotNull(
+                breach.breachDate,
+                breach.dataTypes.take(4).joinToString(", ").takeIf { it.isNotBlank() }
+            ).joinToString(" • ")
+            if (meta.isBlank()) breach.name else "${breach.name} ($meta)"
+        }
 
         val secondaryFindings = hudsonRock.findings + comb.findings + handleComb.findings +
-            webCreds.findings + leakCheck.sources
+            webCreds.findings + leakCheck.sources + orelysFindings
 
         val candidatePool = comb.credentials + webCreds.credentials +
             handleComb.allHandleCredentials
@@ -199,10 +212,29 @@ object EmailScanner {
         val enrichedList = baseReport.breachNames.map { name ->
             detailedDetails[name.lowercase()] ?: name
         } + hudsonRock.findings + comb.findings + handleComb.findings +
-            webCreds.findings + leakCheck.sources
+            webCreds.findings + leakCheck.sources + orelysFindings
 
         val finalNames = distinctBreaches(enrichedList)
         val catalogDetails = BreachCatalog.lookup(finalNames)
+        val orelysDetails = orelys?.breaches.orEmpty().map { breach ->
+            BreachDetail(
+                name = breach.name,
+                breachDate = breach.breachDate,
+                pwnCount = breach.records,
+                description = buildString {
+                    if (breach.summary.isNotBlank()) append(breach.summary)
+                    if (breach.dataTypes.isNotEmpty()) {
+                        if (isNotEmpty()) append(" • ")
+                        append("Data types: ${breach.dataTypes.joinToString(", ")}")
+                    }
+                    if (isEmpty()) append("Breach record from Orelys")
+                },
+                dataClasses = breach.foundTypes.ifEmpty { breach.dataTypes },
+                verified = !breach.unverified
+            )
+        }
+        val mergedDetails = (catalogDetails + orelysDetails)
+            .distinctBy { it.name.lowercase().substringBefore(" (").trim() }
 
         val extraBreachPhones = mutableListOf<AttributedValue>()
         extraBreachPhones += webCreds.phones
@@ -231,14 +263,15 @@ object EmailScanner {
             breached = isBreached,
             breachNames = finalNames,
             error = if (!isBreached) baseReport.error else null,
-            details = catalogDetails,
+            details = mergedDetails,
             stealers = hudsonRock.records,
             stealerCorporateServices = hudsonRock.corporateServices,
             stealerUserServices = hudsonRock.userServices,
             leakedCredentials = allCredentials,
             passwordMetrics = mergedMetrics,
             extractedPhones = dedupedPhones,
-            extractedAddresses = dedupedAddresses
+            extractedAddresses = dedupedAddresses,
+            orelys = orelys
         )
     }
 
