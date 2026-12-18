@@ -11,6 +11,7 @@ import com.example.phone_number_lookup.PdfSection
 import com.example.phone_number_lookup.PilotContext
 import com.example.phone_number_lookup.PilotInvestigationReport
 import com.example.phone_number_lookup.PilotTargetType
+import com.example.phone_number_lookup.runCatchingCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +66,7 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
 
         investigationJob?.cancel()
         val token = ++runToken
+        val targetType = _uiState.value.targetType
 
         val context = PilotContext(
             locationHint = _uiState.value.locationHint.trim().takeIf { it.isNotBlank() },
@@ -83,10 +85,10 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         investigationJob = viewModelScope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val finalReport = OsintPilotEngine.investigate(
                     query = target,
-                    explicitType = _uiState.value.targetType,
+                    explicitType = targetType,
                     context = context
                 ) { update ->
                     if (token == runToken) {
@@ -150,6 +152,13 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
                 "${it.agentName} [${it.question}]: ${it.statusText} (${it.countBadge ?: "Complete"})"
             }
         )
+
+        if (!rep.aiSummary.isNullOrBlank()) {
+            sections += PdfSection(
+                heading = "AI Synthesis [${rep.aiRiskLevel ?: "INFO"}]",
+                lines = listOf(rep.aiSummary)
+            )
+        }
 
         if (rep.resolvedNames.isNotEmpty() || rep.locations.isNotEmpty()) {
             sections += PdfSection(

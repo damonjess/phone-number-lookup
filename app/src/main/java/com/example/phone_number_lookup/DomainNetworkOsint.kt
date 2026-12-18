@@ -24,6 +24,20 @@ data class RdapDomainSummary(
     val nameservers: List<String>
 )
 
+data class IpGeoSummary(
+    val ip: String,
+    val country: String? = null,
+    val region: String? = null,
+    val city: String? = null,
+    val org: String? = null,
+    val isp: String? = null,
+    val asn: String? = null,
+    val reverseDns: List<String> = emptyList()
+) {
+    /** "City, Region, Country" for display, skipping empty parts. */
+    fun placeLabel(): String = listOfNotNull(city, region, country).distinct().joinToString(", ")
+}
+
 data class DomainOsintReport(
     val domain: String,
     val aRecords: List<String> = emptyList(),
@@ -34,6 +48,7 @@ data class DomainOsintReport(
     val rdap: RdapDomainSummary? = null,
     val subdomains: List<String> = emptyList(),
     val shodanHost: ShodanHostReport? = null,
+    val ipInfo: IpGeoSummary? = null,
     val wayback: WaybackSummary? = null,
     val error: String? = null
 )
@@ -66,6 +81,7 @@ object DomainNetworkOsint {
         val aRecords = aDef.await()
         val primaryIp = aRecords.firstOrNull { it.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) }
         val shodanDef = async { primaryIp?.let { fetchShodanInternetDb(it) } }
+        val ipInfoDef = async { primaryIp?.let { fetchIpInfo(it) } }
 
         DomainOsintReport(
             domain = domain,
@@ -77,8 +93,50 @@ object DomainNetworkOsint {
             rdap = rdapDef.await(),
             subdomains = crtDef.await(),
             shodanHost = shodanDef.await(),
+            ipInfo = ipInfoDef.await(),
             wayback = waybackDef.await()
         )
+    }
+
+    /**
+     * Where the domain's IPv4 address is hosted: reverse DNS, network owner and an approximate
+     * city/country. The location belongs to the server, not to a person.
+     */
+    private fun fetchIpInfo(ip: String): IpGeoSummary? {
+        val reverse = runCatching { queryDns("$ip.in-addr.arpa", "PTR") }.getOrDefault(emptyList())
+        val response = ScanHttp.get(
+            "https://ipwho.is/${ScanHttp.encode(ip)}",
+            timeoutMs = 10_000,
+            headers = mapOf("Accept" to "application/json")
+        )
+        val parsed = if (response.isOk && response.body.isNotBlank()) {
+            parseIpWho(ip, response.body)
+        } else {
+            null
+        }
+        if (parsed == null && reverse.isEmpty()) return null
+        return (parsed ?: IpGeoSummary(ip)).copy(reverseDns = reverse)
+    }
+
+    /** Parses the ipwho.is response for one address. */
+    internal fun parseIpWho(ip: String, body: String): IpGeoSummary? {
+        return try {
+            val root = JSONObject(body)
+            if (!root.optBoolean("success", false)) return null
+            val connection = root.optJSONObject("connection")
+            val summary = IpGeoSummary(
+                ip = ip,
+                country = root.optCleanString("country"),
+                region = root.optCleanString("region"),
+                city = root.optCleanString("city"),
+                org = connection?.optCleanString("org"),
+                isp = connection?.optCleanString("isp"),
+                asn = connection?.optCleanString("asn")?.takeIf { it != "0" }
+            )
+            if (summary.country == null && summary.org == null && summary.isp == null) null else summary
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun queryDns(domain: String, type: String): List<String> {

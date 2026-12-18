@@ -269,6 +269,22 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         val scanStartedAt = System.currentTimeMillis()
         val token = scans.supersede()
 
+        if (currentSubTab == 1 && !EmailScanner.isValidEmailAddress(target)) {
+            _uiState.update { state ->
+                UsernameAndEmailOsintUiState(
+                    subTabState = currentSubTab,
+                    scanDepth = depth,
+                    pythonToolMode = mode,
+                    targetInput = state.targetInput,
+                    activeTarget = target,
+                    scanStartedAt = scanStartedAt,
+                    registrationFailed = true,
+                    registrationNotice = "Enter a valid email address"
+                )
+            }
+            return
+        }
+
         _uiState.update {
             it.copy(
                 activeTarget = target,
@@ -571,7 +587,25 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
         // 1. Attribution + Google Metadata + Google Comment Scraper (chained with discovered handles/names)
         scans.start(token) { active ->
-            val attribution = EmailAttributionEngine.analyze(target)
+            val attribution = try {
+                EmailAttributionEngine.analyze(target)
+            } catch (e: Exception) {
+                if (scans.isCurrent(active)) {
+                    _uiState.update { state ->
+                        state.copy(
+                            isAttributionScanning = false,
+                            isGoogleMetadataScanning = false,
+                            isCommentScanning = false,
+                            googleMetadata = state.googleMetadata ?: GoogleMetadataReport(
+                                email = target,
+                                accountStatus = "Email attribution failed",
+                                error = "Email attribution failed: ${e.message ?: "unknown error"}"
+                            )
+                        )
+                    }
+                }
+                return@start
+            }
             if (!scans.isCurrent(active)) return@start
 
             _uiState.update { state ->
@@ -774,20 +808,29 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             }
         }
 
-        // 2. Native + Holehe Email Registration Probes
+        // 2. Native + Holehe Email Registration Probes (run at the same time)
         scans.start(token) { active ->
             val outcome = try {
-                val nativeOutcome = EmailRegistrationScanner.scan(target) { checked, total ->
-                    if (scans.isCurrent(active)) {
-                        _uiState.update { it.copy(registrationChecked = checked, registrationSitesTotal = total) }
+                val (nativeOutcome, holeheOutcome) = coroutineScope {
+                    val nativeDeferred = async {
+                        EmailRegistrationScanner.scan(target) { checked, total ->
+                            if (scans.isCurrent(active)) {
+                                _uiState.update { it.copy(registrationChecked = checked, registrationSitesTotal = total) }
+                            }
+                        }
                     }
+                    val holeheDeferred = async {
+                        PythonOsintBridge.scanEmailHolehePython(getApplication(), target)
+                    }
+                    nativeDeferred.await() to holeheDeferred.await()
                 }
-                val holeheOutcome = PythonOsintBridge.scanEmailHolehePython(getApplication(), target)
-                val nativeConfirmedNames = nativeOutcome.registered
+                val nativeConfirmedKeys = nativeOutcome.registered
                     .filter { it.verificationStatus == "Registered response" }
-                    .map { it.site.lowercase() }
+                    .map { EmailRegistrationScanner.siteKey(it.site) }
                     .toSet()
-                val holeheOnly = holeheOutcome.registered.filterNot { it.site.lowercase() in nativeConfirmedNames }
+                val holeheOnly = holeheOutcome.registered.filterNot {
+                    EmailRegistrationScanner.siteKey(it.site) in nativeConfirmedKeys
+                }
 
                 val allRegHits = nativeOutcome.registered + holeheOutcome.registered
                 val recoveryPhones = allRegHits.flatMap { hit ->
@@ -806,7 +849,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 nativeOutcome.copy(
                     sitesChecked = nativeOutcome.sitesChecked + holeheOutcome.sitesChecked,
                     registered = (nativeOutcome.registered + holeheOnly)
-                        .distinctBy { "${it.site.lowercase()}|${it.verificationStatus}" },
+                        .distinctBy { "${EmailRegistrationScanner.siteKey(it.site)}|${it.verificationStatus}" },
                     unreachable = nativeOutcome.unreachable + holeheOutcome.unreachable,
                     notice = listOfNotNull(
                         nativeOutcome.notice,
@@ -846,7 +889,16 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
         // 3. Breach & Infostealer Check
         scans.start(token) { active ->
-            val report = EmailScanner.check(target)
+            val report = try {
+                EmailScanner.check(target)
+            } catch (e: Exception) {
+                BreachReport(
+                    email = target,
+                    breached = false,
+                    breachNames = emptyList(),
+                    error = "Breach check failed: ${e.message ?: "unknown error"}"
+                )
+            }
             if (scans.isCurrent(active)) {
                 _uiState.update { updateUnifiedReport(it.copy(breachReport = report, isBreachScanning = false)) }
                 mergeIntoAttribution(
@@ -858,7 +910,24 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
         // 4. DNS / MX / SPF / DMARC Check
         scans.start(token) { active ->
-            val report = EmailDomainScanner.check(target)
+            val report = try {
+                EmailDomainScanner.check(target)
+            } catch (e: Exception) {
+                EmailDomainReport(
+                    domain = target.substringAfter('@', ""),
+                    checked = false,
+                    acceptsMail = null,
+                    mxProvider = null,
+                    spf = null,
+                    dmarc = null,
+                    disposable = false,
+                    freeProvider = false,
+                    roleAddress = false,
+                    qualityScore = null,
+                    reasons = emptyList(),
+                    error = "Domain check failed: ${e.message ?: "unknown error"}"
+                )
+            }
             if (scans.isCurrent(active)) {
                 _uiState.update { it.copy(domainReport = report, isDomainScanning = false) }
             }
@@ -1070,6 +1139,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
     fun recheckEmail(site: String) {
         val target = _uiState.value.activeTarget ?: return
         val token = scans.currentGeneration
+        val siteKey = EmailRegistrationScanner.siteKey(site)
         _uiState.update { it.copy(recheckingSite = site) }
         scans.start(token) { active ->
             try {
@@ -1077,11 +1147,15 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 if (!scans.isCurrent(active) || _uiState.value.activeTarget != target) return@start
                 _uiState.update { state ->
                     if (updated != null) {
-                        val remaining = state.registeredSites.filterNot { it.site.equals(site, true) }
+                        val remaining = state.registeredSites.filterNot {
+                            EmailRegistrationScanner.siteKey(it.site) == siteKey
+                        }
                         state.copy(
                             registeredSites = if (updated.verificationStatus == "Not found" || updated.verificationStatus == "Unavailable / uncertain") remaining
                             else remaining + updated,
-                            registrationIssues = state.registrationIssues.filterNot { it.site.equals(site, true) }
+                            registrationIssues = state.registrationIssues.filterNot {
+                                EmailRegistrationScanner.siteKey(it.site) == siteKey
+                            }
                         )
                     } else state
                 }
@@ -1110,8 +1184,10 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                         .filterNot { it.site.lowercase() in retriedNames } + outcome.issues
                     current.copy(
                         registeredSites = (current.registeredSites.filterNot { hit ->
-                            outcome.registered.any { it.site.equals(hit.site, true) }
-                        } + outcome.registered).distinctBy { it.site.lowercase() },
+                            outcome.registered.any {
+                                EmailRegistrationScanner.siteKey(it.site) == EmailRegistrationScanner.siteKey(hit.site)
+                            }
+                        } + outcome.registered).distinctBy { EmailRegistrationScanner.siteKey(it.site) },
                         registrationIssues = remaining.distinctBy { it.site.lowercase() },
                         registrationChecked = (current.registrationChecked + outcome.sitesChecked).coerceAtMost(current.registrationSitesTotal),
                         emailUnreachable = remaining.size,

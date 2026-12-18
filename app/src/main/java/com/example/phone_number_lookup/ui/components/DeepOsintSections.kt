@@ -53,6 +53,9 @@ import com.example.phone_number_lookup.GoogleAccountMetadata
 import com.example.phone_number_lookup.GoogleCommentReport
 import com.example.phone_number_lookup.GoogleMapsReview
 import com.example.phone_number_lookup.PhoneAccountHit
+import com.example.phone_number_lookup.PhoneNumberUtils
+import com.example.phone_number_lookup.SpamSeverity
+import com.example.phone_number_lookup.phoneBreachLine
 import com.example.phone_number_lookup.ScrapedWebReport
 import com.example.phone_number_lookup.SearchResultItem
 import com.example.phone_number_lookup.TimelineEvent
@@ -1665,10 +1668,11 @@ fun UnifiedPhoneIntelligenceDashboard(
     var selectedTab by remember { mutableStateOf(0) }
     val tabs = listOf(
         "📱 Telecom",
+        "📞 Reports (${report.reputation.totalUserReports})",
         "🏢 Corporate (${report.corporateFilings.size})",
         "🌐 Web (${report.webPages.size})",
         "💬 Messaging (${report.messagingApps.size})",
-        "👤 Identities (${report.discoveredNames.size})"
+        "👤 Identities (${report.discoveredNames.size + report.discoveredEmails.size + report.discoveredSocials.size})"
     )
 
     val riskTone = when (report.riskGrade) {
@@ -1692,9 +1696,9 @@ fun UnifiedPhoneIntelligenceDashboard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 StatTile(value = "${report.riskScore}%", label = "THREAT SCORE", tone = riskTone, modifier = Modifier.weight(1f).clickable { selectedTab = 0 })
-                StatTile(value = report.corporateFilings.size.toString(), label = "CO. FILINGS", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 1 })
-                StatTile(value = report.webPages.size.toString(), label = "WEB HITS", tone = Tone.INFO, modifier = Modifier.weight(1f).clickable { selectedTab = 2 })
-                StatTile(value = report.messagingApps.count { it.verifiedPresence }.toString(), label = "MSG APPS", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 3 })
+                StatTile(value = report.corporateFilings.size.toString(), label = "CO. FILINGS", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 2 })
+                StatTile(value = report.webPages.size.toString(), label = "WEB HITS", tone = Tone.INFO, modifier = Modifier.weight(1f).clickable { selectedTab = 3 })
+                StatTile(value = report.messagingApps.count { it.verifiedPresence }.toString(), label = "MSG APPS", tone = Tone.ACCENT, modifier = Modifier.weight(1f).clickable { selectedTab = 4 })
             }
 
             Spacer(Modifier.height(8.dp))
@@ -1716,10 +1720,15 @@ fun UnifiedPhoneIntelligenceDashboard(
         when (selectedTab) {
             0 -> {
                 OsintCardContainer(title = "📱 TELECOMMUNICATION & CARRIER", badge = report.telecom.countryCode, tone = Tone.INFO) {
+                    val carrierHint = PhoneNumberUtils.getUkCarrierHint(report.telecom.e164Format)
                     AttributedRow("E.164 Format", report.telecom.e164Format)
                     AttributedRow("National Format", report.telecom.nationalFormat)
+                    AttributedRow("Country", PhoneNumberUtils.getCountry(report.telecom.e164Format))
                     AttributedRow("Line Type", report.telecom.lineType)
-                    AttributedRow("Carrier Allocation", "Three UK / Hutchison 3G MVNO Range")
+                    AttributedRow("Carrier Allocation", carrierHint ?: "Not available from offline numbering data")
+                    if (report.telecom.isPossibleVoipOrVirtual) {
+                        AttributedRow("Line Risk", "VoIP / virtual forwarding range — caller may not be where the number suggests")
+                    }
 
                     val hlrLine = if (report.hlrChecked) {
                         "HLR Status: ${report.hlrLiveStatus ?: "Unknown"} • Network: ${report.hlrCurrentNetwork ?: "N/A"} • Ported: ${if (report.hlrIsPorted) "Yes" else "No"}"
@@ -1728,17 +1737,58 @@ fun UnifiedPhoneIntelligenceDashboard(
                     }
                     AttributedRow("Live HLR", hlrLine)
 
-                    val breachLine = if (report.breachCount > 0) {
-                        "Breaches Found (${report.breachCount}): ${report.breaches.joinToString(", ")}"
-                    } else if (report.breachChecked) {
-                        "Breach Check: Clean (0 exposures found)"
-                    } else {
-                        "Breach Check: No local DB or HIBP key configured"
-                    }
-                    AttributedRow("Data Breaches", breachLine)
+                    AttributedRow("Data Breaches", phoneBreachLine(report))
                 }
             }
             1 -> {
+                val rep = report.reputation
+                val repTone = when (rep.severity) {
+                    SpamSeverity.SAFE -> Tone.ACCENT
+                    SpamSeverity.NEUTRAL -> Tone.NEUTRAL
+                    SpamSeverity.TELEMARKETER, SpamSeverity.SILENT_CALL -> Tone.WARNING
+                    else -> Tone.DANGER
+                }
+                OsintCardContainer(
+                    title = "📞 CALLER REPORTS & REPUTATION",
+                    badge = rep.severity.label.uppercase(),
+                    tone = repTone
+                ) {
+                    AttributedRow("Severity", rep.severity.label)
+                    AttributedRow("Total User Reports", rep.totalUserReports.toString())
+                    AttributedRow("Total Lookups", rep.totalLookups.toString())
+                    AttributedRow("Interest Trend", rep.interestTrend)
+                    if (rep.communityCallerNames.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Reported Caller Names", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        rep.communityCallerNames.forEach { name -> AttributedRow(name.source, name.value) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (rep.userComments.isEmpty()) {
+                        Notice("No community reports found on tellows or the regional caller databases.", tone = Tone.NEUTRAL)
+                    } else {
+                        Text("Community Reports (${rep.userComments.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        rep.userComments.forEach { comment ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${comment.source} · ${comment.authorOrCategory}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = comment.comment,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            2 -> {
                 OsintCardContainer(title = "🏢 UK CORPORATE REGISTRY (COMPANIES HOUSE)", badge = "${report.corporateFilings.size} MATCHES", tone = Tone.ACCENT) {
                     if (report.corporateFilings.isEmpty()) {
                         Notice("No UK corporate filings or director contact records list this phone number.", tone = Tone.NEUTRAL)
@@ -1759,7 +1809,7 @@ fun UnifiedPhoneIntelligenceDashboard(
                     }
                 }
             }
-            2 -> {
+            3 -> {
                 OsintCardContainer(title = "🌐 OPEN WEB FOOTPRINT (SPAM FILTERED)", badge = "${report.webPages.size} PAGES", tone = Tone.ACCENT) {
                     if (report.webPages.isEmpty()) {
                         Notice("No verified web pages mention this number without spam noise.", tone = Tone.NEUTRAL)
@@ -1781,7 +1831,7 @@ fun UnifiedPhoneIntelligenceDashboard(
                     }
                 }
             }
-            3 -> {
+            4 -> {
                 OsintCardContainer(
                     title = "💬 MESSAGING & TELEGRAM INTEL",
                     badge = "${report.messagingApps.count { it.verifiedPresence }} VERIFIED",
@@ -1851,11 +1901,44 @@ fun UnifiedPhoneIntelligenceDashboard(
                     }
                 }
             }
-            4 -> {
+            5 -> {
                 OsintCardContainer(title = "👤 DISCOVERED IDENTITIES & MESSAGING", badge = "${report.discoveredNames.size} ENTITIES", tone = Tone.ACCENT) {
                     if (report.discoveredNames.isNotEmpty()) {
                         Text("Associated Names", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         report.discoveredNames.forEach { n -> Text("• ${n.value}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold) }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (report.discoveredEmails.isNotEmpty()) {
+                        Text("Discovered Emails", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        report.discoveredEmails.forEach { email -> AttributedRow(email.source, email.value) }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (report.discoveredSocials.isNotEmpty()) {
+                        Text("Social Profiles", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        report.discoveredSocials.forEach { social ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenUrl(social.url) }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${social.platform}: @${social.handle}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Pill(text = "OPEN ↗", tone = Tone.INFO)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (report.discoveredAddresses.isNotEmpty()) {
+                        Text("Addresses & Locations", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        report.discoveredAddresses.forEach { addr -> AttributedRow(addr.source, addr.value) }
                         Spacer(Modifier.height(6.dp))
                     }
                     Text("Messaging App Linkages", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

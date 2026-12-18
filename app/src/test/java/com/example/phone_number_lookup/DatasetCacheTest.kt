@@ -34,14 +34,14 @@ class DatasetCacheTest {
     }
 
     @Test
-    fun theTwoWmnCopiesGetSeparateFilesEvenThoughTheyShareAFileName() {
+    fun everyDatasetUrlGetsItsOwnCacheFile() {
         val cache = DatasetCache(temp.newFolder())
         val whatsMyName = DatasetCache.keyFor(OsintDatasets.WMN_URL)
-        val blackbird = DatasetCache.keyFor(OsintDatasets.BLACKBIRD_WMN_URL)
+        val consensus = DatasetCache.keyFor(OsintDatasets.CONSENSUS_URL)
 
-        assertNotEquals(whatsMyName, blackbird)
+        assertNotEquals(whatsMyName, consensus)
         cache.write(whatsMyName, "{\"sites\":[]}", 10L)
-        assertNull(cache.read(blackbird, 10L))
+        assertNull(cache.read(consensus, 10L))
     }
 
     @Test

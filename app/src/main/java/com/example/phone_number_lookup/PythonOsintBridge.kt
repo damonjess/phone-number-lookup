@@ -67,87 +67,6 @@ object PythonOsintBridge {
         mergeUsernamePayloads(username, payloads)
     }
 
-    suspend fun scanEmailBlackbirdPython(
-        context: Context,
-        email: String
-    ): EmailRegistrationOutcome = withContext(Dispatchers.IO) {
-        ensureStarted(context)
-        val py = Python.getInstance()
-        val module = py.getModule("upstream_osint")
-        val raw = runCatching {
-            kotlinx.coroutines.withTimeout(20_000L) {
-                module.callAttr("run_blackbird_python", email, true, 0).toString()
-            }
-        }.getOrNull() ?: "{}"
-
-        runCatching {
-            val root = JSONObject(raw)
-            val err = root.optString("error").takeIf { it.isNotBlank() }
-            val sitesChecked = root.optInt("sitesChecked", 0)
-            val hitsArr = root.optJSONArray("hits")
-            val hits = mutableListOf<RegistrationHit>()
-            if (hitsArr != null) {
-                for (i in 0 until hitsArr.length()) {
-                    val h = hitsArr.optJSONObject(i) ?: continue
-                    val siteName = h.optString("site", "Unknown")
-                    val rawUrl = h.optString("profileUrl", "")
-                    hits += RegistrationHit(
-                        site = siteName,
-                        category = h.optString("category", "general"),
-                        source = h.optString("source", "Python: Blackbird"),
-                        profileUrl = OsintDatasets.cleanProfileUrl(siteName, rawUrl),
-                        statusCode = h.optInt("statusCode", 200),
-                        evidence = h.optString("evidence", "Matched via Python Blackbird"),
-                        confidence = "Medium (Upstream Match)",
-                        verificationStatus = "Registered response"
-                    )
-                }
-            }
-            val discardedArr = root.optJSONArray("discarded")
-            val discarded = mutableListOf<String>()
-            if (discardedArr != null) {
-                for (i in 0 until discardedArr.length()) {
-                    discardedArr.optString(i).takeIf { it.isNotBlank() }?.let(discarded::add)
-                }
-            }
-            val verifiedHits = mutableListOf<RegistrationHit>()
-            for (hit in hits) {
-                val probe = OsintDatasets.findEmailProbe(hit.site)
-                if (probe == null) {
-                    verifiedHits += hit.copy(
-                        evidence = "Blackbird reported a match, but this app has no matching native probe to verify it",
-                        confidence = "Low (unverified upstream match)",
-                        verificationStatus = "Upstream match (unverified)"
-                    )
-                    continue
-                }
-                val checked = EmailRegistrationScanner.recheck(email, hit.site)
-                if (checked == null) {
-                    discarded += hit.site
-                } else {
-                    verifiedHits += checked.copy(source = hit.source)
-                }
-            }
-            val issuesCount = root.optJSONArray("issues")?.length() ?: 0
-
-            EmailRegistrationOutcome(
-                email = email,
-                sitesChecked = sitesChecked,
-                registered = verifiedHits,
-                unreachable = issuesCount,
-                error = err,
-                discarded = discarded
-            )
-        }.getOrElse { ex ->
-            EmailRegistrationOutcome(
-                email = email,
-                sitesChecked = 0,
-                registered = emptyList(),
-                error = "Python Blackbird error: ${ex.message}"
-            )
-        }
-    }
-
     suspend fun scanEmailHolehePython(
         context: Context,
         email: String
@@ -155,8 +74,10 @@ object PythonOsintBridge {
         ensureStarted(context)
         val module = Python.getInstance().getModule("upstream_osint")
         runCatching {
-            val root = kotlinx.coroutines.withTimeout(25_000L) {
-                JSONObject(module.callAttr("run_holehe_email", email, 8).toString())
+            // Holehe runs ~146 site checks (8-12 at a time); a 25 s cap cut off slow sites and
+            // threw away the whole result. 60 s lets the sweep finish.
+            val root = kotlinx.coroutines.withTimeout(60_000L) {
+                JSONObject(module.callAttr("run_holehe_email", email, 12).toString())
             }
             val hitsArr = root.optJSONArray("hits")
             val hits = mutableListOf<RegistrationHit>()
@@ -181,7 +102,7 @@ object PythonOsintBridge {
                 sitesChecked = root.optInt("sitesChecked", 0),
                 registered = hits,
                 unreachable = root.optJSONArray("issues")?.length() ?: 0,
-                error = root.optString("error").takeIf { it.isNotBlank() }
+                error = root.optString("error").takeIf { it.isNotBlank() && it != "null" }
             )
         }.getOrElse { ex ->
             EmailRegistrationOutcome(

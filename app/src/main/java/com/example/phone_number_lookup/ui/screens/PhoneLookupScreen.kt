@@ -47,7 +47,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -59,6 +58,7 @@ import com.example.phone_number_lookup.PdfSection
 import com.example.phone_number_lookup.PhoneInfogaStatus
 import com.example.phone_number_lookup.PhoneNumberUtils
 import com.example.phone_number_lookup.PhoneReputation
+import com.example.phone_number_lookup.phoneBreachLine
 import com.example.phone_number_lookup.UnifiedEvidenceBuilder
 import com.example.phone_number_lookup.ui.components.AppButton
 import com.example.phone_number_lookup.ui.components.DeepPhoneFootprintSection
@@ -184,7 +184,6 @@ fun PhoneLookupScreen(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var note by rememberSaveable { mutableStateOf("") }
-    var numverifyKey by rememberSaveable { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -283,7 +282,7 @@ fun PhoneLookupScreen(
                 area = areaInfo,
                 lineType = lineType,
                 timezone = timezone,
-                carrier = carrierHint ?: uiState.phoneInfogaResult?.carrier,
+                carrier = carrierHint,
                 valid = isValidNumber,
                 riskLabel = uiState.spamReport?.riskLabel,
             )
@@ -372,7 +371,7 @@ fun PhoneLookupScreen(
                 if (!phoneReport.aiSummary.isNullOrBlank()) {
                     OsintToolSectionCard(
                         toolTitle = "AI Threat Synthesis [${phoneReport.aiRiskLevel ?: "INFO"}]",
-                        subtitle = "Synthesized threat intelligence from Gemini",
+                        subtitle = "AI threat summary from the workstation bridge",
                         containerColor = when (phoneReport.aiRiskLevel?.uppercase()) {
                             "HIGH" -> MaterialTheme.colorScheme.errorContainer
                             "MEDIUM" -> MaterialTheme.colorScheme.tertiaryContainer
@@ -393,8 +392,13 @@ fun PhoneLookupScreen(
                     onOpenUrl = { url -> openUrl(context, url) },
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
-            } else if (!uiState.isLoading) {
-                // Fallback to existing phone report view
+            } else if (uiState.isLoading) {
+                LoadingRow("Building unified phone intelligence report…")
+            }
+
+            // Deep footprint results stay visible even after the unified report arrives.
+            if (uiState.deepFootprint != null || uiState.isDeepFootprintScanning) {
+                Spacer(modifier = Modifier.height(12.dp))
                 DeepPhoneFootprintSection(
                     report = uiState.deepFootprint,
                     isLoading = uiState.isDeepFootprintScanning,
@@ -430,8 +434,7 @@ fun PhoneLookupScreen(
                     supportedReputationSources = PhoneReputation.supportedSources(normalized),
                     isReputationScanning = uiState.isReputationScanning,
                     phoneInfoga = uiState.phoneInfogaReport,
-                    isPhoneInfogaScanning = uiState.isPhoneInfogaScanning || uiState.isPhoneInfogaServerRunning,
-                    numverify = uiState.phoneInfogaResult,
+                    isPhoneInfogaServerRunning = uiState.isPhoneInfogaServerRunning,
                 ),
                 onOpenUrl = { openUrl(context, it) },
             )
@@ -574,14 +577,7 @@ fun PhoneLookupScreen(
                     }
                     ResultRow("Live HLR", hlrLine)
 
-                    val breachLine = if (report.breachCount > 0) {
-                        "Breaches Found (${report.breachCount}): ${report.breaches.joinToString(", ")}"
-                    } else if (report.breachChecked) {
-                        "Breach Check: Clean (0 exposures found)"
-                    } else {
-                        "Breach Check: No local DB or HIBP key configured"
-                    }
-                    ResultRow("Breach Check", breachLine)
+                    ResultRow("Breach Check", phoneBreachLine(report))
                 }
                 Text(
                     "Type, range block and time zone are estimates from public numbering data; they do not prove the current carrier or caller location.",
@@ -612,7 +608,7 @@ fun PhoneLookupScreen(
 
             OsintToolSectionCard(
                 toolTitle = "PhoneInfoga Native Scan",
-                subtitle = "Offline numbering data, plus an optional Numverify carrier lookup with your apilayer key",
+                subtitle = "Offline numbering data from the local PhoneInfoga-compatible module",
                 containerColor = MaterialTheme.colorScheme.primaryContainer
             ) {
                 Text("Local scanner", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -627,42 +623,6 @@ fun PhoneLookupScreen(
                     softWrap = true,
                     modifier = Modifier.padding(top = 6.dp)
                 )
-                OutlinedTextField(
-                    value = numverifyKey,
-                    onValueChange = { numverifyKey = it },
-                    label = { Text("Numverify / apilayer API key (optional)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                )
-                Spacer(Modifier.height(Space.sm))
-                AppButton(
-                    text = "Run native Numverify",
-                    onClick = { viewModel.runPhoneInfogaNumverify(numverifyKey) },
-                    enabled = numverifyKey.isNotBlank() && !uiState.isPhoneInfogaScanning,
-                )
-                when {
-                    uiState.isPhoneInfogaScanning -> CircularProgressIndicator(
-                        modifier = Modifier.padding(top = 10.dp).size(20.dp), strokeWidth = 2.dp
-                    )
-                    uiState.phoneInfogaResult?.error != null -> Text(
-                        uiState.phoneInfogaResult!!.error!!,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        softWrap = true,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                    uiState.phoneInfogaResult != null -> {
-                        val result = uiState.phoneInfogaResult!!
-                        ResultRow("Numverify valid", result.valid?.toString() ?: "Not returned")
-                        result.carrier?.let { ResultRow("Carrier", it) }
-                        result.lineType?.let { ResultRow("Line type", it) }
-                        result.countryName?.let { ResultRow("Country name", it) }
-                        result.location?.let { ResultRow("Location", it) }
-                    }
-                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1059,7 +1019,7 @@ fun PhoneLookupScreen(
         ) {
             AppButton(
                 text = "Check all sources",
-                onClick = { viewModel.runSourceHealth(numverifyKey) },
+                onClick = { viewModel.runSourceHealth() },
                 enabled = !uiState.isCheckingHealth,
             )
 

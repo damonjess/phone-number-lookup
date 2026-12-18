@@ -56,6 +56,25 @@ object EmailRegistrationScanner {
         "gmx.com", "mail.com", "yandex.com"
     )
 
+    private val SITE_NAME_SUFFIXES = listOf("keyserver", "email", "com", "net", "org", "co", "uk", "io")
+
+    /**
+     * Normalised key for a site name so native hits and Holehe hits for the same service
+     * collapse to one result: "Twitter / X" vs "twitter", "WordPress.com" vs "wordpress",
+     * "ProtonMail Keyserver" vs "protonmail".
+     */
+    internal fun siteKey(name: String): String {
+        val base = name.substringBefore(" / ").substringBefore(" (").lowercase().filter { it.isLetterOrDigit() }
+        var key = base
+        for (suffix in SITE_NAME_SUFFIXES) {
+            if (key.length > suffix.length + 2 && key.endsWith(suffix)) {
+                key = key.dropLast(suffix.length)
+                break
+            }
+        }
+        return key
+    }
+
     /** The part of the address before the `@`, used for the handle-side scan. */
     fun localPart(email: String): String? {
         val clean = email.trim().lowercase()
@@ -80,7 +99,7 @@ object EmailRegistrationScanner {
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): EmailRegistrationOutcome = withContext(Dispatchers.IO) {
         val clean = email.trim()
-        if (clean.isEmpty() || !clean.contains('@')) {
+        if (!EmailScanner.isValidEmailAddress(clean)) {
             return@withContext EmailRegistrationOutcome(
                 email = clean, sitesChecked = 0, registered = emptyList(),
                 error = "Enter a valid email address"
@@ -185,6 +204,9 @@ object EmailRegistrationScanner {
         concurrency: Int = 2
     ): EmailRegistrationOutcome = withContext(Dispatchers.IO) {
         val clean = email.trim()
+        if (!EmailScanner.isValidEmailAddress(clean)) {
+            return@withContext EmailRegistrationOutcome(clean, 0, emptyList(), error = "Enter a valid email address")
+        }
         val retryable = issues.filter { it.retryable }
         if (retryable.isEmpty()) return@withContext EmailRegistrationOutcome(clean, 0, emptyList(), issues = issues)
         val wanted = retryable.map { it.site.lowercase() }.toSet()

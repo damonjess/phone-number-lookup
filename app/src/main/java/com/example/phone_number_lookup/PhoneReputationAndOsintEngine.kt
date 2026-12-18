@@ -4,9 +4,20 @@ import com.google.i18n.phonenumbers.PhoneNumberUtil
 import com.google.i18n.phonenumbers.Phonenumber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** Like [runCatching], but lets coroutine cancellation pass through so a cancelled run stops. */
+internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
 
 enum class SpamSeverity(val label: String) {
     SAFE("Safe"),
@@ -63,6 +74,15 @@ data class SourceHealthItem(
     val url: String? = null
 )
 
+fun phoneBreachLine(report: UnifiedPhoneIntelligenceReport): String =
+    if (report.breachCount > 0) {
+        "Breaches Found (${report.breachCount}): ${report.breaches.joinToString(", ")}"
+    } else if (report.breachChecked) {
+        "Breach Check: Clean (0 exposures found)"
+    } else {
+        "Breach Check: Not checked (workstation bridge not connected or returned no breach data)"
+    }
+
 data class UnifiedPhoneIntelligenceReport(
     val telecom: TelecomProfile,
     val riskScore: Int,
@@ -107,24 +127,20 @@ object PhoneReputationAndOsintEngine {
 
     suspend fun analyzePhoneNumber(
         rawNumber: String,
-        defaultRegion: String = "GB"
+        defaultRegion: String = "GB",
+        prefetchedSpam: SpamReport? = null,
+        prefetchedReputation: List<ReputationReport>? = null
     ): UnifiedPhoneIntelligenceReport = withContext(Dispatchers.IO) {
         val telecom = buildTelecomProfile(rawNumber, defaultRegion)
         val sourceHealth = java.util.Collections.synchronizedList(mutableListOf<SourceHealthItem>())
 
         coroutineScope {
-            // 1. Community Spam & Caller ID Directories
-            val whoCalledDef = async {
-                withTimeoutOrNull(8_000L) { scrapeWhoCalledUk(telecom.compactNational, sourceHealth) }
-                    ?: SpamReputationSummary()
+            // 1. Community Spam & Caller ID Directories (tellows + regional databases)
+            val spamDef = async {
+                prefetchedSpam ?: runCatchingCancellable { SpamScanner.lookup(telecom.e164Format) }.getOrNull()
             }
-            val shouldIAnswerDef = async {
-                withTimeoutOrNull(8_000L) { scrapeShouldIAnswerUk(telecom.compactNational, sourceHealth) }
-                    ?: SpamReputationSummary()
-            }
-            val tellowsDef = async {
-                withTimeoutOrNull(8_000L) { scrapeTellowsUk(telecom.compactNational, sourceHealth) }
-                    ?: SpamReputationSummary()
+            val reputationDef = async {
+                prefetchedReputation ?: runCatchingCancellable { PhoneReputation.lookup(telecom.e164Format) }.getOrDefault(emptyList())
             }
 
             // 2. Open Web Intelligence & Companies House Corporate Dorking
@@ -135,9 +151,9 @@ object PhoneReputationAndOsintEngine {
                 withTimeoutOrNull(8_000L) { searchCompaniesHouseForPhone(telecom, sourceHealth) }.orEmpty()
             }
 
-            // 3. Messaging App Probes (WhatsApp & Telegram)
+            // 3. Messaging App Probes (WhatsApp, Telegram, Gravatar & Skype)
             val messagingDef = async {
-                withTimeoutOrNull(7_000L) { probeMessagingPlatforms(telecom, sourceHealth) }.orEmpty()
+                withTimeoutOrNull(12_000L) { probeMessagingPlatforms(telecom, sourceHealth) }.orEmpty()
             }
 
             // 4. Local FastAPI workstation bridge (Telegram MTProto + Truecaller, over LAN/Tailscale)
@@ -147,8 +163,10 @@ object PhoneReputationAndOsintEngine {
                 } ?: FastApiPhoneResult(serverReachable = false)
             }
 
-            val repParts = listOf(whoCalledDef.await(), shouldIAnswerDef.await(), tellowsDef.await())
-            val mergedReputation = mergeReputationSummaries(repParts)
+            val spamReport = spamDef.await()
+            val reputationReports = reputationDef.await()
+            val mergedReputation = buildReputationSummary(spamReport, reputationReports)
+            addReputationHealth(sourceHealth, spamReport, reputationReports)
             val webPages = webHitsDef.await()
             val corporateFilings = corporateDef.await()
             val messagingApps = messagingDef.await()
@@ -367,7 +385,7 @@ object PhoneReputationAndOsintEngine {
 
     internal fun buildTelecomProfile(raw: String, defaultRegion: String): TelecomProfile {
         val util = PhoneNumberUtil.getInstance()
-        val parsed: Phonenumber.PhoneNumber? = runCatching {
+        val parsed: Phonenumber.PhoneNumber? = runCatchingCancellable {
             util.parse(raw.trim(), defaultRegion)
         }.getOrNull()
 
@@ -399,6 +417,7 @@ object PhoneReputationAndOsintEngine {
             PhoneNumberUtil.PhoneNumberType.VOIP -> "VoIP / Virtual Line"
             PhoneNumberUtil.PhoneNumberType.TOLL_FREE -> "Toll-Free"
             PhoneNumberUtil.PhoneNumberType.PERSONAL_NUMBER -> "Personal / Virtual Forwarding (070)"
+            PhoneNumberUtil.PhoneNumberType.PREMIUM_RATE -> "Premium Rate"
             else -> "Standard Line"
         }
 
@@ -491,28 +510,44 @@ object PhoneReputationAndOsintEngine {
         verifiedHits
     }
 
-    private fun probeMessagingPlatforms(
+    private suspend fun probeMessagingPlatforms(
         telecom: TelecomProfile,
         health: MutableList<SourceHealthItem>
-    ): List<MessagingAppLinkage> {
+    ): List<MessagingAppLinkage> = coroutineScope {
         val cleanDigits = telecom.e164Format.removePrefix("+")
         val waUrl = "https://api.whatsapp.com/send/?phone=$cleanDigits"
         val tgUrl = "https://t.me/+${cleanDigits}"
 
-        val waResp = ScanHttp.get(waUrl, timeoutMs = 5_000)
-        val waTitle = Regex("""<h3[^>]*>(.*?)</h3>""", RegexOption.DOT_MATCHES_ALL)
-            .find(waResp.body)?.groupValues?.get(1)?.cleanText()
-            ?.takeUnless { it.isBlank() || it.contains("Continue to Chat", true) }
-
-        val tgResp = ScanHttp.get(tgUrl, timeoutMs = 5_000)
-        val tgName = Regex("""<div[^>]*class=["'][^"']*tgme_page_title[^"']*["'][^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
-            .find(tgResp.body)?.groupValues?.get(1)?.cleanText()
-        val tgBio = Regex("""<div[^>]*class=["'][^"']*tgme_page_description[^"']*["'][^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
-            .find(tgResp.body)?.groupValues?.get(1)?.cleanText()
-        val tgHasProfile = !tgName.isNullOrBlank() && !tgResp.body.contains("tgme_page_icon_user")
-
-        val gravatarMatch = runCatching { probeGravatarByPhone(telecom) }.getOrNull()
+        val waDef = async {
+            withTimeoutOrNull(6_000L) {
+                val waResp = ScanHttp.get(waUrl, timeoutMs = 5_000)
+                Regex("""<h3[^>]*>(.*?)</h3>""", RegexOption.DOT_MATCHES_ALL)
+                    .find(waResp.body)?.groupValues?.get(1)?.cleanText()
+                    ?.takeUnless { it.isBlank() || it.contains("Continue to Chat", true) }
+            }
+        }
+        val tgDef = async {
+            withTimeoutOrNull(6_000L) {
+                val tgResp = ScanHttp.get(tgUrl, timeoutMs = 5_000)
+                val tgName = Regex("""<div[^>]*class=["'][^"']*tgme_page_title[^"']*["'][^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+                    .find(tgResp.body)?.groupValues?.get(1)?.cleanText()
+                val tgBio = Regex("""<div[^>]*class=["'][^"']*tgme_page_description[^"']*["'][^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+                    .find(tgResp.body)?.groupValues?.get(1)?.cleanText()
+                val tgHasProfile = !tgName.isNullOrBlank() && !tgResp.body.contains("tgme_page_icon_user")
+                Triple(tgName, tgBio, tgHasProfile)
+            }
+        }
+        val gravatarDef = async {
+            withTimeoutOrNull(10_000L) { probeGravatarByPhone(telecom) }
+        }
         val skypeApp = probeSkypeByPhone(telecom)
+
+        val waTitle = waDef.await()
+        val tg = tgDef.await()
+        val tgName = tg?.first
+        val tgBio = tg?.second
+        val tgHasProfile = tg?.third == true
+        val gravatarMatch = gravatarDef.await()
 
         val hasResults = tgHasProfile || waTitle != null || gravatarMatch != null
         health += SourceHealthItem(
@@ -522,7 +557,7 @@ object PhoneReputationAndOsintEngine {
             detail = "WhatsApp, Telegram, Gravatar & Skype evaluated"
         )
 
-        return buildList {
+        buildList {
             add(
                 MessagingAppLinkage(
                     platform = "WhatsApp",
@@ -549,30 +584,26 @@ object PhoneReputationAndOsintEngine {
         }
     }
 
-    private fun probeGravatarByPhone(telecom: TelecomProfile): MessagingAppLinkage? {
+    private suspend fun probeGravatarByPhone(telecom: TelecomProfile): MessagingAppLinkage? = coroutineScope {
         val formatsToTry = listOf(
             telecom.e164Format.lowercase().trim(),
-            telecom.e164Format.removePrefix("+").lowercase().trim(),
             telecom.compactNational.lowercase().trim()
         ).distinct()
+        val hashes = formatsToTry.flatMap { fmt -> listOf(sha256Hex(fmt), md5Hex(fmt)) }.distinct()
 
-        for (fmt in formatsToTry) {
-            val md5 = md5Hex(fmt)
-            val sha256 = sha256Hex(fmt)
-
-            for (hash in listOf(sha256, md5)) {
+        hashes.map { hash ->
+            async {
                 val jsonUrl = "https://www.gravatar.com/$hash.json"
                 val resp = ScanHttp.get(jsonUrl, timeoutMs = 4_000, headers = mapOf("User-Agent" to "Mozilla/5.0"))
                 if (resp.isOk && resp.body.contains("entry")) {
-                    val root = runCatching { org.json.JSONObject(resp.body) }.getOrNull()
+                    val root = runCatchingCancellable { org.json.JSONObject(resp.body) }.getOrNull()
                     val entry = root?.optJSONArray("entry")?.optJSONObject(0)
                     if (entry != null) {
                         val displayName = entry.optString("displayName").takeIf { it.isNotBlank() }
                             ?: entry.optString("preferredUsername").takeIf { it.isNotBlank() }
                         val about = entry.optString("aboutMe").takeIf { it.isNotBlank() }
                         val profileUrl = entry.optString("profileUrl").ifBlank { "https://gravatar.com/$hash" }
-
-                        return MessagingAppLinkage(
+                        MessagingAppLinkage(
                             platform = "Gravatar",
                             status = "Verified Identity Profile",
                             displayName = displayName ?: "Gravatar User",
@@ -580,11 +611,10 @@ object PhoneReputationAndOsintEngine {
                             checkUrl = profileUrl,
                             verifiedPresence = true
                         )
-                    }
-                }
+                    } else null
+                } else null
             }
-        }
-        return null
+        }.awaitAll().firstOrNull { it != null }
     }
 
     private fun probeSkypeByPhone(telecom: TelecomProfile): MessagingAppLinkage {
@@ -611,13 +641,154 @@ object PhoneReputationAndOsintEngine {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    private fun scrapeWhoCalledUk(c: String, h: MutableList<SourceHealthItem>): SpamReputationSummary = SpamReputationSummary()
-    private fun scrapeShouldIAnswerUk(c: String, h: MutableList<SourceHealthItem>): SpamReputationSummary = SpamReputationSummary()
-    private fun scrapeTellowsUk(c: String, h: MutableList<SourceHealthItem>): SpamReputationSummary = SpamReputationSummary()
+    internal fun buildReputationSummary(
+        spam: SpamReport?,
+        reports: List<ReputationReport>
+    ): SpamReputationSummary {
+        val comments = mutableListOf<CommunityUserComment>()
+        val callerNames = mutableListOf<AttributedValue>()
+        var severity = SpamSeverity.NEUTRAL
+        var totalReports = 0
+        var totalLookups = 0
 
-    private fun mergeReputationSummaries(parts: List<SpamReputationSummary>): SpamReputationSummary = parts.firstOrNull() ?: SpamReputationSummary()
+        spam?.let { s ->
+            totalLookups += s.searches ?: 0
+            totalReports += s.comments ?: 0
+            s.callerName?.takeIf { it.isNotBlank() }?.let { callerNames += AttributedValue(it, s.source) }
+            if (s.hasCommunityReports) {
+                val sev = when (s.score ?: 0) {
+                    9 -> SpamSeverity.SCAM_FRAUD
+                    in 5..8 -> SpamSeverity.TELEMARKETER
+                    else -> SpamSeverity.SAFE
+                }
+                severity = maxSeverity(severity, sev)
+                comments += CommunityUserComment(
+                    source = s.source,
+                    authorOrCategory = s.callerType ?: "Caller report",
+                    comment = "tellows score ${s.scoreLabel} (${s.riskLabel})",
+                    ratingTag = s.riskLabel
+                )
+            } else if (s.hasSearchSpike) {
+                comments += CommunityUserComment(
+                    source = s.source,
+                    authorOrCategory = "Lookup spike",
+                    comment = "${s.searches} searches with no written comments",
+                    ratingTag = "Emerging"
+                )
+            }
+        }
 
-    private fun computeThreatScore(t: TelecomProfile, r: SpamReputationSummary): Pair<Int, String> = 15 to "B"
+        reports.filter { it.hasReports }.forEach { rep ->
+            totalReports += rep.reportCount
+            rep.callTypes.forEach { type -> severity = maxSeverity(severity, severityFromText(type)) }
+            rep.samples.forEach { sample ->
+                comments += CommunityUserComment(
+                    source = rep.source,
+                    authorOrCategory = rep.callTypes.firstOrNull() ?: "Community report",
+                    comment = sample,
+                    ratingTag = rep.callTypes.firstOrNull()
+                )
+            }
+        }
+
+        val trend = when {
+            totalLookups >= 50 -> "High"
+            totalLookups >= 15 -> "Elevated"
+            else -> "Normal"
+        }
+        return SpamReputationSummary(
+            severity = severity,
+            totalLookups = totalLookups,
+            totalUserReports = totalReports,
+            interestTrend = trend,
+            communityCallerNames = callerNames.distinctBy { it.value.lowercase() },
+            userComments = comments
+        )
+    }
+
+    private fun maxSeverity(a: SpamSeverity, b: SpamSeverity): SpamSeverity =
+        if (b.ordinal > a.ordinal) b else a
+
+    private fun severityFromText(text: String): SpamSeverity {
+        val lower = text.lowercase()
+        return when {
+            listOf("scam", "fraud", "phish", "dangerous", "spoof", "wangiri", "lottery", "prize", "impersonat").any { it in lower } -> SpamSeverity.SCAM_FRAUD
+            "debt" in lower -> SpamSeverity.DEBT_COLLECTOR
+            "silent" in lower -> SpamSeverity.SILENT_CALL
+            listOf("telemarket", "spam", "cold call", "cold-call", "unsolicited", "survey", "call centre", "call center", "harass", "nuisance", "robocall", "robo").any { it in lower } -> SpamSeverity.TELEMARKETER
+            listOf("safe", "positive", "legitimate").any { it in lower } -> SpamSeverity.SAFE
+            else -> SpamSeverity.NEUTRAL
+        }
+    }
+
+    private fun addReputationHealth(
+        health: MutableList<SourceHealthItem>,
+        spam: SpamReport?,
+        reports: List<ReputationReport>
+    ) {
+        health += SourceHealthItem(
+            sourceName = "tellows",
+            status = when {
+                spam == null -> "No Response"
+                spam.error != null -> "Error"
+                spam.hasCommunityReports -> "Results"
+                else -> "Checked"
+            },
+            confidence = if (spam?.hasCommunityReports == true) "High" else "Moderate",
+            detail = when {
+                spam == null -> "No response from tellows"
+                spam.error != null -> spam.error
+                spam.hasCommunityReports -> "Score ${spam.scoreLabel} • ${spam.comments ?: 0} report(s) • ${spam.searches ?: 0} searches"
+                else -> "No community reports (${spam.searches ?: 0} searches)"
+            }
+        )
+        reports.forEach { rep ->
+            health += SourceHealthItem(
+                sourceName = rep.source,
+                status = when {
+                    rep.error != null -> "Error"
+                    rep.hasReports -> "Results"
+                    else -> "No Match"
+                },
+                confidence = if (rep.hasReports) "High" else "Moderate",
+                detail = when {
+                    rep.error != null -> rep.error
+                    rep.hasReports -> "${rep.reportCount} report(s)" + if (rep.callTypes.isNotEmpty()) " • ${rep.callTypes.take(3).joinToString(", ")}" else ""
+                    else -> "No community reports"
+                },
+                url = rep.url
+            )
+        }
+    }
+
+    internal fun computeThreatScore(t: TelecomProfile, r: SpamReputationSummary): Pair<Int, String> {
+        var score = 10
+        score += when (r.severity) {
+            SpamSeverity.SCAM_FRAUD -> 55
+            SpamSeverity.DEBT_COLLECTOR -> 40
+            SpamSeverity.TELEMARKETER -> 30
+            SpamSeverity.SILENT_CALL -> 20
+            SpamSeverity.NEUTRAL -> 0
+            SpamSeverity.SAFE -> -5
+        }
+        score += r.totalUserReports.coerceAtMost(10) * 2
+        score += when {
+            r.totalLookups >= 50 -> 10
+            r.totalLookups >= 15 -> 5
+            else -> 0
+        }
+        if (t.isPossibleVoipOrVirtual) score += 10
+        if (t.lineType.contains("Premium", true) || t.lineType.contains("Personal", true)) score += 15
+        score = score.coerceIn(0, 100)
+        val grade = when {
+            score >= 75 -> "F"
+            score >= 55 -> "D"
+            score >= 35 -> "C"
+            score >= 20 -> "B"
+            else -> "A"
+        }
+        return score to grade
+    }
 
     private fun extractEntityNameFromTitle(title: String, telecom: TelecomProfile): String? {
         val clean = title.substringBefore(" - ").substringBefore(" | ").trim()

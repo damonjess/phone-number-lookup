@@ -39,7 +39,7 @@ class SourceHealthTest {
 
     @Test
     fun checkAllIncludesWorkstationFastApiBridge() = kotlinx.coroutines.runBlocking {
-        val results = SourceHealth.checkAll("", "")
+        val results = SourceHealth.checkAll("")
         assertTrue(results.any { it.source == "Workstation FastAPI Bridge" })
     }
 }

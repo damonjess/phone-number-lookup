@@ -183,8 +183,7 @@ object UnifiedEvidenceBuilder {
         supportedReputationSources: List<String>,
         isReputationScanning: Boolean,
         phoneInfoga: PhoneInfogaReport?,
-        isPhoneInfogaScanning: Boolean,
-        numverify: PhoneInfogaNumverifyResult?,
+        isPhoneInfogaServerRunning: Boolean,
     ): UnifiedScanEvidence {
         val items = mutableListOf<UnifiedEvidenceItem>()
         searchResults.forEach { result -> items += item(EvidenceKind.PHONE_REPUTATION, result.title, result.snippet, result.source, EvidenceConfidence.LOW, "Search-index result; confirm the page directly.", result.url) }
@@ -192,12 +191,6 @@ object UnifiedEvidenceBuilder {
             if (report.score != null || report.comments != null) items += item(EvidenceKind.PHONE_REPUTATION, "tellows score ${report.scoreLabel}", report.riskLabel, report.source, confidence(report.confidenceLabel), "${report.comments ?: 0} community comments", observedAt = report.checkedAt)
         }
         reputations.filter { it.hasReports }.forEach { rep -> items += item(EvidenceKind.PHONE_REPUTATION, rep.source, "${rep.reportCount} community report(s)", rep.source, EvidenceConfidence.LOW, rep.samples.joinToString("; "), rep.url) }
-        numverify?.let { result ->
-            if (result.error == null) {
-                result.carrier?.let { items += item(EvidenceKind.PHONE_REPUTATION, "Carrier", it, "Numverify", EvidenceConfidence.MODERATE, "API response for number-format/carrier metadata") }
-                result.location?.let { items += item(EvidenceKind.LOCATION, it, it, "Numverify", EvidenceConfidence.LOW, "Numbering metadata, not live caller location") }
-            }
-        }
         phoneInfoga?.scans.orEmpty().filter { it.status == PhoneInfogaStatus.OK }.forEach { scan ->
             scan.rows.forEach { (label, value) -> items += item(EvidenceKind.PHONE_REPUTATION, label, value, "PhoneInfoga · ${scan.scanner}", EvidenceConfidence.LOW, "Third-party scanner output") }
             scan.labeledLinks.forEach { (label, url) -> items += item(EvidenceKind.LINK, label, url, "PhoneInfoga · ${scan.scanner}", EvidenceConfidence.LOW, "Open the source to verify", url) }
@@ -211,8 +204,7 @@ object UnifiedEvidenceBuilder {
             val rep = reputations.firstOrNull { it.source.equals(source, true) }
             sources += UnifiedSourceStatus(source, when { isReputationScanning -> EvidenceSourceState.CHECKING; rep == null -> EvidenceSourceState.UNKNOWN; rep.error != null -> EvidenceSourceState.ERROR; rep.hasReports -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.NO_RESULTS }, when { isReputationScanning -> "Checking."; rep == null -> "Source did not return a result; no conclusion."; rep.error != null -> rep.error; rep.hasReports -> "${rep.reportCount} crowd report(s)."; else -> "No reports on this source." }, rep?.reportCount)
         }
-        sources += UnifiedSourceStatus("PhoneInfoga", when { isPhoneInfogaScanning -> EvidenceSourceState.CHECKING; phoneInfoga == null -> EvidenceSourceState.NOT_CHECKED; phoneInfoga.error != null -> EvidenceSourceState.ERROR; phoneInfoga.scans.any { it.status == PhoneInfogaStatus.ERROR } -> EvidenceSourceState.PARTIAL; phoneInfoga.scans.any { it.status == PhoneInfogaStatus.OK && (it.rows.isNotEmpty() || it.links.isNotEmpty() || it.labeledLinks.isNotEmpty()) } -> EvidenceSourceState.RESULTS; phoneInfoga.scans.any { it.status == PhoneInfogaStatus.OK } -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.SKIPPED }, when { isPhoneInfogaScanning -> "Running scanners."; phoneInfoga == null -> "Optional scan not run."; phoneInfoga.error != null -> phoneInfoga.error; else -> "${phoneInfoga.scans.count { it.status == PhoneInfogaStatus.OK }} ran, ${phoneInfoga.scans.count { it.status == PhoneInfogaStatus.SKIPPED }} skipped, ${phoneInfoga.scans.count { it.status == PhoneInfogaStatus.ERROR }} failed; a completed scanner may legitimately return no rows." }, phoneInfoga?.scans?.count { it.status == PhoneInfogaStatus.OK })
-        sources += UnifiedSourceStatus("Numverify", when { numverify == null -> EvidenceSourceState.NOT_CHECKED; numverify.error != null -> EvidenceSourceState.ERROR; numverify.valid != null -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { numverify == null -> "Optional API lookup not run."; numverify.error != null -> numverify.error; numverify.valid != null -> "API answered; valid-number flag: ${numverify.valid}. Carrier/location metadata are numbering data, not live caller location."; else -> "No usable API response." })
+        sources += UnifiedSourceStatus("PhoneInfoga", when { isPhoneInfogaServerRunning -> EvidenceSourceState.CHECKING; phoneInfoga == null -> EvidenceSourceState.NOT_CHECKED; phoneInfoga.error != null -> EvidenceSourceState.ERROR; phoneInfoga.scans.any { it.status == PhoneInfogaStatus.ERROR } -> EvidenceSourceState.PARTIAL; phoneInfoga.scans.any { it.status == PhoneInfogaStatus.OK && (it.rows.isNotEmpty() || it.links.isNotEmpty() || it.labeledLinks.isNotEmpty()) } -> EvidenceSourceState.RESULTS; phoneInfoga.scans.any { it.status == PhoneInfogaStatus.OK } -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.SKIPPED }, when { isPhoneInfogaServerRunning -> "Running scanners."; phoneInfoga == null -> "Optional scan not run."; phoneInfoga.error != null -> phoneInfoga.error; else -> "${phoneInfoga.scans.count { it.status == PhoneInfogaStatus.OK }} ran, ${phoneInfoga.scans.count { it.status == PhoneInfogaStatus.SKIPPED }} skipped, ${phoneInfoga.scans.count { it.status == PhoneInfogaStatus.ERROR }} failed; a completed scanner may legitimately return no rows." }, phoneInfoga?.scans?.count { it.status == PhoneInfogaStatus.OK })
         return UnifiedScanEvidence(target, "Phone", startedAt, items.distinctBy { it.id }, sources)
     }
 
@@ -238,6 +230,13 @@ object UnifiedEvidenceBuilder {
                 host.cpes.forEach { items += item(EvidenceKind.NETWORK, "Service fingerprint", it, "Shodan InternetDB", EvidenceConfidence.MODERATE, "Indexed CPE") }
                 host.tags.forEach { items += item(EvidenceKind.NETWORK, "Host tag", it, "Shodan InternetDB", EvidenceConfidence.MODERATE, "Indexed host tag") }
             }
+            data.ipInfo?.let { info ->
+                info.reverseDns.forEach { items += item(EvidenceKind.NETWORK, "Reverse DNS", it, "Cloudflare DNS", EvidenceConfidence.HIGH, "PTR record for ${info.ip}") }
+                val place = info.placeLabel()
+                if (place.isNotBlank()) items += item(EvidenceKind.LOCATION, "Hosting location", place, "ipwho.is", EvidenceConfidence.MODERATE, "Approximate location of the server, not a person")
+                info.org?.let { items += item(EvidenceKind.NETWORK, "IP organisation", it, "ipwho.is", EvidenceConfidence.MODERATE, "Network owner for ${info.ip}") }
+                info.asn?.let { items += item(EvidenceKind.NETWORK, "ASN", it, "ipwho.is", EvidenceConfidence.MODERATE, "Autonomous system for ${info.ip}") }
+            }
             data.wayback?.let { wayback -> items += item(EvidenceKind.ACTIVITY, "Archive snapshots", "${wayback.snapshotCount} captures", "Internet Archive", EvidenceConfidence.MODERATE, "${wayback.firstSeen ?: "?"} to ${wayback.lastSeen ?: "?"}", wayback.latestArchiveUrl) }
         }
         val sources = if (report?.error != null) listOf(UnifiedSourceStatus("Domain and network checks", EvidenceSourceState.ERROR, report.error)) else listOf(
@@ -245,6 +244,7 @@ object UnifiedEvidenceBuilder {
             UnifiedSourceStatus("RDAP / registration", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.rdap != null -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.UNKNOWN }, if (report?.rdap != null) "Registration data returned." else "No RDAP record captured; absence is not confirmed."),
             UnifiedSourceStatus("Certificate Transparency", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.subdomains.isNotEmpty() -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.UNKNOWN }, if (report?.subdomains?.isNotEmpty() == true) "${report.subdomains.size} subdomain(s) returned." else "No names captured or the source was unavailable; these cases are not yet separated."),
             UnifiedSourceStatus("Shodan InternetDB", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.shodanHost != null -> EvidenceSourceState.RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.shodanHost != null -> "Host data returned."; else -> "No host data captured; not a verified clean result." }),
+            UnifiedSourceStatus("IP intelligence (ipwho.is)", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.ipInfo != null -> EvidenceSourceState.RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.ipInfo != null -> "Reverse DNS and hosting network returned."; else -> "No IP data captured; not a verified clean result." }),
             UnifiedSourceStatus("Internet Archive", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.wayback != null -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.UNKNOWN }, if (report?.wayback != null) "Archive summary returned." else "No summary captured or source unavailable."),
         )
         return UnifiedScanEvidence(target, "Domain / network", startedAt, items.distinctBy { it.id }, sources)

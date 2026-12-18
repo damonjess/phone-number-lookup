@@ -44,7 +44,7 @@ object SourceHealth {
         HealthState.NOT_CONFIGURED -> "Not set up."
     }
 
-    suspend fun checkAll(phoneInfogaUrl: String, numverifyKey: String): List<SourceHealthResult> = coroutineScope {
+    suspend fun checkAll(phoneInfogaUrl: String): List<SourceHealthResult> = coroutineScope {
         listOf(
             async { timed("tellows") { checkTellows() } },
             async { timed("WhoCallsMe (US/CA)") { checkHtml("https://whocallsme.com/Phone-Number.aspx/$US_TEST_DIGITS") } },
@@ -53,7 +53,6 @@ object SourceHealth {
             async { timed("PhoneInfoga server") { checkPhoneInfoga(phoneInfogaUrl) } },
             async { timed("OVH Telecom API (built-in scanner)") { checkOvh() } },
             async { timed("Workstation FastAPI Bridge") { checkWorkstationFastApi() } },
-            async { timed("Numverify") { checkNumverify(numverifyKey) } },
         ).awaitAll()
     }
 
@@ -133,18 +132,5 @@ object SourceHealth {
         } else {
             HealthState.UNREACHABLE to "Could not reach $baseUrl."
         }
-    }
-
-    private suspend fun checkNumverify(key: String): Pair<HealthState, String> {
-        if (key.isBlank()) return HealthState.NOT_CONFIGURED to "No API key entered."
-        val result = PhoneInfogaNative.queryNumverify(UK_TEST, key)
-        val error = result.error ?: return HealthState.OK to "Accepted the key and answered."
-        val lower = error.lowercase()
-        val state = when {
-            "rejected" in lower || "rate" in lower || "quota" in lower || "limit" in lower -> HealthState.BLOCKED
-            "network" in lower || "timed out" in lower || "connect" in lower || "unavailable" in lower -> HealthState.UNREACHABLE
-            else -> HealthState.CHANGED
-        }
-        return state to error
     }
 }

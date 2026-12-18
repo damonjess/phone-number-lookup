@@ -53,7 +53,11 @@ data class ProbeResult(
 
 object OsintDatasets {
 
-    private const val DATASET_MAX_CHARS = 16_000_000
+    /**
+     * Cap for one downloaded dataset. The Consensus-OSINT catalogue is about 14.5 MB and grows
+     * over time; a body cut off at the cap is not valid JSON, so the cap must stay above it.
+     */
+    private const val DATASET_MAX_CHARS = 24_000_000
 
     @Volatile
     private var diskCache: DatasetCache? = null
@@ -70,13 +74,12 @@ object OsintDatasets {
     const val SRC_TOOKIE = "Tookie-OSINT"
     const val SRC_MAIGRET = "Maigret"
     const val SRC_SOCIAL_ANALYZER = "SocialAnalyzer"
+    const val SRC_CONSENSUS = "Consensus-OSINT"
     const val SRC_BLACKBIRD = "Blackbird"
     const val SRC_CURATED = "Verified"
 
     const val WMN_URL =
         "https://raw.githubusercontent.com/WebBreacher/WhatsMyName/main/wmn-data.json"
-    const val BLACKBIRD_WMN_URL =
-        "https://raw.githubusercontent.com/p1ngul1n0/blackbird/main/data/wmn-data.json"
     const val MAIGRET_URL =
         "https://raw.githubusercontent.com/soxoj/maigret/main/maigret/resources/data.json"
     const val SOCIAL_ANALYZER_URL =
@@ -85,6 +88,14 @@ object OsintDatasets {
         "https://raw.githubusercontent.com/sherlock-project/sherlock/master/sherlock_project/resources/data.json"
     const val TOOKIE_URL =
         "https://raw.githubusercontent.com/Alfredredbird/tookie-osint/main/sites/sites.json"
+
+    /**
+     * A merged catalogue of 13,000+ community-checked sites from 19 open username tools
+     * (user-scanner, Aliens Eye, Nexfil, DetectDee and others). Most are forums and community
+     * sites that the other lists do not carry. About 14 MB; it is the largest dataset.
+     */
+    const val CONSENSUS_URL =
+        "https://raw.githubusercontent.com/OSINT-Experts-Society/Consensus-OSINT/main/consensus_osint/data/sites.json"
     const val BLACKBIRD_EMAIL_URL =
         "https://raw.githubusercontent.com/p1ngul1n0/blackbird/main/data/email-data.json"
 
@@ -874,7 +885,7 @@ object OsintDatasets {
     suspend fun loadUsernameDatabases(): List<SiteProbe> = withContext(Dispatchers.IO) {
         cachedUsername?.let { return@withContext it }
         // The tab runs the native and Python scans in parallel; without the lock both would
-        // download the same six datasets at once.
+        // download the same datasets at once.
         usernameLoadLock.withLock {
             cachedUsername ?: loadUsernameDatabasesLocked()
         }
@@ -883,27 +894,28 @@ object OsintDatasets {
     private suspend fun loadUsernameDatabasesLocked(): List<SiteProbe> {
         return coroutineScope {
             val wmn = async { fetch(WMN_URL)?.let { parseWhatsMyName(it) } ?: emptyList() }
-            val blackbirdWmn = async { fetch(BLACKBIRD_WMN_URL)?.let { parseWhatsMyName(it, SRC_BLACKBIRD) } ?: emptyList() }
             val maigret = async { fetch(MAIGRET_URL)?.let { parseMaigret(it) } ?: emptyList() }
             val socialAnalyzer = async { fetch(SOCIAL_ANALYZER_URL)?.let { parseSocialAnalyzer(it) } ?: emptyList() }
             val sherlock = async { fetch(SHERLOCK_URL)?.let { parseSherlock(it) } ?: emptyList() }
             val tookie = async { fetch(TOOKIE_URL)?.let { parseTookie(it) } ?: emptyList() }
+            // The largest file gets a longer network timeout so a slow connection still loads it.
+            val consensus = async { fetch(CONSENSUS_URL, timeoutMs = 45_000)?.let { parseConsensus(it) } ?: emptyList() }
 
             val fromWmn = wmn.await()
-            val fromBlackbirdWmn = blackbirdWmn.await()
             val fromMaigret = maigret.await()
             val fromSocialAnalyzer = socialAnalyzer.await()
             val fromSherlock = sherlock.await()
             val fromTookie = tookie.await()
+            val fromConsensus = consensus.await()
             val deduped = dedupe(
                 CuratedUsernameChecks.PROBES +
                     MODERN_VERIFIED_PROBES +
                     fromWmn +
-                    fromBlackbirdWmn +
                     fromMaigret +
                     fromSocialAnalyzer +
                     fromSherlock +
-                    fromTookie,
+                    fromTookie +
+                    fromConsensus,
                 byProfile = true
             ).filterNot {
                 isDeadOrBlockedSite(it.name, it.urlTemplate, it.profileTemplate) ||
@@ -930,12 +942,12 @@ object OsintDatasets {
         diskCache?.clear()
     }
 
-    private fun fetch(url: String): String? {
+    private fun fetch(url: String, timeoutMs: Int = 25_000): String? {
         val key = DatasetCache.keyFor(url)
         val now = System.currentTimeMillis()
         diskCache?.read(key, now)?.let { return it }
 
-        val response = ScanHttp.get(url, timeoutMs = 25_000, maxBodyChars = DATASET_MAX_CHARS)
+        val response = ScanHttp.get(url, timeoutMs = timeoutMs, maxBodyChars = DATASET_MAX_CHARS)
         if (response.isOk && response.body.isNotBlank()) {
             diskCache?.write(key, response.body, now)
             return response.body
@@ -1188,6 +1200,69 @@ object OsintDatasets {
         return out
     }
 
+    /**
+     * Parses the Consensus-OSINT merged catalogue. Each entry carries its own detection rule:
+     * `message` (a found string and/or a missing string), `status_code` (HTTP 200) or
+     * `response_url`. Entries marked disabled, non-username IDs and the `profile_api` contracts
+     * are skipped because the app has no matching checker for them.
+     */
+    internal fun parseConsensus(json: String): List<SiteProbe> {
+        val out = ArrayList<SiteProbe>()
+        try {
+            val arr = JSONObject(json).optJSONArray("sites") ?: return emptyList()
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                if (s.optBoolean("disabled", false)) continue
+                if (s.optCleanString("id_type") != "username") continue
+                val detect = s.optJSONObject("detect") ?: continue
+                val detectType = detect.optCleanString("type")?.lowercase() ?: continue
+                if (detectType != "message" && detectType != "status_code" && detectType != "response_url") continue
+
+                // Android's optString(key, fallback) returns the text "null" for a JSON null
+                // (8,000+ Consensus rows write "url_probe": null), so read through the null-safe helper.
+                val url = s.optCleanString("url").orEmpty()
+                val probeUrl = s.optCleanString("url_probe") ?: url
+                if (!probeUrl.contains("{username}")) continue
+                val template = probeUrl.replace("{username}", "{account}")
+                val profileTemplate = (if (url.contains("{username}")) url else probeUrl).replace("{username}", "{account}")
+
+                val method = (s.optCleanString("method") ?: "GET").uppercase()
+                val payload = if (method == "POST") {
+                    s.optCleanString("payload")?.replace("{username}", "{account}")
+                } else {
+                    null
+                }
+                val category = s.optCleanString("category")?.lowercase() ?: "general"
+                val nsfw = s.optBoolean("nsfw", false)
+                val foundStatus = detect.optPositiveInt("found_status")
+                val missingStatus = detect.optPositiveInt("missing_status")
+                val missingCodes = setOf(404, 410) + setOfNotNull(missingStatus)
+
+                out.add(
+                    SiteProbe(
+                        name = s.optCleanString("name") ?: hostLabel(template),
+                        category = if (nsfw) "nsfw" else category,
+                        source = SRC_CONSENSUS,
+                        method = if (method == "POST") "POST" else "GET",
+                        urlTemplate = template,
+                        accountMode = AccountMode.RAW,
+                        profileTemplate = profileTemplate,
+                        headers = s.optJSONObject("headers").headerMap(),
+                        bodyTemplate = payload,
+                        foundCodes = setOf(foundStatus ?: 200),
+                        foundStrings = detect.optStringList("found_strings").map { it.replace("{username}", "{account}") },
+                        missingCodes = missingCodes,
+                        missingStrings = detect.optStringList("missing_strings").map { it.replace("{username}", "{account}") },
+                        missingUrls = emptyList(),
+                        knownAccount = s.optCleanString("username_claimed")
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     private val UNRELIABLE_EMAIL_SITES = setOf(
         "olx", "imageshack", "picsart", "substack", "tumblr",
         "codepen", "gitlab", "replit", "figma", "imgur", "pornhub",
@@ -1399,4 +1474,22 @@ object OsintDatasets {
         obj.optJSONArray(key)?.let { return it.stringList() }
         return listOfNotNull(obj.optString(key, "").cleanSignal())
     }
+
+    /** An HTTP status value from JSON, or null when the field is absent, null or not a real code. */
+    private fun JSONObject.optPositiveInt(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        return optInt(key, -1).takeIf { it in 100..599 }
+    }
+
+}
+
+/**
+ * Reads a string field, treating a JSON null, blank, "null" and "none" as absent. Android's
+ * `optString(key, fallback)` returns the literal word "null" for a JSON null, unlike the
+ * desktop org.json used by unit tests.
+ */
+internal fun JSONObject?.optCleanString(key: String): String? {
+    val obj = this ?: return null
+    if (!obj.has(key) || obj.isNull(key)) return null
+    return obj.optString(key, "").trim().takeIf { it.isNotEmpty() && it != "null" && it != "none" }
 }

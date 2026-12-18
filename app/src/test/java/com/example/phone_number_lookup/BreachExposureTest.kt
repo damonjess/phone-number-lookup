@@ -145,27 +145,14 @@ class BreachExposureTest {
     }
 
     @Test
-    fun extractsCredentialsFromPastebinSearchSnippets() {
-        val psbdmpJson = """
-            {
-              "data": [
-                {
-                  "id": "AbCdEf12",
-                  "text": "combo dump\nuser@example.com:Summer2024!\nanother@domain.org:test"
-                },
-                {
-                  "id": "XyZ98765"
-                }
-              ]
-            }
-        """.trimIndent()
+    fun extractsCredentialsFromUnstructuredDumpSnippets() {
+        val text = "combo dump\nuser@example.com:Summer2024!\nanother@domain.org:test"
 
-        val parsed = EmailScanner.parsePastebinSearch("user@example.com", psbdmpJson)
+        val creds = EmailScanner.extractCredentialsFromText("user@example.com", text, "Pastebin Dump (AbCdEf12)")
 
-        assertEquals(1, parsed.credentials.size)
-        assertEquals("Summer2024!", parsed.credentials[0].password)
-        assertEquals("Pastebin Dump (AbCdEf12)", parsed.credentials[0].source)
-        assertEquals(listOf("XyZ98765"), parsed.pasteIdsToInspect)
+        assertEquals(1, creds.size)
+        assertEquals("Summer2024!", creds[0].password)
+        assertEquals("Pastebin Dump (AbCdEf12)", creds[0].source)
     }
 
     @Test
@@ -206,24 +193,19 @@ class BreachExposureTest {
     }
 
     @Test
-    fun extractsPhonesAndAddressesScopedToTargetEmailInPastebinDumps() {
-        val psbdmpJson = """
-            {
-              "data": [
-                {
-                  "id": "DumpAddr01",
-                  "text": "{\"email\":\"stranger@other.com\",\"phone\":\"+447911000000\",\"address\":\"99 Wrong Street, Manchester\"}\n{\"email\":\"user@example.com\",\"password\":\"Pass99!\",\"phone\":\"+44 7700 900456\",\"address\":\"221B Baker Street\",\"city\":\"London\",\"postcode\":\"NW1 6XE\"}"
-                }
-              ]
-            }
-        """.trimIndent()
+    fun extractsPhonesAndAddressesScopedToTargetEmailInDumpText() {
+        val text = "{\"email\":\"stranger@other.com\",\"phone\":\"+447911000000\",\"address\":\"99 Wrong Street, Manchester\"}\n{\"email\":\"user@example.com\",\"password\":\"Pass99!\",\"phone\":\"+44 7700 900456\",\"address\":\"221B Baker Street\",\"city\":\"London\",\"postcode\":\"NW1 6XE\"}"
 
-        val parsed = EmailScanner.parsePastebinSearch("user@example.com", psbdmpJson)
+        val (phones, addresses) = EmailScanner.extractTargetPhonesAndAddresses(
+            "user@example.com",
+            text,
+            "Pastebin Dump (DumpAddr01)"
+        )
 
-        assertEquals(1, parsed.phones.size)
-        assertTrue(parsed.phones[0].value.contains("7700"))
-        assertTrue(parsed.addresses.any { it.value.contains("221B Baker Street") && it.value.contains("NW1 6XE") })
-        assertTrue(parsed.addresses.none { it.value.contains("99 Wrong Street") })
+        assertEquals(1, phones.size)
+        assertTrue(phones[0].value.contains("7700"))
+        assertTrue(addresses.any { it.value.contains("221B Baker Street") && it.value.contains("NW1 6XE") })
+        assertTrue(addresses.none { it.value.contains("99 Wrong Street") })
     }
 
     @Test

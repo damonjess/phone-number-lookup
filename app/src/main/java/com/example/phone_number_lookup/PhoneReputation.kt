@@ -18,6 +18,10 @@ data class ReputationReport(
 object PhoneReputation {
 
     private const val MAX_SAMPLES = 5
+    private const val CACHE_MS = 10L * 60L * 1000L
+
+    private data class Cached(val reports: List<ReputationReport>, val expiresAt: Long)
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Cached>()
 
     private val BROWSER_HEADERS = mapOf(
         "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -84,6 +88,8 @@ object PhoneReputation {
 
     suspend fun lookup(e164: String): List<ReputationReport> = withContext(Dispatchers.IO) {
         val digits = e164.replace(DIGITS_REGEX, "")
+        val now = System.currentTimeMillis()
+        cache[digits]?.takeIf { it.expiresAt > now }?.let { return@withContext it.reports }
         val northAmerica = digits.length == 11 && digits.startsWith("1")
         val uk = digits.length in 11..12 && digits.startsWith("44")
 
@@ -105,15 +111,20 @@ object PhoneReputation {
             jobs.add(Triple("WhoCallsMe", wcmUrl) { queryHtml("WhoCallsMe", wcmUrl) })
         }
 
-        jobs.map { (source, url, job) ->
+        val reports = jobs.map { (source, url, job) ->
             async {
                 kotlinx.coroutines.withTimeoutOrNull(10_000L) {
-                    runCatching { job() }.getOrElse {
-                        ReputationReport(source, url, false, 0, emptyList(), emptyList())
+                    runCatchingCancellable { job() }.getOrElse {
+                        ReputationReport(source, url, false, 0, emptyList(), emptyList(), error = it.message ?: "Lookup failed")
                     }
-                } ?: ReputationReport(source, url, false, 0, emptyList(), emptyList())
+                } ?: ReputationReport(source, url, false, 0, emptyList(), emptyList(), error = "Timed out")
             }
         }.awaitAll()
+        // Do not cache transient failures; a later scan should retry the source.
+        if (reports.none { it.error != null }) {
+            cache[digits] = Cached(reports, now + CACHE_MS)
+        }
+        reports
     }
 
     fun supportedSources(e164: String): List<String> {
@@ -169,9 +180,9 @@ object PhoneReputation {
 
     private fun recoverWhoCalledFromSearchIndex(ukLocal: String, url: String): ReputationReport? {
         val query = "site:who-called.co.uk \"$ukLocal\""
-        val items = runCatching { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
-            .ifEmpty { runCatching { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList()) }
-            .ifEmpty { runCatching { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList()) }
+        val items = runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
+            .ifEmpty { runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList()) }
+            .ifEmpty { runCatchingCancellable { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList()) }
 
         val matching = items.filter {
             it.url.contains("who-called.co.uk", ignoreCase = true) &&
@@ -193,7 +204,7 @@ object PhoneReputation {
         }
 
         // If the search engine index is reachable (confirming connectivity) and has 0 matches for this number on who-called.co.uk:
-        val probeOk = runCatching {
+        val probeOk = runCatchingCancellable {
             val probeResp = ScanHttp.get("https://search.brave.com/search?q=${ScanHttp.encode(query)}&source=web", timeoutMs = 8_000)
             probeResp.isOk
         }.getOrDefault(false)

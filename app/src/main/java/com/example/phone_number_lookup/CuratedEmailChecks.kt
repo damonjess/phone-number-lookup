@@ -16,7 +16,6 @@ object CuratedEmailChecks {
         ubuntuPgpKeys(),
         protonMailPks(),
         twitter(),
-        pinterest(),
         patreon(),
         letterboxd(),
         lastFm(),
@@ -248,23 +247,6 @@ object CuratedEmailChecks {
         foundStrings = listOf("\"taken\":true"),
         missingCodes = setOf(200),
         missingStrings = listOf("\"taken\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun pinterest() = SiteProbe(
-        name = "Pinterest",
-        category = "social",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.pinterest.com/_ngapi/v3/check_email/?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.pinterest.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true", "\"is_taken\":true"),
-        missingCodes = setOf(200),
-        missingStrings = listOf("\"exists\":false", "\"is_taken\":false"),
         missingUrls = emptyList()
     )
 

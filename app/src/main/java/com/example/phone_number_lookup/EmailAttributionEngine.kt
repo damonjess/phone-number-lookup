@@ -118,7 +118,6 @@ object EmailAttributionEngine {
         val duolingoDef = async { lookupDuolingoByEmail(clean) }
         val gravatarDef = async { lookupGravatarByEmail(clean) }
         val hudsonDef = async { lookupHudsonRockProfile(clean) }
-        val mfpDef = async { lookupMyFitnessPalHandle(handle) }
         val keybaseDef = async { lookupKeybase("email=${ScanHttp.encode(clean)}") }
         val openPgpDef = async { lookupOpenPgpKeysByEmail(clean) }
         val pgpKeysDef = async { IdentityEnricher.fetchPgpKeys(clean) }
@@ -207,12 +206,6 @@ object EmailAttributionEngine {
             usernames += AttributedValue(npm.username, "npm Registry")
             links += AttributedProfileLink(npm.username, "npm (${npm.packageName})", "https://www.npmjs.com/~${npm.username}")
             sanitizePersonName(npm.authorName)?.let { names += AttributedValue(it, "npm Registry") }
-        }
-
-        mfpDef.await()?.let { (mfpHandle, lastActiveDate) ->
-            usernames += AttributedValue(mfpHandle, "MyFitnessPal")
-            links += AttributedProfileLink(mfpHandle, "MyFitnessPal", "https://www.myfitnesspal.com/profile/$mfpHandle")
-            lastActiveDate?.let { timeline += TimelineEvent(it, "Last Active", "MyFitnessPal") }
         }
 
         duolingoDef.await()?.let { duo ->
@@ -490,17 +483,17 @@ object EmailAttributionEngine {
         val resp = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
         return runCatching {
-            val objects = JSONObject(resp.body).optJSONArray("objects") ?: return emptyList()
+                        val objects = JSONObject(resp.body).optJSONArray("objects") ?: return emptyList()
             val hits = mutableListOf<NpmEmailHit>()
             for (i in 0 until objects.length()) {
                 val pkg = objects.optJSONObject(i)?.optJSONObject("package") ?: continue
-                val pkgName = pkg.optString("name")
-                val authorName = pkg.optJSONObject("author")?.optString("name")?.takeIf { it.isNotBlank() }
+                val pkgName = pkg.optCleanString("name") ?: continue
+                val authorName = pkg.optJSONObject("author")?.optCleanString("name")
                 val maintainers = pkg.optJSONArray("maintainers") ?: continue
                 for (j in 0 until maintainers.length()) {
                     val m = maintainers.optJSONObject(j) ?: continue
                     if (m.optString("email").equals(email, ignoreCase = true)) {
-                        val user = m.optString("username").takeIf { it.isNotBlank() } ?: continue
+                        val user = m.optCleanString("username") ?: continue
                         hits += NpmEmailHit(user, authorName, pkgName)
                     }
                 }
@@ -744,20 +737,6 @@ object EmailAttributionEngine {
                     return AttributedValue(phone, "Instagram Recovery")
                 }
             }
-        }
-        return null
-    }
-
-    private fun lookupMyFitnessPalHandle(handle: String): Pair<String, String?>? {
-        if (handle.length < 3) return null
-        val url = "https://www.myfitnesspal.com/profile/${ScanHttp.encode(handle)}"
-        val resp = ScanHttp.get(url, timeoutMs = 8_000)
-        if (resp.isOk && !resp.body.contains("This Username Is Invalid", true) &&
-            resp.body.contains(handle, ignoreCase = true)
-        ) {
-            val lastActive = Regex("""Last\s+Active[:\s]+([A-Za-z0-9 ,-]+202\d)""", RegexOption.IGNORE_CASE)
-                .find(resp.body)?.groupValues?.get(1)?.let { normalizeDateToIso(it) }
-            return handle to lastActive
         }
         return null
     }
@@ -1027,22 +1006,22 @@ object EmailAttributionEngine {
         if (!resp.isOk || resp.body.isBlank()) return null
         return runCatching {
             val entry = JSONObject(resp.body).optJSONArray("entry")?.optJSONObject(0) ?: return null
-            val formattedName = entry.optJSONObject("name")?.optString("formatted")?.takeIf { it.isNotBlank() }
-            val displayName = formattedName ?: entry.optString("displayName").takeIf { it.isNotBlank() }
-            val username = entry.optString("preferredUsername").takeIf { it.isNotBlank() }
-            val profileUrl = entry.optString("profileUrl").takeIf { it.isNotBlank() }
-            val thumbnail = entry.optString("thumbnailUrl").takeIf { it.isNotBlank() }
-            val location = entry.optString("currentLocation").takeIf { it.isNotBlank() }
+            val formattedName = entry.optJSONObject("name")?.optCleanString("formatted")
+            val displayName = formattedName ?: entry.optCleanString("displayName")
+            val username = entry.optCleanString("preferredUsername")
+            val profileUrl = entry.optCleanString("profileUrl")
+            val thumbnail = entry.optCleanString("thumbnailUrl")
+            val location = entry.optCleanString("currentLocation")
 
             val orgs = entry.optJSONArray("organizations")
             val jobSummary = if (orgs != null && orgs.length() > 0) {
                 val firstOrg = orgs.optJSONObject(0)
-                val title = firstOrg?.optString("title")?.takeIf { it.isNotBlank() }
-                val orgName = firstOrg?.optString("name")?.takeIf { it.isNotBlank() }
+                val title = firstOrg?.optCleanString("title")
+                val orgName = firstOrg?.optCleanString("name")
                 listOfNotNull(title, orgName).joinToString(" at ").takeIf { it.isNotBlank() }
             } else null
 
-            val rawAbout = entry.optString("aboutMe").takeIf { it.isNotBlank() }
+            val rawAbout = entry.optCleanString("aboutMe")
             val aboutMe = listOfNotNull(
                 jobSummary?.let { "Role: $it" },
                 rawAbout
@@ -1073,9 +1052,9 @@ object EmailAttributionEngine {
             if (accounts != null) {
                 for (i in 0 until accounts.length()) {
                     val acc = accounts.optJSONObject(i) ?: continue
-                    val domain = acc.optString("shortname").takeIf { it.isNotBlank() } ?: "External"
-                    val url = acc.optString("url").takeIf { it.isNotBlank() } ?: continue
-                    val handle = acc.optString("username").ifBlank { username ?: domain }
+                    val domain = acc.optCleanString("shortname") ?: "External"
+                    val url = acc.optCleanString("url") ?: continue
+                    val handle = acc.optCleanString("username") ?: username ?: domain
                     linked += AttributedProfileLink(handle, domain, url)
                 }
             }
@@ -1439,17 +1418,17 @@ object EmailAttributionEngine {
 
             for (i in 0 until stealers.length()) {
                 val s = stealers.optJSONObject(i) ?: continue
-                s.optString("username").takeIf { it.isNotBlank() && it != "null" }?.let { allUsers += it }
-                s.optString("computer_name").takeIf { it.isNotBlank() && it != "null" }?.let { allUsers += it }
-                s.optString("ip").takeIf { it.isNotBlank() && it != "null" }?.let { allIps += it }
-                s.optString("date_compromised").substringBefore('T').takeIf { it.isNotBlank() }?.let { allDates += it }
+                s.optCleanString("username")?.let { allUsers += it }
+                s.optCleanString("computer_name")?.let { allUsers += it }
+                s.optCleanString("ip")?.let { allIps += it }
+                s.optCleanString("date_compromised")?.substringBefore('T')?.takeIf { it.isNotBlank() }?.let { allDates += it }
                 if (primaryOs == null) {
-                    primaryOs = s.optString("operating_system").takeIf { it.isNotBlank() && it != "null" }
+                    primaryOs = s.optCleanString("operating_system")
                 }
                 val avArr = s.optJSONArray("antiviruses")
                 if (avArr != null) {
                     for (j in 0 until avArr.length()) {
-                        avArr.optString(j).takeIf { a -> a.isNotBlank() }?.let { allAvs += it }
+                        avArr.optString(j).takeIf { a -> a.isNotBlank() && a != "null" }?.let { allAvs += it }
                     }
                 }
             }
@@ -1487,12 +1466,12 @@ object EmailAttributionEngine {
             if (them.length() == 0) return null
             val user = them.optJSONObject(0) ?: return null
             val basics = user.optJSONObject("basics") ?: return null
-            val username = basics.optString("username").takeIf { it.isNotBlank() } ?: return null
+            val username = basics.optCleanString("username") ?: return null
             val profile = user.optJSONObject("profile")
-            val fullName = profile?.optString("full_name")?.takeIf { it.isNotBlank() }
-            val bio = profile?.optString("bio")?.takeIf { it.isNotBlank() }
-            val location = profile?.optString("location")?.takeIf { it.isNotBlank() }
-            val avatar = user.optJSONObject("pictures")?.optJSONObject("primary")?.optString("url")?.takeIf { it.isNotBlank() }
+            val fullName = profile?.optCleanString("full_name")
+            val bio = profile?.optCleanString("bio")
+            val location = profile?.optCleanString("location")
+            val avatar = user.optJSONObject("pictures")?.optJSONObject("primary")?.optCleanString("url")
 
             val proofLinks = mutableListOf<AttributedProfileLink>()
             proofLinks += AttributedProfileLink(username, "Keybase", "https://keybase.io/$username")
@@ -1502,10 +1481,9 @@ object EmailAttributionEngine {
             if (allProofs != null) {
                 for (i in 0 until allProofs.length()) {
                     val p = allProofs.optJSONObject(i) ?: continue
-                    val type = p.optString("proof_type").takeIf { it.isNotBlank() } ?: continue
-                    val valName = p.optString("nametag").takeIf { it.isNotBlank() } ?: continue
-                    val pUrl = p.optString("service_url").takeIf { it.isNotBlank() }
-                        ?: "https://keybase.io/$username"
+                    val type = p.optCleanString("proof_type") ?: continue
+                    val valName = p.optCleanString("nametag") ?: continue
+                    val pUrl = p.optCleanString("service_url") ?: "https://keybase.io/$username"
                     proofLinks += AttributedProfileLink(valName, "Keybase Proof ($type)", pUrl)
                 }
             }

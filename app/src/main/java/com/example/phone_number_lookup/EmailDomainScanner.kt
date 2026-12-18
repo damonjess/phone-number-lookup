@@ -70,8 +70,8 @@ object EmailDomainScanner {
 
     suspend fun check(email: String): EmailDomainReport = withContext(Dispatchers.IO) {
         val clean = email.trim().lowercase()
+        if (!EmailScanner.isValidEmailAddress(clean)) return@withContext error("Enter a valid email address")
         val at = clean.lastIndexOf('@')
-        if (at <= 0 || at == clean.lastIndex) return@withContext error("Enter a valid email address")
         val local = clean.substring(0, at)
         val domain = clean.substring(at + 1)
         val free = domain in freeProviders
@@ -99,10 +99,12 @@ object EmailDomainScanner {
             )
         }
 
+        // A null MX record (RFC 7505) is published as "0 ."; it means the domain sends but cannot receive mail.
         val mxHosts = mx.orEmpty().mapNotNull { line ->
-            line.trim().split(Regex("\\s+")).lastOrNull { it.contains('.') }?.trimEnd('.')?.lowercase()
+            line.trim().split(Regex("\\s+")).lastOrNull { it.contains('.') }
+                ?.trimEnd('.')?.lowercase()?.takeIf { it.isNotEmpty() }
         }
-        val accepts = mx?.isNotEmpty()
+        val accepts = mxHosts.isNotEmpty()
         val spfRecord = txt?.firstOrNull { it.contains("v=spf1", true) }
         val spf = spfRecord != null
         val dmarcRecord = dmarcTxt?.firstOrNull { it.contains("v=dmarc1", true) }
@@ -208,16 +210,16 @@ object EmailDomainScanner {
         if (!response.isOk || response.body.isBlank()) return null
         return runCatching {
             val entry = JSONObject(response.body).optJSONArray("entry")?.optJSONObject(0) ?: return null
-            val displayName = entry.optString("displayName").takeIf { it.isNotBlank() }
-            val username = entry.optString("preferredUsername").takeIf { it.isNotBlank() }
-            val location = entry.optString("currentLocation").takeIf { it.isNotBlank() }
+            val displayName = entry.optCleanString("displayName")
+            val username = entry.optCleanString("preferredUsername")
+            val location = entry.optCleanString("currentLocation")
             val accounts = entry.optJSONArray("accounts")
             val verifiedLinks = mutableListOf<String>()
             if (accounts != null) {
                 for (i in 0 until accounts.length()) {
                     val acc = accounts.optJSONObject(i) ?: continue
-                    val shortname = acc.optString("shortname").takeIf { it.isNotBlank() }
-                    val url = acc.optString("url").takeIf { it.isNotBlank() }
+                    val shortname = acc.optCleanString("shortname")
+                    val url = acc.optCleanString("url")
                     if (shortname != null && url != null) verifiedLinks += "$shortname ($url)"
                 }
             }

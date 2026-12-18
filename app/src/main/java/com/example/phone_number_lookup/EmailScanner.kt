@@ -51,7 +51,7 @@ data class BreachReport(
     /** How many corporate and personal services the stealer logs tie this address to. */
     val stealerCorporateServices: Int = 0,
     val stealerUserServices: Int = 0,
-    /** Extracted email:password pairs and stealer samples from COMB, Pastebin, Web & HudsonRock. */
+    /** Extracted email:password pairs and stealer samples from COMB, web snippets & HudsonRock. */
     val leakedCredentials: List<LeakedCredential> = emptyList(),
     /** Password storage strength & field exposure metrics from XposedOrNot and LeakCheck. */
     val passwordMetrics: PasswordStorageMetrics = PasswordStorageMetrics(),
@@ -74,6 +74,28 @@ object EmailScanner {
         "hello", "office", "service", "billing", "security", "help", "mail", "user", "test"
     )
 
+    private val EMAIL_ADDRESS_REGEX = Regex(
+        """^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"""
+    )
+
+    /** Rejects input such as "user@" or "user@localhost" before any network request is made. */
+    internal fun isValidEmailAddress(raw: String): Boolean {
+        val clean = raw.trim()
+        return clean.length in 6..254 && EMAIL_ADDRESS_REGEX.matches(clean)
+    }
+
+    /**
+     * ProxyNova's COMB endpoint replaces some binary or non-UTF-8 passwords with U+FFFD or
+     * noncharacters (U+FFFE, U+FFFF, ...). Those are decoding damage, not passwords, so drop
+     * them instead of showing them as plaintext credentials.
+     */
+    internal fun isGarbagePassword(password: String): Boolean = password.any { c ->
+        val type = Character.getType(c)
+        c.isISOControl() || c == '\uFFFD' || c == '\uFFFE' || c == '\uFFFF' ||
+            c in '\uFDD0'..'\uFDEF' ||
+            type == Character.UNASSIGNED.toInt() || type == Character.PRIVATE_USE.toInt()
+    }
+
     internal fun classifyCredentialFormat(password: String, forceMasked: Boolean = false): String {
         val clean = password.trim()
         return when {
@@ -89,7 +111,7 @@ object EmailScanner {
 
     suspend fun check(email: String): BreachReport = withContext(Dispatchers.IO) {
         val clean = email.trim()
-        if (clean.isEmpty() || !clean.contains("@")) {
+        if (!isValidEmailAddress(clean)) {
             return@withContext BreachReport(clean, false, emptyList(), "Enter a valid email address")
         }
 
@@ -99,8 +121,13 @@ object EmailScanner {
         val basicDeferred = async {
             ScanHttp.get("https://api.xposedornot.com/v1/check-email/$encoded", timeoutMs = 15_000)
         }
+        // The analytics JSON carries one entry per breach and can exceed the default body cap.
         val analyticsDeferred = async {
-            ScanHttp.get("https://api.xposedornot.com/v1/breach-analytics?email=$encoded", timeoutMs = 15_000)
+            ScanHttp.get(
+                "https://api.xposedornot.com/v1/breach-analytics?email=$encoded",
+                timeoutMs = 15_000,
+                maxBodyChars = 1_500_000
+            )
         }
         val leakCheckDeferred = async {
             checkLeakCheckPublic(encoded)
@@ -114,9 +141,6 @@ object EmailScanner {
         val handleCombDeferred = async {
             checkProxyNovaHandleComb(clean, localPart)
         }
-        val pasteDeferred = async {
-            checkPastebinDumps(clean, encoded)
-        }
         val webCredsDeferred = async {
             withTimeoutOrNull(7_000L) { checkWebCredentialSnippets(clean) } ?: PasteDumpResult()
         }
@@ -127,16 +151,15 @@ object EmailScanner {
         val hudsonRock = hudsonRockDeferred.await()
         val comb = combDeferred.await()
         val handleComb = handleCombDeferred.await()
-        val paste = pasteDeferred.await()
         val webCreds = webCredsDeferred.await()
 
         val secondaryFindings = hudsonRock.findings + comb.findings + handleComb.findings +
-            paste.findings + webCreds.findings + leakCheck.sources
+            webCreds.findings + leakCheck.sources
 
-        val candidatePool = comb.credentials + paste.credentials + webCreds.credentials +
+        val candidatePool = comb.credentials + webCreds.credentials +
             handleComb.allHandleCredentials
         val allCredentials = resolveAndUnmaskCredentials(
-            credentials = comb.credentials + paste.credentials + webCreds.credentials +
+            credentials = comb.credentials + webCreds.credentials +
                 handleComb.surfacedCredentials + hudsonRock.credentials,
             candidatePool = candidatePool
         )
@@ -176,13 +199,12 @@ object EmailScanner {
         val enrichedList = baseReport.breachNames.map { name ->
             detailedDetails[name.lowercase()] ?: name
         } + hudsonRock.findings + comb.findings + handleComb.findings +
-            paste.findings + webCreds.findings + leakCheck.sources
+            webCreds.findings + leakCheck.sources
 
         val finalNames = distinctBreaches(enrichedList)
         val catalogDetails = BreachCatalog.lookup(finalNames)
 
         val extraBreachPhones = mutableListOf<AttributedValue>()
-        extraBreachPhones += paste.phones
         extraBreachPhones += webCreds.phones
         catalogDetails.forEach { detail ->
             BreachExposureExtractor.phoneNumbersIn(detail.description).forEach { num ->
@@ -199,7 +221,7 @@ object EmailScanner {
 
         val dedupedPhones = extraBreachPhones
             .distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } }
-        val dedupedAddresses = (paste.addresses + webCreds.addresses)
+        val dedupedAddresses = webCreds.addresses
             .distinctBy { it.value.lowercase().replace(Regex("\\s+"), " ").trim() }
 
         val isBreached = finalNames.isNotEmpty() || allCredentials.isNotEmpty()
@@ -222,15 +244,17 @@ object EmailScanner {
 
     /**
      * Cross-correlates upstream-redacted samples (such as HudsonRock's `J********&`) against
-     * unmasked passwords recovered from COMB, alias-COMB, Pastebin, or web paste snippets,
+     * unmasked passwords recovered from COMB, alias-COMB, or web paste snippets,
      * replacing any matched mask with its full plaintext password.
      */
     internal fun resolveAndUnmaskCredentials(
         credentials: List<LeakedCredential>,
         candidatePool: List<LeakedCredential> = credentials
     ): List<LeakedCredential> {
-        val unmaskedCandidates = candidatePool.filter { !it.isMasked && it.password.isNotBlank() }
-        val resolved = credentials.map { cred ->
+        val unmaskedCandidates = candidatePool.filter {
+            !it.isMasked && it.password.isNotBlank() && !isGarbagePassword(it.password)
+        }
+        val resolved = credentials.filter { !isGarbagePassword(it.password) }.map { cred ->
             if (!cred.isMasked) return@map cred
             val match = unmaskedCandidates.firstOrNull { cand ->
                 matchesPasswordMask(cred.password, cand.password)
@@ -303,7 +327,17 @@ object EmailScanner {
      */
     internal fun distinctBreaches(names: List<String>): List<String> = names.distinctBy { name ->
         if (name.startsWith("Infostealer Log", ignoreCase = true)) name.lowercase()
-        else breachNameKey(name)
+        else breachNameKeyLoose(name)
+    }
+
+    /**
+     * Like [breachNameKey] but also ignores a domain suffix before the bracket, so LeakCheck's
+     * "Adobe.com (2013-10)" collapses into XposedOrNot's "Adobe" instead of listing both.
+     */
+    private fun breachNameKeyLoose(name: String): String {
+        val label = name.substringBefore('(').trim().lowercase().removePrefix("www.")
+        val withoutDomain = if ('.' in label) label.substringBefore('.') else label
+        return withoutDomain.filter { it.isLetterOrDigit() }.ifEmpty { breachNameKey(name) }
     }
 
     /** Extracts breach year and exposed data classes from XposedOrNot's breach-analytics response. */
@@ -314,9 +348,9 @@ object EmailScanner {
             val details = root.optJSONObject("ExposedBreaches")?.optJSONArray("breaches_details") ?: return emptyMap()
             for (i in 0 until details.length()) {
                 val item = details.optJSONObject(i) ?: continue
-                val breach = item.optString("breach").takeIf { it.isNotBlank() } ?: continue
-                val year = item.optString("xposed_date").takeIf { it.isNotBlank() }
-                val data = item.optString("xposed_data").replace(";", ", ").takeIf { it.isNotBlank() }
+                val breach = item.optCleanString("breach") ?: continue
+                val year = item.optCleanString("xposed_date")
+                val data = item.optCleanString("xposed_data")?.replace(";", ", ")
                 val summary = buildString {
                     append(breach)
                     if (year != null || data != null) {
@@ -350,8 +384,8 @@ object EmailScanner {
             if (details != null) {
                 for (i in 0 until details.length()) {
                     val d = details.optJSONObject(i) ?: continue
-                    val name = d.optString("breach").takeIf { it.isNotBlank() } ?: continue
-                    val rawRisk = d.optString("password_risk").trim().lowercase()
+                    val name = d.optCleanString("breach") ?: continue
+                    val rawRisk = d.optCleanString("password_risk")?.lowercase().orEmpty()
                     val label = when (rawRisk) {
                         "plaintext" -> "PlainText"
                         "easytocrack" -> "Easy-to-Crack"
@@ -398,7 +432,7 @@ object EmailScanner {
             val fieldsArr = root.optJSONArray("fields")
             if (fieldsArr != null) {
                 for (i in 0 until fieldsArr.length()) {
-                    fieldsArr.optString(i).takeIf { it.isNotBlank() }?.let { fields += it }
+                    fieldsArr.optString(i).takeIf { it.isNotBlank() && it != "null" }?.let { fields += it }
                 }
             }
             val sources = mutableListOf<String>()
@@ -406,8 +440,8 @@ object EmailScanner {
             if (sourcesArr != null) {
                 for (i in 0 until sourcesArr.length()) {
                     val s = sourcesArr.optJSONObject(i) ?: continue
-                    val name = s.optString("name").takeIf { it.isNotBlank() } ?: continue
-                    val date = s.optString("date").takeIf { it.isNotBlank() }
+                    val name = s.optCleanString("name") ?: continue
+                    val date = s.optCleanString("date")
                     sources += if (date != null) "$name ($date)" else name
                 }
             }
@@ -452,7 +486,7 @@ object EmailScanner {
                 if (arr == null) return
                 for (j in 0 until arr.length()) {
                     val pwd = arr.optString(j).trim()
-                    if (pwd.isNotBlank() && pwd != "null") {
+                    if (pwd.isNotBlank() && pwd != "null" && !isGarbagePassword(pwd)) {
                         val fmt = classifyCredentialFormat(pwd, forceMasked = pwd.contains('*') || pwd.contains('•'))
                         credentials += LeakedCredential(
                             email = cleanEmail,
@@ -469,17 +503,17 @@ object EmailScanner {
 
             for (i in 0 until stealers.length()) {
                 val s = stealers.optJSONObject(i) ?: continue
-                val date = s.optString("date_compromised").substringBefore('T')
-                    .takeIf { it.isNotBlank() } ?: "unknown date"
-                val os = s.optString("operating_system").takeIf { it.isNotBlank() }
+                val date = (s.optCleanString("date_compromised") ?: "unknown date").substringBefore('T')
+                    .ifBlank { "unknown date" }
+                val os = s.optCleanString("operating_system")
                 records += StealerRecord(
                     date = date,
                     operatingSystem = os,
-                    computerName = s.optString("computer_name").takeIf { it.isNotBlank() },
-                    ip = s.optString("ip").takeIf { it.isNotBlank() },
-                    malware = s.optString("malware_path").takeIf { it.isNotBlank() },
+                    computerName = s.optCleanString("computer_name"),
+                    ip = s.optCleanString("ip"),
+                    malware = s.optCleanString("malware_path"),
                     antivirus = jsonArrayText(s.opt("antiviruses")),
-                    family = s.optString("stealer_family").takeIf { it.isNotBlank() }
+                    family = s.optCleanString("stealer_family")
                 )
                 collectPasswordArray(s.optJSONArray("top_passwords"), "HudsonRock Cavalier ($date)")
                 findings += "Infostealer Log (HudsonRock • $date${if (os != null) " • $os" else ""})"
@@ -496,10 +530,10 @@ object EmailScanner {
 
     private fun jsonArrayText(value: Any?): String? = when (value) {
         is JSONArray -> (0 until value.length())
-            .mapNotNull { value.optString(it).takeIf(String::isNotBlank) }
+            .mapNotNull { value.optString(it).takeIf { text -> text.isNotBlank() && text != "null" } }
             .joinToString(", ")
             .takeIf { it.isNotBlank() }
-        is String -> value.takeIf { it.isNotBlank() }
+        is String -> value.takeIf { it.isNotBlank() && it != "null" }
         else -> null
     }
 
@@ -559,7 +593,7 @@ object EmailScanner {
         if (sep != ':' && sep != ';' && sep != '|' && sep != '\t') return null
         val matchedEmail = trimmed.substring(0, cleanEmail.length)
         val pwd = trimmed.substring(cleanEmail.length + 1).trim()
-        if (pwd.isBlank() || pwd.equals("null", ignoreCase = true)) return null
+        if (pwd.isBlank() || pwd.equals("null", ignoreCase = true) || isGarbagePassword(pwd)) return null
         return LeakedCredential(
             email = matchedEmail,
             password = pwd,
@@ -610,7 +644,7 @@ object EmailScanner {
                 if (sepIdx <= 0 || sepIdx >= raw.lastIndex) continue
                 val identity = raw.substring(0, sepIdx).trim()
                 val pwd = raw.substring(sepIdx + 1).trim()
-                if (pwd.isBlank() || pwd.equals("null", ignoreCase = true)) continue
+                if (pwd.isBlank() || pwd.equals("null", ignoreCase = true) || isGarbagePassword(pwd)) continue
 
                 if (identity.equals(cleanEmail, ignoreCase = true)) {
                     exactEmailCreds += LeakedCredential(
@@ -656,67 +690,6 @@ object EmailScanner {
     )
 
     /**
-     * Searches Psbdmp's public Pastebin dump index (with `.cc` mirror fallback) for pastes
-     * containing the email address and extracts email:password pairs, phones, and addresses.
-     */
-    private fun checkPastebinDumps(cleanEmail: String, encodedEmail: String): PasteDumpResult {
-        var activeHost = "https://psbdmp.ws"
-        var response = ScanHttp.get(
-            "$activeHost/api/v3/search/$encodedEmail",
-            timeoutMs = 8_000,
-            headers = mapOf("Accept" to "application/json")
-        )
-        if (!response.isOk || response.body.isBlank()) {
-            activeHost = "https://psbdmp.cc"
-            response = ScanHttp.get(
-                "$activeHost/api/v3/search/$encodedEmail",
-                timeoutMs = 7_000,
-                headers = mapOf("Accept" to "application/json")
-            )
-        }
-        if (!response.isOk || response.body.isBlank()) return PasteDumpResult()
-        val initial = parsePastebinSearch(cleanEmail, response.body)
-
-        val extraCreds = mutableListOf<LeakedCredential>()
-        val extraPhones = mutableListOf<AttributedValue>()
-        val extraAddresses = mutableListOf<AttributedValue>()
-
-        for (pasteId in initial.pasteIdsToInspect.take(3)) {
-            val dumpResp = ScanHttp.get(
-                "$activeHost/api/v3/dump/$pasteId",
-                timeoutMs = 5_000,
-                maxBodyChars = 250_000,
-                headers = mapOf("Accept" to "application/json, text/plain;q=0.9")
-            )
-            if (dumpResp.isOk && dumpResp.body.isNotBlank()) {
-                val dumpText = extractDumpBodyText(dumpResp.body)
-                val sourceLabel = "Pastebin Dump ($pasteId)"
-                extraCreds += extractCredentialsFromText(
-                    cleanEmail = cleanEmail,
-                    text = dumpText,
-                    source = sourceLabel
-                )
-                val (p, a) = extractTargetPhonesAndAddresses(cleanEmail, dumpText, sourceLabel)
-                extraPhones += p
-                extraAddresses += a
-            }
-        }
-
-        val combinedCreds = deduplicateCredentials(initial.credentials + extraCreds)
-        val combinedPhones = (initial.phones + extraPhones)
-            .distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } }
-        val combinedAddresses = (initial.addresses + extraAddresses)
-            .distinctBy { it.value.lowercase().replace(Regex("\\s+"), " ").trim() }
-
-        return PasteDumpResult(
-            findings = initial.findings,
-            credentials = combinedCreds,
-            phones = combinedPhones,
-            addresses = combinedAddresses
-        )
-    }
-
-    /**
      * Searches indexed open-web snippets & GitHub issues/commits for `email:password` combo lines.
      */
     private suspend fun checkWebCredentialSnippets(cleanEmail: String): PasteDumpResult = kotlinx.coroutines.coroutineScope {
@@ -750,66 +723,6 @@ object EmailScanner {
             phones = phones.distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } },
             addresses = addresses.distinctBy { it.value.lowercase().replace(Regex("\\s+"), " ").trim() }
         )
-    }
-
-    internal data class ParsedPastebinSearch(
-        val findings: List<String> = emptyList(),
-        val credentials: List<LeakedCredential> = emptyList(),
-        val phones: List<AttributedValue> = emptyList(),
-        val addresses: List<AttributedValue> = emptyList(),
-        val pasteIdsToInspect: List<String> = emptyList()
-    )
-
-    internal fun parsePastebinSearch(cleanEmail: String, body: String): ParsedPastebinSearch {
-        return runCatching {
-            val trimmed = body.trim()
-            val data: JSONArray = when {
-                trimmed.startsWith("[") -> JSONArray(trimmed)
-                else -> JSONObject(trimmed).optJSONArray("data") ?: return ParsedPastebinSearch()
-            }
-            if (data.length() == 0) return ParsedPastebinSearch()
-
-            val credentials = mutableListOf<LeakedCredential>()
-            val phones = mutableListOf<AttributedValue>()
-            val addresses = mutableListOf<AttributedValue>()
-            val idsToFetch = mutableListOf<String>()
-
-            for (i in 0 until data.length()) {
-                val item = data.optJSONObject(i) ?: continue
-                val id = item.optString("id").trim()
-                val sourceLabel = if (id.isNotBlank()) "Pastebin Dump ($id)" else "Pastebin Dump"
-                val inlineText = listOf(
-                    item.optString("text"),
-                    item.optString("content"),
-                    item.optString("preview")
-                ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty()
-
-                if (inlineText.isNotBlank()) {
-                    val foundInline = extractCredentialsFromText(cleanEmail, inlineText, sourceLabel)
-                    val (inlinePhones, inlineAddresses) = extractTargetPhonesAndAddresses(cleanEmail, inlineText, sourceLabel)
-                    credentials += foundInline
-                    phones += inlinePhones
-                    addresses += inlineAddresses
-                    if (foundInline.isEmpty() && inlinePhones.isEmpty() && inlineAddresses.isEmpty() && id.isNotBlank()) {
-                        idsToFetch += id
-                    }
-                } else if (id.isNotBlank()) {
-                    idsToFetch += id
-                }
-            }
-
-            val pasteCount = data.length()
-            val findings = listOf(
-                "Public Pastebin Dump Archive ($pasteCount paste${if (pasteCount == 1) "" else "s"} matched)"
-            )
-            ParsedPastebinSearch(
-                findings = findings,
-                credentials = deduplicateCredentials(credentials),
-                phones = phones.distinctBy { it.value.filter { c -> c.isDigit() || c == '*' }.ifEmpty { it.value.lowercase() } },
-                addresses = addresses.distinctBy { it.value.lowercase().replace(Regex("\\s+"), " ").trim() },
-                pasteIdsToInspect = idsToFetch.distinct()
-            )
-        }.getOrDefault(ParsedPastebinSearch())
     }
 
     private val KV_PHONE_REGEX = Regex(
@@ -937,19 +850,6 @@ object EmailScanner {
         return cleanPhones to cleanAddresses
     }
 
-    private fun extractDumpBodyText(rawBody: String): String {
-        val trimmed = rawBody.trim()
-        if (!trimmed.startsWith("{")) return rawBody
-        return runCatching {
-            val obj = JSONObject(trimmed)
-            listOf(
-                obj.optString("content"),
-                obj.optString("data"),
-                obj.optString("text")
-            ).firstOrNull { it.isNotBlank() && it != "null" } ?: rawBody
-        }.getOrDefault(rawBody)
-    }
-
     /**
      * Extracts `email:password` (or `;` / `|` delimited) credential pairs for [cleanEmail]
      * from unstructured paste/dump snippets.
@@ -973,6 +873,7 @@ object EmailScanner {
                 .trimEnd(',', ';', '|')
                 .trim()
             if (candidatePwd.isBlank() || candidatePwd.equals("null", ignoreCase = true)) continue
+            if (isGarbagePassword(candidatePwd)) continue
             if (candidatePwd.startsWith("//")) continue // Reject URL-like schemes
             out += LeakedCredential(
                 email = matchedEmail,

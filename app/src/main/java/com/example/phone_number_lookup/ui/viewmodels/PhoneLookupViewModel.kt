@@ -12,8 +12,6 @@ import com.example.phone_number_lookup.NumberFactsProvider
 import com.example.phone_number_lookup.PhoneDirectoryScraper
 import com.example.phone_number_lookup.PhoneInfogaBuiltIn
 import com.example.phone_number_lookup.PhoneInfogaClient
-import com.example.phone_number_lookup.PhoneInfogaNative
-import com.example.phone_number_lookup.PhoneInfogaNumverifyResult
 import com.example.phone_number_lookup.PhoneInfogaReport
 import com.example.phone_number_lookup.PhoneNumberUtils
 import com.example.phone_number_lookup.PhoneReputation
@@ -25,9 +23,11 @@ import com.example.phone_number_lookup.SearchResultItem
 import com.example.phone_number_lookup.SourceHealth
 import com.example.phone_number_lookup.SourceHealthResult
 import com.example.phone_number_lookup.PhoneReputationAndOsintEngine
+import com.example.phone_number_lookup.runCatchingCancellable
 import com.example.phone_number_lookup.SpamReport
 import com.example.phone_number_lookup.SpamScanner
 import com.example.phone_number_lookup.UnifiedPhoneIntelligenceReport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,8 +51,6 @@ data class PhoneLookupUiState(
     val isSpamScanning: Boolean = false,
     val reputationReports: List<ReputationReport> = emptyList(),
     val isReputationScanning: Boolean = false,
-    val phoneInfogaResult: PhoneInfogaNumverifyResult? = null,
-    val isPhoneInfogaScanning: Boolean = false,
     val history: List<HistoryEntry> = emptyList(),
     val verdict: RiskVerdict? = null,
     /** Address of the PhoneInfoga v2 server (kept across Clear and app restarts). */
@@ -77,7 +75,7 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(PhoneLookupUiState())
     val uiState: StateFlow<PhoneLookupUiState> = _uiState.asStateFlow()
 
-    private val prefs: SharedPreferences? = runCatching {
+    private val prefs: SharedPreferences? = runCatchingCancellable {
         application.getSharedPreferences("phoneinfoga_prefs", Context.MODE_PRIVATE)
     }.getOrNull()
 
@@ -95,25 +93,6 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onPhoneNumberInputChanged(input: String) {
         _uiState.update { it.copy(phoneNumberInput = input) }
-    }
-
-    fun scanPhoneNumber(rawNumber: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
-
-            val report = runCatching {
-                PhoneReputationAndOsintEngine.analyzePhoneNumber(rawNumber)
-            }.onFailure {
-                it.printStackTrace()
-            }.getOrNull()
-
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    phoneIntelligenceReport = report
-                )
-            }
-        }
     }
 
     fun scanNumber() {
@@ -134,15 +113,13 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 prefixSearched = null,
                 spamReport = null,
                 reputationReports = emptyList(),
-                phoneInfogaResult = null,
-                isPhoneInfogaScanning = false,
                 phoneInfogaReport = null,
                 isPhoneInfogaServerRunning = false,
                 deepFootprint = null,
                 isDeepFootprintScanning = true,
-                // Web search, caller reports, reputation sites and directory footprint.
+                // Web search, caller reports, reputation sites, directory footprint and unified report.
                 scanSourcesDone = 0,
-                scanSourcesTotal = 4,
+                scanSourcesTotal = 5,
                 isLoading = true,
                 phoneIntelligenceReport = null,
             )
@@ -157,6 +134,8 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         refreshVerdict()
 
         val token = scans.supersede()
+        val spamReady = CompletableDeferred<SpamReport?>()
+        val reputationReady = CompletableDeferred<List<ReputationReport>>()
 
         scans.start(token) { active ->
             try {
@@ -182,16 +161,33 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 val primaryResponse = SearchRepository.searchPhoneNumber(exactQueries)
                 val verifiedPrimary = cleanAndFilterPhoneResults(primaryResponse.results, normalized, localFormat)
 
+                var results = verifiedPrimary
+                var prefixFallback = false
+                var prefixUsed: String? = null
+                if (results.isEmpty() && primaryResponse.error == null) {
+                    val prefixQueries = buildPrefixFallbackQueries(normalized, localFormat)
+                    if (prefixQueries.isNotEmpty()) {
+                        val prefixResponse = SearchRepository.searchPhoneNumber(prefixQueries)
+                        val prefixDigits = prefixQueries.first().filter { it.isDigit() }.removePrefix("0")
+                        val filtered = filterPrefixPhoneResults(prefixResponse.results, prefixDigits)
+                        if (filtered.isNotEmpty()) {
+                            results = filtered
+                            prefixFallback = true
+                            prefixUsed = prefixQueries.first()
+                        }
+                    }
+                }
+
                 if (scans.isCurrent(active)) {
                     _uiState.update { state ->
-                        val merged = (verifiedPrimary + state.searchResults)
+                        val merged = (results + state.searchResults)
                             .distinctBy { it.url.lowercase().trimEnd('/') }
                         state.copy(
                             searchResults = merged,
                             searchError = if (merged.isEmpty()) primaryResponse.error else null,
                             isSearching = false,
-                            isPrefixWebFallback = false,
-                            prefixSearched = null
+                            isPrefixWebFallback = prefixFallback,
+                            prefixSearched = prefixUsed
                         )
                     }
                 }
@@ -207,11 +203,13 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         scans.start(token) { active ->
             try {
                 val report = SpamScanner.lookup(normalized)
+                spamReady.complete(report)
                 if (scans.isCurrent(active)) {
                     _uiState.update { it.copy(spamReport = report, isSpamScanning = false) }
                     refreshVerdict()
                 }
             } finally {
+                if (!spamReady.isCompleted) spamReady.complete(null)
                 if (scans.isCurrent(active)) {
                     _uiState.update {
                         it.copy(isSpamScanning = false, scanSourcesDone = it.scanSourcesDone + 1)
@@ -224,11 +222,13 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         scans.start(token) { active ->
             try {
                 val reports = PhoneReputation.lookup(normalized)
+                reputationReady.complete(reports)
                 if (scans.isCurrent(active)) {
                     _uiState.update { it.copy(reputationReports = reports, isReputationScanning = false) }
                     refreshVerdict()
                 }
             } finally {
+                if (!reputationReady.isCompleted) reputationReady.complete(emptyList())
                 if (scans.isCurrent(active)) {
                     _uiState.update {
                         it.copy(isReputationScanning = false, scanSourcesDone = it.scanSourcesDone + 1)
@@ -240,7 +240,7 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
 
         scans.start(token) { active ->
             try {
-                val footprint = runCatching {
+                val footprint = runCatchingCancellable {
                     PhoneDirectoryScraper.scrapePhoneFootprint(normalized)
                 }.getOrNull()
 
@@ -276,7 +276,7 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                             searchError = null,
                             isSearching = false,
                             isDeepFootprintScanning = false,
-                            isPrefixWebFallback = if (verifiedExtra.isNotEmpty()) false else state.isPrefixWebFallback
+                            isPrefixWebFallback = state.isPrefixWebFallback
                         )
                     }
                     refreshVerdict()
@@ -291,8 +291,30 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        scans.start(token) { active ->
+            try {
+                val prefetchedSpam = spamReady.await()
+                val prefetchedReputation = reputationReady.await()
+                val report = runCatchingCancellable {
+                    PhoneReputationAndOsintEngine.analyzePhoneNumber(
+                        normalized,
+                        prefetchedSpam = prefetchedSpam,
+                        prefetchedReputation = prefetchedReputation
+                    )
+                }.getOrNull()
+                if (scans.isCurrent(active)) {
+                    _uiState.update { it.copy(phoneIntelligenceReport = report, isLoading = false) }
+                }
+            } finally {
+                if (scans.isCurrent(active)) {
+                    _uiState.update {
+                        it.copy(isLoading = false, scanSourcesDone = it.scanSourcesDone + 1)
+                    }
+                }
+            }
+        }
+
         runPhoneInfogaServer()
-        scanPhoneNumber(normalized)
     }
 
     /**
@@ -331,6 +353,25 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 title = cleanTitle,
                 snippet = cleanSnippet
             )
+        }.distinctBy { it.url.lowercase().trimEnd('/') }
+    }
+
+    /** Keeps prefix-block results (e.g. "020 7946") that contain the searched prefix digits. */
+    private fun filterPrefixPhoneResults(
+        results: List<SearchResultItem>,
+        prefixDigits: String
+    ): List<SearchResultItem> {
+        if (prefixDigits.length < 6) return emptyList()
+        return results.mapNotNull { item ->
+            val cleanTitle = decodeHtmlEntities(item.title)
+            val cleanSnippet = decodeHtmlEntities(item.snippet)
+            val combined = "$cleanTitle $cleanSnippet ${item.url}"
+            if (combined.count { it.code in 0x3040..0x30FF || it.code in 0x4E00..0x9FFF } > 3) {
+                return@mapNotNull null
+            }
+            val collapsedDigits = combined.replace(Regex("""[\s\-().+]+"""), "")
+            if (!collapsedDigits.contains(prefixDigits)) return@mapNotNull null
+            item.copy(title = cleanTitle, snippet = cleanSnippet)
         }.distinctBy { it.url.lowercase().trimEnd('/') }
     }
 
@@ -448,12 +489,12 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun runSourceHealth(numverifyKey: String) {
+    fun runSourceHealth() {
         if (_uiState.value.isCheckingHealth) return
         _uiState.update { it.copy(isCheckingHealth = true, sourceHealth = emptyList()) }
         viewModelScope.launch {
             try {
-                val results = SourceHealth.checkAll(_uiState.value.phoneInfogaUrl, numverifyKey)
+                val results = SourceHealth.checkAll(_uiState.value.phoneInfogaUrl)
                 _uiState.update { it.copy(sourceHealth = results, isCheckingHealth = false) }
             } finally {
                 _uiState.update { it.copy(isCheckingHealth = false) }
@@ -479,21 +520,6 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                     stillChecking = s.isSpamScanning || s.isReputationScanning || s.isDeepFootprintScanning,
                 )
             )
-        }
-    }
-
-    fun runPhoneInfogaNumverify(apiKey: String) {
-        val raw = _uiState.value.resultNumber ?: _uiState.value.phoneNumberInput
-        val normalized = PhoneNumberUtils.normalize(raw)
-        if (normalized.isBlank()) return
-        _uiState.update { it.copy(isPhoneInfogaScanning = true, phoneInfogaResult = null) }
-        viewModelScope.launch {
-            try {
-                val result = PhoneInfogaNative.queryNumverify(normalized, apiKey)
-                _uiState.update { it.copy(phoneInfogaResult = result, isPhoneInfogaScanning = false) }
-            } finally {
-                _uiState.update { it.copy(isPhoneInfogaScanning = false) }
-            }
         }
     }
 }

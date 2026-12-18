@@ -1,5 +1,6 @@
 package com.example.phone_number_lookup
 
+import com.example.phone_number_lookup.ui.viewmodels.PhoneLookupViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,5 +34,56 @@ class PhoneSearchQueryTest {
         assertFalse(all.contains("signup"))
         assertFalse(all.contains("register"))
         assertFalse(all.contains("account"))
+    }
+
+    @Test
+    fun buildsPrefixFallbackQueriesForUkNumbers() {
+        val viewModel = PhoneLookupViewModel(android.app.Application())
+        assertEquals(
+            listOf("020 7946", "0207946", "+44 20 7946"),
+            viewModel.buildPrefixFallbackQueries("+442079460958", "02079460958")
+        )
+        assertEquals(
+            listOf("0121 234", "0121234"),
+            viewModel.buildPrefixFallbackQueries("+441212345678", "01212345678")
+        )
+        assertTrue(viewModel.buildPrefixFallbackQueries("+14155552671", "14155552671").isEmpty())
+    }
+
+    @Test
+    fun reputationSummaryAndThreatScoreUseRealReports() {
+        val spam = SpamReport(
+            source = "tellows.co.uk",
+            number = "+447700900123",
+            score = 9,
+            searches = 60,
+            comments = 4,
+            location = null,
+            country = "GB",
+            callerType = "Scam",
+            callerName = "Fake Bank"
+        )
+        val reports = listOf(
+            ReputationReport(
+                source = "Who Called UK",
+                url = "https://who-called.co.uk/Number/07700900123",
+                hasReports = true,
+                reportCount = 3,
+                callTypes = listOf("Scam", "Telemarketer"),
+                samples = listOf("Said they were from my bank")
+            )
+        )
+        val summary = PhoneReputationAndOsintEngine.buildReputationSummary(spam, reports)
+        assertEquals(SpamSeverity.SCAM_FRAUD, summary.severity)
+        assertEquals(7, summary.totalUserReports)
+        assertEquals(60, summary.totalLookups)
+        assertEquals("High", summary.interestTrend)
+        assertTrue(summary.communityCallerNames.any { it.value == "Fake Bank" })
+        assertTrue(summary.userComments.any { it.comment.contains("bank") })
+
+        val telecom = PhoneReputationAndOsintEngine.buildTelecomProfile("+447700900123", "GB")
+        val (score, grade) = PhoneReputationAndOsintEngine.computeThreatScore(telecom, summary)
+        assertTrue(score >= 75)
+        assertEquals("F", grade)
     }
 }

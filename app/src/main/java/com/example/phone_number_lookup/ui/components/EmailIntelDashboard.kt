@@ -120,6 +120,7 @@ fun EmailIntelDashboard(
     var sourceFilter by remember(target) { mutableStateOf("") }
     var showAllLocations by remember(target) { mutableStateOf(false) }
     var showAllTimeline by remember(target) { mutableStateOf(false) }
+    var showAllBreaches by remember(target) { mutableStateOf(false) }
     var showAllPhotos by remember(target) { mutableStateOf(false) }
     var showAllReviews by remember(target) { mutableStateOf(false) }
 
@@ -1139,7 +1140,7 @@ fun EmailIntelDashboard(
 
                                 if (breachReport.leakedCredentials.any { it.isMasked }) {
                                     Text(
-                                        text = "App masking is disabled — asterisks (*) in 'Redacted by Source API' entries were stripped server-side by HudsonRock's free API before reaching the app and had no plaintext match in COMB or Pastebin.",
+                                        text = "App masking is disabled — asterisks (*) in 'Redacted by Source API' entries were stripped server-side by HudsonRock's free API before reaching the app and had no plaintext match in COMB or web snippets.",
                                         color = IbMutedText,
                                         style = MaterialTheme.typography.labelSmall
                                     )
@@ -1148,7 +1149,8 @@ fun EmailIntelDashboard(
                         }
                     }
 
-                    breachReport.breachNames.forEach { breachName ->
+                    val shownBreachNames = if (showAllBreaches) breachReport.breachNames else breachReport.breachNames.take(12)
+                    shownBreachNames.forEach { breachName ->
                         val baseName = breachName.substringBefore(" (").trim()
                         val pwdRisk = breachReport.passwordMetrics.perBreachRisk.entries
                             .firstOrNull { it.key.equals(baseName, ignoreCase = true) }
@@ -1177,6 +1179,18 @@ fun EmailIntelDashboard(
                                 )
                             }
                         }
+                    }
+                    if (breachReport.breachNames.size > 12) {
+                        Text(
+                            text = if (showAllBreaches) "Show fewer breaches" else "Show all ${breachReport.breachNames.size} breaches",
+                            color = IbBlueAccent,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showAllBreaches = !showAllBreaches }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }

@@ -65,7 +65,6 @@ import com.example.phone_number_lookup.ui.components.DorkLauncherCard
 import com.example.phone_number_lookup.ui.components.EmailActivityTimelineSection
 import com.example.phone_number_lookup.ui.components.EmailBreachDetailsSection
 import com.example.phone_number_lookup.ui.components.EmailIdentitySummarySection
-import com.example.phone_number_lookup.ui.components.EmailIntelBaseReport
 import com.example.phone_number_lookup.ui.components.EmailIntelDashboard
 import com.example.phone_number_lookup.ui.components.EmailLinkedAccountsSection
 import com.example.phone_number_lookup.ui.components.EmailProfileStatsRow
@@ -165,6 +164,14 @@ fun UsernameAndEmailOsintScreen(
                 onSelect = { viewModel.onScanDepthChanged(it) },
                 modifier = Modifier.padding(bottom = Space.md),
             )
+            if (uiState.scanDepth == 2) {
+                Text(
+                    text = "Full sweep checks every site in the loaded database, usually several thousand. It can take a long time; keep the app open while it runs.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = Space.md)
+                )
+            }
         } else if (uiState.subTabState == 1) {
             Text(
                 text = "EMAIL ENGINE · BLACKBIRD & MULTI-SOURCE RECON",
@@ -1032,7 +1039,7 @@ fun UsernameAndEmailOsintScreen(
 
                     OsintToolSectionCard(
                         toolTitle = "Live Breach & Infostealer Check ($target)",
-                        subtitle = "Real breach lookup via XposedOrNot, HudsonRock, COMB & Pastebin",
+                        subtitle = "Real breach lookup via XposedOrNot, LeakCheck, HudsonRock & COMB",
                         containerColor = MaterialTheme.colorScheme.errorContainer
                     ) {
                         val report = uiState.breachReport
@@ -1328,6 +1335,18 @@ fun UsernameAndEmailOsintScreen(
                                 if (net.mxRecords.isNotEmpty()) ResultRow("MX Records", net.mxRecords.joinToString(", "))
                                 if (net.nsRecords.isNotEmpty()) ResultRow("Nameservers", net.nsRecords.joinToString(", "))
 
+                                net.ipInfo?.let { info ->
+                                    SubHeading("IP intelligence · ${info.ip}")
+                                    if (info.reverseDns.isNotEmpty()) {
+                                        ResultRow("Reverse DNS", info.reverseDns.joinToString(", "))
+                                    }
+                                    val place = info.placeLabel()
+                                    if (place.isNotBlank()) ResultRow("Hosting Location", place)
+                                    info.org?.let { ResultRow("Organisation", it) }
+                                    info.isp?.takeIf { it != info.org }?.let { ResultRow("ISP", it) }
+                                    info.asn?.let { ResultRow("ASN", it) }
+                                }
+
                                 net.rdap?.let { rdap ->
                                     SubHeading("RDAP registration & ownership")
                                     rdap.registrar?.let { ResultRow("Registrar", it) }
@@ -1506,7 +1525,7 @@ private fun IdentityEnrichmentSection(
                 title = { Text("Open-source licenses") },
                 text = {
                     Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-                        Text("This app includes upstream Sherlock (MIT), Blackbird (GPLv3), Tookie-OSINT (MIT), and WhatsMyName data (CC BY-SA 4.0). Full third-party notices are included with the source repository.")
+                        Text("This app includes upstream Sherlock (MIT), Blackbird (GPLv3), Tookie-OSINT (MIT), Holehe (GPLv3), and WhatsMyName data (CC BY-SA 4.0). It loads the Consensus-OSINT merged site catalogue (GPL-3.0) at runtime. Full third-party notices are included with the source repository.")
                         Spacer(Modifier.height(8.dp))
                         Text("Blackbird is provided without warranty. You may obtain, modify, and redistribute the corresponding source under GPLv3.")
                         Spacer(Modifier.height(8.dp))

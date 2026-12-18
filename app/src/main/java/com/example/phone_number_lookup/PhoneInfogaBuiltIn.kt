@@ -10,8 +10,7 @@ import kotlinx.coroutines.withContext
  *  - ovh: asks the OVH Telecom API whether the number sits in an OVH range (OVH is a VoIP provider),
  *    using the same matching rule as PhoneInfoga: first six digits of the national number + "xxxx"
  *
- * PhoneInfoga's own "local" scanner is already covered by the number breakdown on the screen, and
- * Numverify has its own card.
+ * PhoneInfoga's own "local" scanner is already covered by the number breakdown on the screen.
  */
 object PhoneInfogaBuiltIn {
 

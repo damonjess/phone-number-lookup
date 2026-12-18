@@ -283,32 +283,45 @@ object OsintPilotEngine {
         val facts = NumberFactsProvider.from(normalized)
 
         val footprintDef = async {
-            runCatching { PhoneDirectoryScraper.scrapePhoneFootprint(normalized) }.getOrNull()
+            withTimeoutOrNull(25_000L) {
+                runCatchingCancellable { PhoneDirectoryScraper.scrapePhoneFootprint(normalized) }.getOrNull()
+            }
         }
         val spamDef = async {
-            runCatching { SpamScanner.lookup(normalized) }.getOrNull()
+            withTimeoutOrNull(20_000L) {
+                runCatchingCancellable { SpamScanner.lookup(normalized) }.getOrNull()
+            }
         }
         val reputationDef = async {
-            runCatching { PhoneReputation.lookup(normalized) }.getOrDefault(emptyList())
+            withTimeoutOrNull(20_000L) {
+                runCatchingCancellable { PhoneReputation.lookup(normalized) }.getOrDefault(emptyList())
+            }.orEmpty()
         }
         val builtInDef = async {
-            runCatching { PhoneInfogaBuiltIn.run(normalized) }.getOrNull()
+            withTimeoutOrNull(20_000L) {
+                runCatchingCancellable { PhoneInfogaBuiltIn.run(normalized) }.getOrNull()
+            }
         }
-        val telecom = PhoneReputationAndOsintEngine.buildTelecomProfile(normalized, "GB")
-        val fastApiDef = async {
-            runCatching {
-                withTimeoutOrNull(6_000L) {
-                    LocalFastApiPhoneBridge.queryWorkstation(telecom.e164Format, telecom.countryCode)
-                }
-            }.getOrNull()
+        val unifiedDef = async {
+            withTimeoutOrNull(35_000L) {
+                val prefetchedSpam = spamDef.await()
+                val prefetchedReputation = reputationDef.await()
+                runCatchingCancellable {
+                    PhoneReputationAndOsintEngine.analyzePhoneNumber(
+                        normalized,
+                        prefetchedSpam = prefetchedSpam,
+                        prefetchedReputation = prefetchedReputation
+                    )
+                }.getOrNull()
+            }
         }
 
         val spamReport = spamDef.await()
         progress.complete(1, "Caller report source answered")
         val reputationReports = reputationDef.await()
         progress.complete(2, "Reputation sources answered")
-        val fastApi = fastApiDef.await()
-        progress.complete(4, "Local bridge answered")
+        val unified = unifiedDef.await()
+        progress.complete(4, "Unified phone intelligence answered")
         val verdict = RiskAssessor.assess(facts, spam = spamReport, reputation = reputationReports, userStatus = null, stillChecking = false)
 
         carrierHint?.let {
@@ -343,9 +356,133 @@ object OsintPilotEngine {
         }
 
         val messaging = mutableListOf<MessagingAppLinkage>()
+        val fastApi = unified?.fastApiResult
+        unified?.let { u ->
+            messaging.addAll(u.messagingApps)
+
+            u.reputation.communityCallerNames.forEach { names += it }
+            u.reputation.userComments.forEach { c ->
+                publicRecords += AttributedValue("${c.source}: ${c.comment}", c.source)
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "${c.source} (${c.authorOrCategory}): ${c.comment}",
+                    sourceName = c.source,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+            if (u.reputation.totalUserReports > 0 || u.reputation.severity != SpamSeverity.NEUTRAL) {
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = "Caller reputation: ${u.reputation.severity.label} • ${u.reputation.totalUserReports} report(s) • ${u.reputation.totalLookups} lookup(s)",
+                    sourceName = "tellows & regional caller databases",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            findings += SourcedFinding(
+                category = "Telemetry",
+                claim = "Composite risk score: ${u.riskScore}/100 (grade ${u.riskGrade})",
+                sourceName = "Phone Threat Engine",
+                confidence = ConfidenceLevel.MEDIUM
+            )
+
+            u.webPages.forEach { page ->
+                publicRecords += AttributedValue("${page.title} — ${page.snippet.take(140)}", page.url)
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "${page.title}: ${page.snippet.take(140)}",
+                    sourceName = page.source,
+                    sourceUrl = page.url,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+            u.corporateFilings.forEach { filing ->
+                publicRecords += AttributedValue("[${filing.category}] ${filing.title} — ${filing.detail}", filing.url)
+                filing.addressOrLocation?.let { locations += AttributedValue(it, filing.category) }
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "${filing.title}: ${filing.detail}",
+                    sourceName = filing.category,
+                    sourceUrl = filing.url,
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            u.discoveredNames.forEach { n ->
+                names += n
+                findings += SourcedFinding(category = "Identity", claim = "Discovered Name: ${n.value}", sourceName = n.source, confidence = ConfidenceLevel.MEDIUM)
+            }
+            u.discoveredEmails.forEach { em ->
+                discoveredEmails += em.value
+                findings += SourcedFinding(category = "Identity", claim = "Linked Email: ${em.value}", sourceName = em.source, confidence = ConfidenceLevel.MEDIUM)
+            }
+            u.discoveredAddresses.forEach { addr ->
+                locations += addr
+                findings += SourcedFinding(category = "Location", claim = "Discovered Location: ${addr.value}", sourceName = addr.source, confidence = ConfidenceLevel.MEDIUM)
+            }
+            u.discoveredSocials.forEach { social ->
+                aliases += AttributedValue("@${social.handle}", social.platform)
+                accounts += PhoneAccountHit(social.platform, "Public Profile", "Handle: @${social.handle}", social.url, confirmed = true)
+                findings += SourcedFinding(
+                    category = "Registration",
+                    claim = "Public ${social.platform} Profile: @${social.handle}",
+                    sourceName = social.platform,
+                    sourceUrl = social.url,
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            u.maskedPivotReport.unmaskedCandidates.filter { it.confidenceScore >= 80 }.forEach { cand ->
+                discoveredEmails += cand.resolvedEmail
+                findings += SourcedFinding(
+                    category = "Identity",
+                    claim = "Unmasked Email: ${cand.resolvedEmail} (from ${cand.maskedHint}, ${cand.confidenceScore}% match)",
+                    sourceName = "Masked Email Pivot",
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+            u.aiSummary?.takeIf { it.isNotBlank() }?.let { ai ->
+                publicRecords += AttributedValue("Workstation AI Synthesis [${u.aiRiskLevel ?: "INFO"}]: ${ai.take(400)}", "Workstation FastAPI Bridge")
+                findings += SourcedFinding(
+                    category = "AI Synthesis",
+                    claim = "[${u.aiRiskLevel ?: "INFO"}] ${ai.take(400)}",
+                    sourceName = "Workstation FastAPI Bridge",
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+            u.fastApiResult?.let { fa ->
+                if (fa.breachChecked) {
+                    fa.breaches.forEach { bName ->
+                        breaches += BreachDetail(
+                            name = bName,
+                            description = "Breach exposure reported by the workstation bridge for $e164",
+                            dataClasses = listOf("Phone-linked breach record"),
+                            verified = true
+                        )
+                        findings += SourcedFinding(category = "Breach", claim = "Breach exposure: $bName", sourceName = "Workstation FastAPI Bridge", confidence = ConfidenceLevel.HIGH)
+                    }
+                    if (fa.breaches.isEmpty() && fa.breachCount > 0) {
+                        findings += SourcedFinding(category = "Breach", claim = "Breach check reported ${fa.breachCount} exposure(s)", sourceName = "Workstation FastAPI Bridge", confidence = ConfidenceLevel.HIGH)
+                    }
+                }
+                if (fa.hlrChecked) {
+                    val hlr = "HLR: ${fa.hlrLiveStatus ?: "Unknown"} • Network: ${fa.hlrCurrentNetwork ?: "N/A"} • Ported: ${if (fa.hlrIsPorted) "Yes" else "No"} • Roaming: ${if (fa.hlrIsRoaming) "Yes" else "No"}"
+                    findings += SourcedFinding(category = "Telemetry", claim = hlr, sourceName = "Workstation FastAPI Bridge (HLR)", confidence = ConfidenceLevel.HIGH)
+                }
+                fa.tcName?.let { names += AttributedValue(it, "Truecaller Address Book") }
+                fa.tcEmail?.let { discoveredEmails += it }
+                fa.tcCity?.let { locations += AttributedValue(it, "Truecaller Location") }
+                fa.tcCarrier?.let { findings += SourcedFinding(category = "Telemetry", claim = "Truecaller carrier: $it", sourceName = "Truecaller", confidence = ConfidenceLevel.MEDIUM) }
+                fa.tcSpamScore?.let { score ->
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = "Truecaller spam score: $score" + (fa.tcSpamType?.let { " ($it)" } ?: ""),
+                        sourceName = "Truecaller",
+                        confidence = ConfidenceLevel.MEDIUM
+                    )
+                }
+            }
+        }
         mergeWorkstationMessaging(
             fastApi = fastApi,
-            e164 = telecom.e164Format,
+            e164 = e164,
             messaging = messaging,
             accounts = accounts,
             names = names,
@@ -406,7 +543,7 @@ object OsintPilotEngine {
             val topEmail = fp.discoveredEmails.map { it.value }.firstOrNull { !it.contains("*") }
             if (!topEmail.isNullOrBlank()) {
                 findings += SourcedFinding(category = "Identity", claim = "Linked Email Address: $topEmail", sourceName = "Web / Directory Extraction", confidence = ConfidenceLevel.HIGH)
-                val emailOutcome = runCatching { EmailRegistrationScanner.scan(topEmail) }.getOrNull()
+                val emailOutcome = runCatchingCancellable { EmailRegistrationScanner.scan(topEmail) }.getOrNull()
                 emailOutcome?.registered?.forEach { reg ->
                     accounts += PhoneAccountHit(
                         platform = "${reg.site} (via $topEmail)",
@@ -417,7 +554,7 @@ object OsintPilotEngine {
                     )
                     findings += SourcedFinding(category = "Registration", claim = "Active Account on ${reg.site} via $topEmail", sourceName = reg.site, sourceUrl = reg.profileUrl, confidence = ConfidenceLevel.HIGH)
                 }
-                val realBreachReport = runCatching { EmailScanner.check(topEmail) }.getOrNull()
+                val realBreachReport = runCatchingCancellable { EmailScanner.check(topEmail) }.getOrNull()
                 if (realBreachReport != null) {
                     breaches.addAll(synthesizeBreachDetails(realBreachReport))
                 }
@@ -442,15 +579,17 @@ object OsintPilotEngine {
         }
 
         val dedupAccounts = deduplicateAccounts(accounts)
+        val dedupBreaches = breaches.distinctBy { it.name.lowercase() }
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved names, handles and linked emails from directories & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed Microsoft, Instagram, Telegram (MTProto), GitHub, OpenPGP, WhatsApp & web socials", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach exposures via linked email" else "No linked email credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = breaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed OpenStreetMap businesses, 6 caller directories & crawled web pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + 2),
+            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved names, handles and linked emails from directories, bridge & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed directory registrations, messaging apps, Companies House, web pages & PhoneInfoga", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach exposures via linked email or bridge" else "No linked email or bridge breach exposures detected", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed caller directories, Companies House, open web pages & crawled pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP, HLR & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + 2),
             PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (photos.isNotEmpty()) "Recovered ${photos.size} visual profiles" else "No direct public avatar exposed", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )
 
+        val dedupFindings = findings.distinctBy { "${it.category}|${it.claim}|${it.sourceName}|${it.sourceUrl}" }
         val finalReport = initialReport.copy(
             finishedAt = System.currentTimeMillis(),
             isRunning = false,
@@ -460,18 +599,18 @@ object OsintPilotEngine {
             linkedEmails = discoveredEmails.distinct(),
             linkedPhones = listOf(e164, localFormat).distinct(),
             linkedAccounts = dedupAccounts,
-            breachRecords = breaches,
-            totalBreachCount = breaches.size,
+            breachRecords = dedupBreaches,
+            totalBreachCount = dedupBreaches.size,
             publicRecords = publicRecords.distinctBy { it.value.lowercase() },
             locations = locations.distinctBy { it.value.lowercase() },
             telecomCarrier = carrierHint,
             telecomLineType = lineType,
             riskVerdict = verdict,
             recoveredPhotos = photos.distinctBy { it.url },
-            messagingApps = messaging,
+            messagingApps = messaging.distinctBy { it.platform.lowercase() },
             telegramPhotoBase64 = fastApi?.tgPhotoBase64,
-            findings = findings,
-            rawMarkdownReport = buildMarkdown(initialReport.investigationId, phone, "PHONE", finalStatuses, findings, messaging)
+            findings = dedupFindings,
+            rawMarkdownReport = buildMarkdown(initialReport.investigationId, phone, "PHONE", finalStatuses, dedupFindings, messaging)
         )
         onUpdate(finalReport)
         finalReport
@@ -509,28 +648,28 @@ object OsintPilotEngine {
 
         // 1. Deep Multi-source Email Attribution
         val attrDef = async {
-            runCatching { EmailAttributionEngine.analyze(cleanEmail) }.getOrNull()
+            runCatchingCancellable { EmailAttributionEngine.analyze(cleanEmail) }.getOrNull()
         }
 
         // 2. Real-time Breach & Infostealer Database Queries (XposedOrNot, HudsonRock, COMB, Pastebin)
         val breachDef = async {
-            runCatching { EmailScanner.check(cleanEmail) }.getOrNull()
+            runCatchingCancellable { EmailScanner.check(cleanEmail) }.getOrNull()
         }
 
         // 3. Identity Enrichment (Keybase, Ubuntu PGP, Wayback Machine)
         val enrichDef = async {
-            runCatching { IdentityEnricher.enrich(cleanEmail, isEmail = true) }.getOrNull()
+            runCatchingCancellable { IdentityEnricher.enrich(cleanEmail, isEmail = true) }.getOrNull()
         }
 
         // 4. Direct Email Registrations (Curated + Blackbird + optional Python Holehe)
         val regDef = async {
-            val native = runCatching {
+            val native = runCatchingCancellable {
                 EmailRegistrationScanner.scan(cleanEmail) { checked, total ->
                     progress.part(3, checked, total, "Registration sites checked: $checked of $total")
                 }
             }.getOrNull()
             val holehe = context.appContext?.let { app ->
-                runCatching { PythonOsintBridge.scanEmailHolehePython(app, cleanEmail) }.getOrNull()
+                runCatchingCancellable { PythonOsintBridge.scanEmailHolehePython(app, cleanEmail) }.getOrNull()
             }
             val combined = buildList {
                 native?.registered?.let { addAll(it) }
@@ -542,7 +681,7 @@ object OsintPilotEngine {
         // 5. Handle-to-Username Scan across 300+ sites (WhatsMyName, Sherlock, Maigret, SocialAnalyzer, Blackbird, PublicProfileApis)
         val handleScanDef = async {
             if (localPart.length >= 4) {
-                val ktScan = runCatching {
+                val ktScan = runCatchingCancellable {
                     UsernameScanner.scanWithVariants(
                         localPart,
                         limit = UsernameScanner.STANDARD_LIMIT,
@@ -552,11 +691,11 @@ object OsintPilotEngine {
                     ).confirmed
                 }.getOrDefault(emptyList())
                 val pyScan = context.appContext?.let { app ->
-                    runCatching {
+                    runCatchingCancellable {
                         PythonOsintBridge.scanUsername(app, localPart, PythonToolMode.ALL_PYTHON, UsernameScanner.STANDARD_LIMIT).confirmed
                     }.getOrDefault(emptyList())
                 }.orEmpty()
-                val apiScan = runCatching { PublicProfileApis.lookup(localPart) }.getOrDefault(emptyList())
+                val apiScan = runCatchingCancellable { PublicProfileApis.lookup(localPart) }.getOrDefault(emptyList())
                 (ktScan + pyScan + apiScan)
                     .map { hit -> hit.copy(profileUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)) }
                     .distinctBy { it.profileUrl.lowercase().trimEnd('/') }
@@ -565,10 +704,10 @@ object OsintPilotEngine {
 
         // 6. Email Domain Quality + Network OSINT
         val emailDomainDef = async {
-            runCatching { EmailDomainScanner.check(cleanEmail) }.getOrNull()
+            runCatchingCancellable { EmailDomainScanner.check(cleanEmail) }.getOrNull()
         }
         val domainDef = async {
-            runCatching { DomainNetworkOsint.scan(domain) }.getOrNull()
+            runCatchingCancellable { DomainNetworkOsint.scan(domain) }.getOrNull()
         }
 
         // 7. Gravatar visual recovery
@@ -585,7 +724,7 @@ object OsintPilotEngine {
             val att = attrDef.await()
             val discoveredNames = att?.namesFound?.map { it.value }?.distinct().orEmpty()
             val discoveredHandles = att?.usernamesFound?.map { it.value.removePrefix("@") }?.distinct().orEmpty()
-            runCatching {
+            runCatchingCancellable {
                 SocialMediaEmailScraper.scanForEmail(
                     email = cleanEmail,
                     exactHandles = listOf(localPart) + discoveredHandles,
@@ -611,64 +750,25 @@ object OsintPilotEngine {
             }
         }.distinctBy { it.lowercase() }.take(5)
 
-        // Run Free Public Records, Breach PII/Password Patterns, Alias Correlation & Address Timeline
-        val deepPublicRecords = FreePublicRecordsAndBreachIntel.enrichTarget(
-            email = cleanEmail,
-            username = localPart,
-            fullName = attribution?.namesFound?.firstOrNull()?.value,
-            discoveredHandles = allHandlesToEnrich,
-            existingLocations = attribution?.locationsFound.orEmpty(),
-            existingTimeline = attribution?.timeline.orEmpty()
-        )
-        progress.complete(12, "Public records answered")
-
-        // 1. Add Exposed PII & Password Storage Patterns to Breach Agent
-        if (deepPublicRecords.piiSummary.exposedFields.isNotEmpty()) {
-            val piiClaim = "Exposed PII Classes across breaches: ${deepPublicRecords.piiSummary.exposedFields.joinToString(", ")}"
-            publicRecords += AttributedValue(piiClaim, "LeakCheck & XposedOrNot")
-            findings += SourcedFinding(category = "Breach", claim = piiClaim, sourceName = "Breach PII Analytics", confidence = ConfidenceLevel.HIGH)
-        }
-        deepPublicRecords.piiSummary.passwordPatterns.forEach { pattern ->
-            findings += SourcedFinding(category = "Breach", claim = "Password Storage Pattern: $pattern", sourceName = "XposedOrNot Metrics", confidence = ConfidenceLevel.HIGH)
-        }
-        deepPublicRecords.piiSummary.stealerUsernameHits.forEach { sh ->
-            findings += SourcedFinding(category = "Breach", claim = sh, sourceName = "HudsonRock Username Cavalier", confidence = ConfidenceLevel.HIGH)
-        }
-
-        // 2. Add Corporate Registries, Court Filings, Official Gazette & Postcode Records
-        deepPublicRecords.filings.forEach { filing ->
-            publicRecords += AttributedValue("[${filing.category}] ${filing.title} — ${filing.detail}", filing.url)
-            filing.addressOrLocation?.let { addr ->
-                locations += AttributedValue(addr, filing.category)
-            }
-            findings += SourcedFinding(
-                category = "Public Record",
-                claim = "${filing.title}: ${filing.detail}",
-                sourceName = filing.category,
-                sourceUrl = filing.url,
-                confidence = ConfidenceLevel.HIGH
-            )
-        }
-
-        // 3. Add Alias Correlations & Associates
-        deepPublicRecords.aliasCorrelations.forEach { corr ->
-            findings += SourcedFinding(
-                category = "Identity",
-                claim = "Alias Correlation (@${corr.handleA} ↔ @${corr.handleB}): ${corr.reason} (${corr.confidenceScore}% match)",
-                sourceName = "Alias Graph Engine",
-                confidence = ConfidenceLevel.HIGH
-            )
-        }
-        deepPublicRecords.associates.forEach { assoc ->
-            names += assoc
-            findings += SourcedFinding(category = "Identity", claim = "Associated Officer / Entity: ${assoc.value}", sourceName = assoc.source, confidence = ConfidenceLevel.MEDIUM)
+        // Run Free Public Records, Breach PII/Password Patterns, Alias Correlation & Address Timeline in parallel
+        val deepRecordsDef = async {
+            runCatchingCancellable {
+                FreePublicRecordsAndBreachIntel.enrichTarget(
+                    email = cleanEmail,
+                    username = localPart,
+                    fullName = attribution?.namesFound?.firstOrNull()?.value,
+                    discoveredHandles = allHandlesToEnrich,
+                    existingLocations = attribution?.locationsFound.orEmpty(),
+                    existingTimeline = attribution?.timeline.orEmpty()
+                )
+            }.getOrNull()
         }
 
         val deepDossiersDef = async {
             allHandlesToEnrich.mapIndexed { index, h ->
                 async {
                     val hitsForHandle = if (index == 0) handleUsernameHits else emptyList()
-                    runCatching { DeepProfileScraper.scrapeUsernameDossier(h, hitsForHandle) }.getOrDefault(emptyList())
+                    runCatchingCancellable { DeepProfileScraper.scrapeUsernameDossier(h, hitsForHandle) }.getOrDefault(emptyList())
                 }
             }.awaitAll().flatten().distinctBy { "${it.platform.lowercase()}|${it.profileUrl.lowercase().trimEnd('/')}" }
         }
@@ -677,7 +777,7 @@ object OsintPilotEngine {
         val commentsDef = async {
             val discoveredNames = attribution?.namesFound?.map { it.value }?.distinct().orEmpty()
             val discoveredLocations = (attribution?.locationsFound?.map { it.value }.orEmpty() + listOfNotNull(context.locationHint)).distinct()
-            runCatching {
+            runCatchingCancellable {
                 GoogleCommentScraper.scrapeForEmail(
                     email = cleanEmail,
                     knownDisplayNames = discoveredNames,
@@ -691,9 +791,55 @@ object OsintPilotEngine {
             val localPart = cleanEmail.substringBefore('@')
             val discoveredHandles = attribution?.usernamesFound?.map { it.value.removePrefix("@") }?.distinct().orEmpty()
             val primaryHandle = discoveredHandles.firstOrNull() ?: localPart
-            runCatching {
+            runCatchingCancellable {
                 OpenWebOsintScraper.scrapeFacebookFootprint(cleanEmail, primaryHandle)
             }.getOrDefault(emptyList())
+        }
+
+        val deepPublicRecords = deepRecordsDef.await()
+        progress.complete(12, "Public records answered")
+        deepPublicRecords?.let { records ->
+            // 1. Add Exposed PII & Password Storage Patterns to Breach Agent
+            if (records.piiSummary.exposedFields.isNotEmpty()) {
+                val piiClaim = "Exposed PII Classes across breaches: ${records.piiSummary.exposedFields.joinToString(", ")}"
+                publicRecords += AttributedValue(piiClaim, "LeakCheck & XposedOrNot")
+                findings += SourcedFinding(category = "Breach", claim = piiClaim, sourceName = "Breach PII Analytics", confidence = ConfidenceLevel.HIGH)
+            }
+            records.piiSummary.passwordPatterns.forEach { pattern ->
+                findings += SourcedFinding(category = "Breach", claim = "Password Storage Pattern: $pattern", sourceName = "XposedOrNot Metrics", confidence = ConfidenceLevel.HIGH)
+            }
+            records.piiSummary.stealerUsernameHits.forEach { sh ->
+                findings += SourcedFinding(category = "Breach", claim = sh, sourceName = "HudsonRock Username Cavalier", confidence = ConfidenceLevel.HIGH)
+            }
+
+            // 2. Add Corporate Registries, Court Filings, Official Gazette & Postcode Records
+            records.filings.forEach { filing ->
+                publicRecords += AttributedValue("[${filing.category}] ${filing.title} — ${filing.detail}", filing.url)
+                filing.addressOrLocation?.let { addr ->
+                    locations += AttributedValue(addr, filing.category)
+                }
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "${filing.title}: ${filing.detail}",
+                    sourceName = filing.category,
+                    sourceUrl = filing.url,
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+
+            // 3. Add Alias Correlations & Associates
+            records.aliasCorrelations.forEach { corr ->
+                findings += SourcedFinding(
+                    category = "Identity",
+                    claim = "Alias Correlation (@${corr.handleA} ↔ @${corr.handleB}): ${corr.reason} (${corr.confidenceScore}% match)",
+                    sourceName = "Alias Graph Engine",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            records.associates.forEach { assoc ->
+                names += assoc
+                findings += SourcedFinding(category = "Identity", claim = "Associated Officer / Entity: ${assoc.value}", sourceName = assoc.source, confidence = ConfidenceLevel.MEDIUM)
+            }
         }
 
         // Process Attribution
@@ -1040,12 +1186,12 @@ object OsintPilotEngine {
 
         // 1. Identity & Keybase / PGP / Wayback
         val enrichDef = async {
-            runCatching { IdentityEnricher.enrich(clean, isEmail = false) }.getOrNull()
+            runCatchingCancellable { IdentityEnricher.enrich(clean, isEmail = false) }.getOrNull()
         }
 
         // 2. Username Scanning across 300+ databases + embedded Python engines + PublicProfileApis
         val userScanDef = async {
-            val ktHits = runCatching {
+            val ktHits = runCatchingCancellable {
                 UsernameScanner.scanWithVariants(
                     clean,
                     limit = UsernameScanner.STANDARD_LIMIT,
@@ -1055,11 +1201,11 @@ object OsintPilotEngine {
                 ).confirmed
             }.getOrDefault(emptyList())
             val pyHits = context.appContext?.let { app ->
-                runCatching {
+                runCatchingCancellable {
                     PythonOsintBridge.scanUsername(app, clean, PythonToolMode.ALL_PYTHON, UsernameScanner.STANDARD_LIMIT).confirmed
                 }.getOrDefault(emptyList())
             }.orEmpty()
-            val apiHits = runCatching { PublicProfileApis.lookup(clean) }.getOrDefault(emptyList())
+            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(clean) }.getOrDefault(emptyList())
             (ktHits + pyHits + apiHits)
                 .map { hit -> hit.copy(profileUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)) }
                 .distinctBy { it.profileUrl.lowercase().trimEnd('/') }
@@ -1067,10 +1213,10 @@ object OsintPilotEngine {
 
         // 3. Multi-Engine Open Web, Forum & Google Maps Comment Scraper for Usernames
         val webDef = async {
-            runCatching { OpenWebOsintScraper.scrapeAll(listOf(clean, "\"$clean\"")) }.getOrNull()
+            runCatchingCancellable { OpenWebOsintScraper.scrapeAll(listOf(clean, "\"$clean\"")) }.getOrNull()
         }
         val commentsDef = async {
-            runCatching {
+            runCatchingCancellable {
                 GoogleCommentScraper.scrapeForEmail(
                     email = "$clean@gmail.com", // Fallback query builder for handle comments
                     knownDisplayNames = emptyList(),
@@ -1085,7 +1231,7 @@ object OsintPilotEngine {
 
         // 4. Deep Profile Dossiers across 24+ APIs and OpenGraph HTML
         val dossiersDef = async {
-            runCatching { DeepProfileScraper.scanUsernameDossierWithFallback(clean, confirmedHits) }.getOrDefault(emptyList())
+            runCatchingCancellable { DeepProfileScraper.scanUsernameDossierWithFallback(clean, confirmedHits) }.getOrDefault(emptyList())
         }
 
         val enrichment = enrichDef.await()
@@ -1219,86 +1365,96 @@ object OsintPilotEngine {
             .map { it.value }
             .firstOrNull { OsintProfileValidator.isPlausibleRealPersonName(it, clean) }
 
-        val deepPublicRecords = FreePublicRecordsAndBreachIntel.enrichTarget(
-            email = discoveredEmails.firstOrNull(),
-            username = clean,
-            fullName = verifiedPersonName,
-            discoveredHandles = aliases.map { it.value.removePrefix("@") },
-            existingLocations = locations
-        )
-        progress.complete(5, "Public records answered")
-
-        if (deepPublicRecords.piiSummary.exposedFields.isNotEmpty()) {
-            val piiClaim = "Exposed PII Classes for @$clean: ${deepPublicRecords.piiSummary.exposedFields.joinToString(", ")}"
-            publicRecords += AttributedValue(piiClaim, "LeakCheck Public API")
-            findings += SourcedFinding(category = "Breach", claim = piiClaim, sourceName = "LeakCheck Public API", confidence = ConfidenceLevel.HIGH)
+        val deepRecordsDef = async {
+            runCatchingCancellable {
+                FreePublicRecordsAndBreachIntel.enrichTarget(
+                    email = discoveredEmails.firstOrNull(),
+                    username = clean,
+                    fullName = verifiedPersonName,
+                    discoveredHandles = aliases.map { it.value.removePrefix("@") },
+                    existingLocations = locations
+                )
+            }.getOrNull()
         }
-        deepPublicRecords.piiSummary.leakCheckSources.forEach { src ->
-            breaches += BreachDetail(
-                name = src.substringBefore(" (").trim(),
-                breachDate = src.substringAfter("(", "").removeSuffix(")").takeIf { it.isNotBlank() },
-                description = "LeakCheck breach record for @$clean: $src",
-                dataClasses = deepPublicRecords.piiSummary.exposedFields.ifEmpty { listOf("Username", "Credentials") },
-                verified = true
-            )
-            findings += SourcedFinding(category = "Breach", claim = "Username @$clean exposed in $src", sourceName = "LeakCheck Public API", confidence = ConfidenceLevel.HIGH)
-        }
-        deepPublicRecords.piiSummary.stealerUsernameHits.forEach { sh ->
-            breaches += BreachDetail(
-                name = "HudsonRock Infostealer Log",
-                description = sh,
-                dataClasses = listOf("Username", "Saved Credentials", "System Telemetry"),
-                verified = true
-            )
-            findings += SourcedFinding(category = "Breach", claim = sh, sourceName = "HudsonRock Username Cavalier", confidence = ConfidenceLevel.HIGH)
-        }
-        val validFilings = deepPublicRecords.filings.filter { filing ->
-            val isCorporate = filing.category.contains("Corporate", ignoreCase = true) ||
-                filing.category.contains("Companies House", ignoreCase = true)
-            if (!isCorporate) {
-                true
-            } else if (verifiedPersonName == null) {
-                false
-            } else {
-                val combinedFiling = "${filing.title} ${filing.detail}".lowercase()
-                verifiedPersonName.lowercase().split(Regex("""\s+""")).all { token ->
-                    combinedFiling.contains(token)
-                }
+        val linkedEmailBreachDef = async {
+            discoveredEmails.distinct().take(2).mapNotNull { emailHit ->
+                val br = runCatchingCancellable { EmailScanner.check(emailHit) }.getOrNull() ?: return@mapNotNull null
+                emailHit to br
             }
         }
 
-        validFilings.forEach { filing ->
-            publicRecords += AttributedValue("[${filing.category}] ${filing.title} — ${filing.detail}", filing.url)
-            filing.addressOrLocation?.let { addr -> locations += AttributedValue(addr, filing.category) }
-            findings += SourcedFinding(
-                category = "Public Record",
-                claim = "${filing.title}: ${filing.detail}",
-                sourceName = filing.category,
-                sourceUrl = filing.url,
-                confidence = ConfidenceLevel.HIGH
-            )
-        }
-        deepPublicRecords.aliasCorrelations.forEach { corr ->
-            findings += SourcedFinding(
-                category = "Identity",
-                claim = "Alias Correlation (@${corr.handleA} ↔ @${corr.handleB}): ${corr.reason} (${corr.confidenceScore}% match)",
-                sourceName = "Alias Graph Engine",
-                confidence = ConfidenceLevel.HIGH
-            )
-        }
-        deepPublicRecords.associates.forEach { assoc ->
-            names += assoc
-            findings += SourcedFinding(category = "Identity", claim = "Associated Officer / Entity: ${assoc.value}", sourceName = assoc.source, confidence = ConfidenceLevel.MEDIUM)
+        val deepPublicRecords = deepRecordsDef.await()
+        progress.complete(5, "Public records answered")
+        deepPublicRecords?.let { records ->
+            if (records.piiSummary.exposedFields.isNotEmpty()) {
+                val piiClaim = "Exposed PII Classes for @$clean: ${records.piiSummary.exposedFields.joinToString(", ")}"
+                publicRecords += AttributedValue(piiClaim, "LeakCheck Public API")
+                findings += SourcedFinding(category = "Breach", claim = piiClaim, sourceName = "LeakCheck Public API", confidence = ConfidenceLevel.HIGH)
+            }
+            records.piiSummary.leakCheckSources.forEach { src ->
+                breaches += BreachDetail(
+                    name = src.substringBefore(" (").trim(),
+                    breachDate = src.substringAfter("(", "").removeSuffix(")").takeIf { it.isNotBlank() },
+                    description = "LeakCheck breach record for @$clean: $src",
+                    dataClasses = records.piiSummary.exposedFields.ifEmpty { listOf("Username", "Credentials") },
+                    verified = true
+                )
+                findings += SourcedFinding(category = "Breach", claim = "Username @$clean exposed in $src", sourceName = "LeakCheck Public API", confidence = ConfidenceLevel.HIGH)
+            }
+            records.piiSummary.stealerUsernameHits.forEach { sh ->
+                breaches += BreachDetail(
+                    name = "HudsonRock Infostealer Log",
+                    description = sh,
+                    dataClasses = listOf("Username", "Saved Credentials", "System Telemetry"),
+                    verified = true
+                )
+                findings += SourcedFinding(category = "Breach", claim = sh, sourceName = "HudsonRock Username Cavalier", confidence = ConfidenceLevel.HIGH)
+            }
+            val validFilings = records.filings.filter { filing ->
+                val isCorporate = filing.category.contains("Corporate", ignoreCase = true) ||
+                    filing.category.contains("Companies House", ignoreCase = true)
+                if (!isCorporate) {
+                    true
+                } else if (verifiedPersonName == null) {
+                    false
+                } else {
+                    val combinedFiling = "${filing.title} ${filing.detail}".lowercase()
+                    verifiedPersonName.lowercase().split(Regex("""\s+""")).all { token ->
+                        combinedFiling.contains(token)
+                    }
+                }
+            }
+
+            validFilings.forEach { filing ->
+                publicRecords += AttributedValue("[${filing.category}] ${filing.title} — ${filing.detail}", filing.url)
+                filing.addressOrLocation?.let { addr -> locations += AttributedValue(addr, filing.category) }
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = "${filing.title}: ${filing.detail}",
+                    sourceName = filing.category,
+                    sourceUrl = filing.url,
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            records.aliasCorrelations.forEach { corr ->
+                findings += SourcedFinding(
+                    category = "Identity",
+                    claim = "Alias Correlation (@${corr.handleA} ↔ @${corr.handleB}): ${corr.reason} (${corr.confidenceScore}% match)",
+                    sourceName = "Alias Graph Engine",
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            records.associates.forEach { assoc ->
+                names += assoc
+                findings += SourcedFinding(category = "Identity", claim = "Associated Officer / Entity: ${assoc.value}", sourceName = assoc.source, confidence = ConfidenceLevel.MEDIUM)
+            }
         }
 
         // Cross-pivot: If an email was discovered for this username, check full email breaches
-        discoveredEmails.distinct().take(2).forEach { emailHit ->
-            val br = runCatching { EmailScanner.check(emailHit) }.getOrNull()
-            if (br != null) {
-                breaches.addAll(synthesizeBreachDetails(br))
-                br.breachNames.forEach { bName ->
-                    findings += SourcedFinding(category = "Breach", claim = "Breach via linked email ($emailHit): $bName", sourceName = "Breach Intelligence", confidence = ConfidenceLevel.HIGH)
-                }
+        linkedEmailBreachDef.await().forEach { (emailHit, br) ->
+            breaches.addAll(synthesizeBreachDetails(br))
+            br.breachNames.forEach { bName ->
+                findings += SourcedFinding(category = "Breach", claim = "Breach via linked email ($emailHit): $bName", sourceName = "Breach Intelligence", confidence = ConfidenceLevel.HIGH)
             }
         }
         progress.complete(6, "Linked email breach checks answered")
@@ -1361,7 +1517,7 @@ object OsintPilotEngine {
 
         val query = "\"$name\" ${context.locationHint.orEmpty()}".trim()
         val webDef = async {
-            runCatching {
+            runCatchingCancellable {
                 OpenWebOsintScraper.scrapeAll(
                     listOf(
                         query,
@@ -1371,7 +1527,7 @@ object OsintPilotEngine {
             }.getOrNull()
         }
         val ghUsersDef = async {
-            runCatching { GitHubOsint.searchUsers(name, limit = 5) }.getOrDefault(emptyList())
+            runCatchingCancellable { GitHubOsint.searchUsers(name, limit = 5) }.getOrDefault(emptyList())
         }
 
         // Run Real-Time Public Records (UK Companies House, Official Gazette, UK National Archives Case Law, GLEIF)
@@ -1444,7 +1600,7 @@ object OsintPilotEngine {
 
         // If web or public records uncovered an email address for this person, check breaches automatically
         discoveredEmails.distinct().take(2).forEach { emailHit ->
-            val br = runCatching { EmailScanner.check(emailHit) }.getOrNull()
+            val br = runCatchingCancellable { EmailScanner.check(emailHit) }.getOrNull()
             if (br != null) {
                 breaches.addAll(synthesizeBreachDetails(br))
                 br.breachNames.forEach { bName ->
@@ -1575,7 +1731,7 @@ object OsintPilotEngine {
     }
 
     private fun hostOf(url: String): String =
-        runCatching { java.net.URI(url).host?.removePrefix("www.") }.getOrNull() ?: "Web Source"
+        runCatchingCancellable { java.net.URI(url).host?.removePrefix("www.") }.getOrNull() ?: "Web Source"
 
     private fun mergeWorkstationMessaging(
         fastApi: FastApiPhoneResult?,
@@ -1588,14 +1744,17 @@ object OsintPilotEngine {
     ) {
         val digits = e164.removePrefix("+")
         val phoneLink = "tg://resolve?phone=$digits"
+        val existingTgIndex = messaging.indexOfFirst { it.platform.equals("Telegram", ignoreCase = true) }
 
         if (fastApi == null || !fastApi.serverReachable) {
-            messaging += MessagingAppLinkage(
-                platform = "Telegram",
-                status = "MTProto check unavailable — Workstation FastAPI bridge unreachable",
-                checkUrl = phoneLink,
-                verifiedPresence = false
-            )
+            if (existingTgIndex < 0) {
+                messaging += MessagingAppLinkage(
+                    platform = "Telegram",
+                    status = "MTProto check unavailable — Workstation FastAPI bridge unreachable",
+                    checkUrl = phoneLink,
+                    verifiedPresence = false
+                )
+            }
             findings += SourcedFinding(
                 category = "Registration",
                 claim = "Telegram MTProto check could not run because the Workstation FastAPI bridge was unreachable",
@@ -1606,12 +1765,13 @@ object OsintPilotEngine {
         }
 
         if (!fastApi.tgRegistered) {
-            messaging += MessagingAppLinkage(
+            val notLinked = MessagingAppLinkage(
                 platform = "Telegram",
                 status = "No account linked to this number (MTProto contact check)",
                 checkUrl = phoneLink,
                 verifiedPresence = false
             )
+            if (existingTgIndex >= 0) messaging[existingTgIndex] = notLinked else messaging += notLinked
             findings += SourcedFinding(
                 category = "Registration",
                 claim = "Telegram: no registered account linked to $e164",
@@ -1648,7 +1808,7 @@ object OsintPilotEngine {
                 else -> phoneLink
             }
 
-            messaging += MessagingAppLinkage(
+            val verifiedTg = MessagingAppLinkage(
                 platform = "Telegram",
                 status = "Verified via MTProto Contact Sync",
                 displayName = details.ifBlank { "Registered Telegram User" },
@@ -1657,6 +1817,7 @@ object OsintPilotEngine {
                 verifiedPresence = true,
                 avatarBase64 = fastApi.tgPhotoBase64
             )
+            if (existingTgIndex >= 0) messaging[existingTgIndex] = verifiedTg else messaging += verifiedTg
 
             accounts += PhoneAccountHit(
                 platform = fastApi.tgUsername?.let { "Telegram (@$it)" } ?: "Telegram",
@@ -1953,12 +2114,14 @@ object OsintAiSynthesizer {
     private val LOCAL_GEMINI_API_KEY = BuildConfig.GEMINI_API_KEY
     private const val WORKSTATION_AI_URL = "http://192.168.1.190:8099/api/v1/pilot-ai-synthesis"
 
-    fun enrichReportWithAi(report: PilotInvestigationReport): PilotInvestigationReport {
-        val (summary, risk) = requestAiSummary(report) ?: buildLocalFallbackSummary(report)
+    suspend fun enrichReportWithAi(report: PilotInvestigationReport): PilotInvestigationReport {
+        val (summary, risk) = withTimeoutOrNull(12_000L) {
+            withContext(Dispatchers.IO) { requestAiSummary(report) }
+        } ?: buildLocalFallbackSummary(report)
 
         val aiAgentStatus = PilotAgentStatus(
             agentId = "agent_ai",
-            agentName = "Gemini AI Analyst",
+            agentName = "AI Analyst",
             question = "What is the overall intelligence verdict?",
             statusText = summary,
             countBadge = "AI: $risk",
@@ -1971,7 +2134,7 @@ object OsintAiSynthesizer {
             category = "AI Synthesis",
             claim = "[$risk EXPOSURE] $summary",
             sourceName = "OSINT Pilot AI Analyst",
-            confidence = ConfidenceLevel.HIGH
+            confidence = ConfidenceLevel.MEDIUM
         )
 
         return report.copy(
@@ -2004,7 +2167,7 @@ object OsintAiSynthesizer {
 
         // 1. Try direct Gemini API if LOCAL_GEMINI_API_KEY is set
         if (LOCAL_GEMINI_API_KEY.isNotBlank()) {
-            runCatching {
+            runCatchingCancellable {
                 val prompt = "You are an OSINT analyst. Write a concise 2-to-3 sentence intelligence summary of this target " +
                     "based strictly on the verified findings below, then state a risk/exposure level (LOW, MEDIUM, or HIGH).\n" +
                     "Target: ${report.target} (${report.detectedType})\n" +
@@ -2022,42 +2185,47 @@ object OsintAiSynthesizer {
                     ))
                 }.toString()
 
-                val url = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$LOCAL_GEMINI_API_KEY")
+                val url = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
                 val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 7000
-                    readTimeout = 7000
+                    connectTimeout = 5000
+                    readTimeout = 5000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("x-goog-api-key", LOCAL_GEMINI_API_KEY)
                 }
-                conn.outputStream.use { it.write(bodyJson.toByteArray()) }
-                val code = conn.responseCode
-                if (code == 200) {
-                    val respText = conn.inputStream.bufferedReader().readText()
-                    val json = org.json.JSONObject(respText)
-                    val text = json.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text", "")
-                        ?.trim()
-                        .orEmpty()
-                    if (text.isNotBlank()) {
-                        val upper = text.uppercase()
-                        val risk = if ("HIGH" in upper) "HIGH" else if ("MEDIUM" in upper) "MEDIUM" else "LOW"
-                        android.util.Log.d("OsintAiSynthesizer", "Gemini 1.5 Flash synthesis succeeded (risk=$risk)")
-                        return text to risk
+                try {
+                    conn.outputStream.use { it.write(bodyJson.toByteArray()) }
+                    val code = conn.responseCode
+                    if (code == 200) {
+                        val respText = conn.inputStream.bufferedReader().readText()
+                        val json = org.json.JSONObject(respText)
+                        val text = json.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?.optJSONObject(0)
+                            ?.optString("text", "")
+                            ?.trim()
+                            .orEmpty()
+                        if (text.isNotBlank()) {
+                            val upper = text.uppercase()
+                            val risk = if ("HIGH" in upper) "HIGH" else if ("MEDIUM" in upper) "MEDIUM" else "LOW"
+                            android.util.Log.d("OsintAiSynthesizer", "Gemini synthesis succeeded (risk=$risk)")
+                            return text to risk
+                        }
+                    } else {
+                        val errText = conn.errorStream?.bufferedReader()?.readText() ?: ""
+                        android.util.Log.w("OsintAiSynthesizer", "Gemini API HTTP $code: $errText")
                     }
-                } else {
-                    val errText = conn.errorStream?.bufferedReader()?.readText() ?: ""
-                    android.util.Log.w("OsintAiSynthesizer", "Gemini API HTTP $code: $errText")
+                } finally {
+                    conn.disconnect()
                 }
             }
         }
 
         // 2. Otherwise query the Linux Mint Workstation Bridge (192.168.1.190:8099)
-        return runCatching {
+        return runCatchingCancellable {
             val payload = org.json.JSONObject().apply {
                 put("target", report.target)
                 put("target_type", report.detectedType.name)
@@ -2073,22 +2241,26 @@ object OsintAiSynthesizer {
             val url = java.net.URL(WORKSTATION_AI_URL)
             val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 5000
-                readTimeout = 8000
+                connectTimeout = 4000
+                readTimeout = 6000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
-            conn.outputStream.use { it.write(payload.toByteArray()) }
-            if (conn.responseCode == 200) {
-                val respText = conn.inputStream.bufferedReader().readText()
-                val json = org.json.JSONObject(respText)
-                if (json.optBoolean("enabled", false)) {
-                    val summary = json.optString("summary", "").trim()
-                    val risk = json.optString("risk_level", "LOW").trim()
-                    if (summary.isNotBlank()) return summary to risk
+            try {
+                conn.outputStream.use { it.write(payload.toByteArray()) }
+                if (conn.responseCode == 200) {
+                    val respText = conn.inputStream.bufferedReader().readText()
+                    val json = org.json.JSONObject(respText)
+                    if (json.optBoolean("enabled", false)) {
+                        val summary = json.optString("summary", "").trim()
+                        val risk = json.optString("risk_level", "LOW").trim()
+                        if (summary.isNotBlank()) return summary to risk
+                    }
                 }
+                null
+            } finally {
+                conn.disconnect()
             }
-            null
         }.getOrNull()
     }
 }

@@ -53,7 +53,7 @@ class DatasetCache(private val dir: File?) {
     companion object {
         const val TTL_MS = 7L * 24 * 60 * 60 * 1000
 
-        /** Stable file name for a URL; the two `wmn-data.json` copies share a file name but not a URL. */
+        /** Stable file name for a URL, so each dataset URL keeps its own cached copy. */
         fun keyFor(url: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(url.toByteArray(Charsets.UTF_8))

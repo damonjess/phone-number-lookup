@@ -136,7 +136,9 @@ fun OsintPilotScreen(
                     keyboard?.hide()
                     viewModel.launchInvestigation()
                 },
-                onClear = viewModel::clear
+                hasReport = uiState.report != null,
+                onClearInput = { viewModel.onTargetInputChanged("") },
+                onClearAll = viewModel::clear
             )
         }
 
@@ -163,6 +165,12 @@ fun OsintPilotScreen(
                     onExportPdf = { viewModel.exportPdf(context) },
                     onShareMarkdown = { viewModel.shareMarkdown(context) }
                 )
+            }
+
+            if (!report.aiSummary.isNullOrBlank()) {
+                item {
+                    PilotAiSummaryCard(summary = report.aiSummary, riskLevel = report.aiRiskLevel)
+                }
             }
 
             item {
@@ -330,7 +338,7 @@ private fun PilotHeader() {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Six specialized AI agents work in parallel across 30+ intelligence sources to deliver complete, sourced dossiers.",
+            text = "Six specialist agents and an AI analyst work in parallel across 30+ intelligence sources to deliver complete, sourced dossiers.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -355,7 +363,9 @@ private fun PilotTargetInputCard(
     onAliasesChange: (String) -> Unit,
     onToggleContext: () -> Unit,
     onLaunch: () -> Unit,
-    onClear: () -> Unit
+    hasReport: Boolean,
+    onClearInput: () -> Unit,
+    onClearAll: () -> Unit
 ) {
     SectionCard(
         title = "INVESTIGATION TARGET",
@@ -371,8 +381,8 @@ private fun PilotTargetInputCard(
             singleLine = true,
             trailingIcon = {
                 if (input.isNotBlank()) {
-                    IconButton(onClick = onClear) {
-                        Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                    IconButton(onClick = onClearInput) {
+                        Icon(Icons.Filled.Clear, contentDescription = "Clear target")
                     }
                 }
             },
@@ -488,6 +498,17 @@ private fun PilotTargetInputCard(
                 Text("LAUNCH PILOT INVESTIGATION")
             }
         }
+
+        if (hasReport || input.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onClearAll,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Text("Clear report & inputs", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 
@@ -567,7 +588,7 @@ private fun PilotReportOverviewCard(
                 color = MaterialTheme.colorScheme.primary
             )
             Text(
-                text = "${report.findings.size} total findings verified & source-linked across 6 specialized agents.",
+                text = "${report.findings.size} total findings verified & source-linked across 6 specialist agents and an AI analyst.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -607,13 +628,47 @@ private fun PilotReportOverviewCard(
 }
 
 @Composable
+private fun PilotAiSummaryCard(summary: String, riskLevel: String?) {
+    val tone = when (riskLevel?.uppercase()) {
+        "HIGH" -> Tone.DANGER
+        "MEDIUM" -> Tone.WARNING
+        else -> Tone.ACCENT
+    }
+    SectionCard(
+        title = "AI SYNTHESIS",
+        subtitle = "Overall intelligence verdict from the AI analyst",
+        tone = tone
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Exposure / risk level",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Pill("RISK: ${riskLevel ?: "INFO"}", tone = tone)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = summary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            softWrap = true
+        )
+    }
+}
+
+@Composable
 private fun PilotAgentsFeedCard(
     agents: List<PilotAgentStatus>,
     isRunning: Boolean
 ) {
     SectionCard(
         title = "AI AGENT WORKFLOW & DISCOVERY FEED",
-        subtitle = "Six autonomous agents working in parallel",
+        subtitle = "Six specialist agents and an AI analyst",
         tone = Tone.ACCENT
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

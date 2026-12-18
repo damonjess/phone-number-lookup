@@ -37,7 +37,7 @@ The project still needs Android Studio with Android SDK 37 to create an APK. No 
 ## Native PhoneInfoga and GitHub-tool integration
 
 - Added a native PhoneInfoga-compatible local scanner section.
-- Added an optional in-app Numverify/apilayer request for carrier and line-type data; the API key is entered into a masked field and is not hard-coded.
+- Removed the optional Numverify/apilayer lookup because it needs a paid API key; the app no longer asks for any API key for phone lookups.
 - The existing native username scanner uses the merged WhatsMyName, Sherlock, and Tookie datasets.
 - The existing native email scanner uses Blackbird-style registration probes plus the XposedOrNot breach API.
 - GitHub OSINT remains a direct GitHub REST API integration.

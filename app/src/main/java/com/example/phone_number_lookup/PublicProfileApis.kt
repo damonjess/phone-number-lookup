@@ -39,6 +39,7 @@ object PublicProfileApis {
             async { roblox(clean) },
             async { codewars(clean) },
             async { aniList(clean) },
+            async { hackerNews(clean) },
             async { wayback(clean) },
         ).awaitAll().filterNotNull()
     }
@@ -627,6 +628,37 @@ object PublicProfileApis {
             ).copy(confidence = "Medium (archive record)")
         }.getOrNull()
     }
+
+    private fun hackerNews(handle: String): UsernameHit? {
+        val response = ScanHttp.get(
+            "https://hacker-news.firebaseio.com/v0/user/${ScanHttp.encode(handle)}.json",
+            timeoutMs = 8_000,
+            headers = mapOf("Accept" to "application/json")
+        )
+        if (!response.isOk || response.body.isBlank()) return null
+        return parseHackerNewsUser(handle, response.body)
+    }
+
+    /** Hacker News answers with the user object, or the text `null` when no account has that name. */
+    internal fun parseHackerNewsUser(handle: String, body: String): UsernameHit? = runCatching {
+        val root = JSONObject(body)
+        val id = root.optCleanString("id") ?: return@runCatching null
+        if (!id.equals(handle.trim(), ignoreCase = true)) return@runCatching null
+        val facts = buildList {
+            root.optLong("created", 0L).takeIf { it > 0 }?.let { add("joined ${dateOf(it)}") }
+            root.optInt("karma", 0).takeIf { it > 0 }?.let { add("$it karma") }
+            root.optCleanString("about")?.replace(Regex("<[^>]+>"), " ")
+                ?.replace(Regex("\\s+"), " ")?.trim()?.take(100)
+                ?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+        hit(
+            site = "Hacker News",
+            category = "community",
+            url = "https://news.ycombinator.com/user?id=$id",
+            handle = id,
+            evidence = facts.joinToString(" · ").ifBlank { "Profile returned by Hacker News API" },
+        )
+    }.getOrNull()
 
     private fun dateOf(epochSeconds: Long): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
