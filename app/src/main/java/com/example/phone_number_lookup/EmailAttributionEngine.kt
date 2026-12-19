@@ -189,7 +189,7 @@ object EmailAttributionEngine {
             links += AttributedProfileLink(pgp.email, "OpenPGP Key", pgp.profileUrl)
             timeline += TimelineEvent("Public Key Verified", "OpenPGP Key Found", "OpenPGP Keyserver")
         }
-        runCatching { pgpKeysDef.await() }.getOrNull()?.forEach { record ->
+        runCatchingCancellable { pgpKeysDef.await() }.getOrNull()?.forEach { record ->
             record.createdDate?.let { timeline += TimelineEvent(it, "PGP Key Created", record.source) }
             record.uids.forEach { uid ->
                 extractNameFromPgpUid(uid)?.let { name ->
@@ -244,7 +244,7 @@ object EmailAttributionEngine {
             rdap.addresses.forEach { a -> locations += AttributedValue(a, "RDAP Domain Registry") }
         }
 
-        val webReport = runCatching { webSearchDef.await() }.getOrNull()
+        val webReport = runCatchingCancellable { webSearchDef.await() }.getOrNull()
         if (webReport != null) {
             phones += webReport.extractedPhones
             locations += webReport.extractedLocations
@@ -288,7 +288,7 @@ object EmailAttributionEngine {
             .take(3)
 
         val discoveredRealNames = names.mapNotNull { sanitizePersonName(it.value) }.distinct()
-        val socialHits = runCatching {
+        val socialHits = runCatchingCancellable {
             SocialMediaEmailScraper.scanForEmail(
                 email = clean,
                 exactHandles = pivotHandles,
@@ -313,7 +313,7 @@ object EmailAttributionEngine {
 
         // STAGE 2: Single coordinated call to GoogleMetadataExtractor.extract (which internally coordinates WebView harvesting)
         val discoveredLocations = locations.map { it.value }.distinct()
-        val google = runCatching {
+        val google = runCatchingCancellable {
             GoogleMetadataExtractor.extract(
                 email = clean,
                 hintNames = discoveredRealNames,
@@ -482,7 +482,7 @@ object EmailAttributionEngine {
         val url = "https://registry.npmjs.org/-/v1/search?text=${ScanHttp.encode(email)}&size=5"
         val resp = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
-        return runCatching {
+        return runCatchingCancellable {
                         val objects = JSONObject(resp.body).optJSONArray("objects") ?: return emptyList()
             val hits = mutableListOf<NpmEmailHit>()
             for (i in 0 until objects.length()) {
@@ -521,7 +521,7 @@ object EmailAttributionEngine {
 
         val resp = ScanHttp.get("https://ipwho.is/$candidateIp", timeoutMs = 6_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val json = JSONObject(resp.body)
             if (!json.optBoolean("success", false)) return null
             val country = json.optString("country").takeIf { it.isNotBlank() } ?: return null
@@ -612,7 +612,7 @@ object EmailAttributionEngine {
     }
 
     internal fun parseMicrosoftCredentialTypePhones(body: String): List<AttributedValue> {
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(body)
             val creds = root.optJSONObject("Credentials") ?: return emptyList()
             val proofs = creds.optJSONArray("OtcLoginEligibleProofs") ?: return emptyList()
@@ -688,7 +688,7 @@ object EmailAttributionEngine {
     }
 
     internal fun parseAdobeChallengesPhones(body: String): List<AttributedValue> {
-        return runCatching {
+        return runCatchingCancellable {
             val json = JSONObject(body)
             if (json.has("errorCode")) return emptyList()
             val out = mutableListOf<AttributedValue>()
@@ -729,7 +729,7 @@ object EmailAttributionEngine {
             headers = reqHeaders
         )
         if (resp.isOk && resp.body.isNotBlank()) {
-            runCatching {
+            runCatchingCancellable {
                 val json = JSONObject(resp.body)
                 val phone = json.optString("obfuscated_phone").takeIf { it.isNotBlank() && it != "null" }
                     ?: json.optJSONObject("user")?.optString("obfuscated_phone")?.takeIf { it.isNotBlank() && it != "null" }
@@ -771,7 +771,7 @@ object EmailAttributionEngine {
                 headers = GITHUB_HEADERS
             )
             if (commitResp.isOk && commitResp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val items = JSONObject(commitResp.body).optJSONArray("items")
                     if (items != null && items.length() > 0) {
                         for (i in 0 until items.length()) {
@@ -815,7 +815,7 @@ object EmailAttributionEngine {
                 headers = GITHUB_HEADERS
             )
             if (userSearch.isOk && userSearch.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val items = JSONObject(userSearch.body).optJSONArray("items")
                     if (items != null && items.length() > 0) {
                         login = items.optJSONObject(0)?.optString("login")?.takeIf { it.isNotBlank() }
@@ -827,7 +827,7 @@ object EmailAttributionEngine {
         // Fallback when api.github.com is rate-limited (HTTP 403): search web engines for "$email" site:github.com
         if (login == null) {
             val dork = "\"$email\" site:github.com"
-            val webHits = runCatching { OpenWebOsintScraper.scrapeBraveHtml(dork) + OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList())
+            val webHits = runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(dork) + OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList())
             for (hit in webHits) {
                 val m = Regex("""github\.com/([A-Za-z0-9-]+)""").find(hit.url)
                 val candidate = m?.groupValues?.get(1)
@@ -847,7 +847,7 @@ object EmailAttributionEngine {
             headers = GITHUB_HEADERS
         )
         if (eventsResp.isOk && eventsResp.body.isNotBlank()) {
-            runCatching {
+            runCatchingCancellable {
                 val evArr = JSONArray(eventsResp.body)
                 val evDate = evArr.optJSONObject(0)?.optString("created_at")?.substringBefore('T')?.takeIf { it.isNotBlank() }
                 if (evDate != null && (latestEventDate == null || evDate > latestEventDate!!)) {
@@ -876,7 +876,7 @@ object EmailAttributionEngine {
             return htmlFallback
         }
 
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(profileResp.body)
             val rawProfileName = root.optString("name").takeIf { it.isNotBlank() && it != "null" }
             val bestName = when {
@@ -971,7 +971,7 @@ object EmailAttributionEngine {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val users = JSONObject(resp.body).optJSONArray("users") ?: return null
             val u = users.optJSONObject(0) ?: return null
             val username = u.optString("username").takeIf { it.isNotBlank() && it != "null" }
@@ -1004,7 +1004,7 @@ object EmailAttributionEngine {
         val md5 = OsintDatasets.transformAccount(email, AccountMode.HASH_MD5)
         val resp = ScanHttp.get("https://en.gravatar.com/$md5.json", timeoutMs = 8_000)
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val entry = JSONObject(resp.body).optJSONArray("entry")?.optJSONObject(0) ?: return null
             val formattedName = entry.optJSONObject("name")?.optCleanString("formatted")
             val displayName = formattedName ?: entry.optCleanString("displayName")
@@ -1099,7 +1099,7 @@ object EmailAttributionEngine {
     }
 
     internal fun parseRdapContacts(body: String): RdapContactInfo? {
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(body)
             val entities = root.optJSONArray("entities") ?: return null
             val names = mutableListOf<String>()
@@ -1366,9 +1366,9 @@ object EmailAttributionEngine {
             headers = GITHUB_HEADERS
         )
         if (github.isOk && github.body.isNotBlank()) {
-            runCatching {
+            runCatchingCancellable {
                 val root = JSONObject(github.body)
-                val login = root.optString("login").takeIf { it.isNotBlank() } ?: return@runCatching
+                val login = root.optString("login").takeIf { it.isNotBlank() } ?: return@runCatchingCancellable
                 profiles += HandleProfile(
                     platform = "GitHub",
                     username = login,
@@ -1406,7 +1406,7 @@ object EmailAttributionEngine {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val stealers = JSONObject(resp.body).optJSONArray("stealers") ?: return null
             if (stealers.length() == 0) return null
 
@@ -1460,7 +1460,7 @@ object EmailAttributionEngine {
         val url = "https://keybase.io/_/api/1.0/user/lookup.json?$query"
         val resp = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val them = root.optJSONArray("them") ?: return null
             if (them.length() == 0) return null
@@ -1670,7 +1670,7 @@ object EmailAttributionEngine {
         val isoFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
         val outFmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.US)
 
-        fun formatHuman(iso: String): String = runCatching {
+        fun formatHuman(iso: String): String = runCatchingCancellable {
             val parsed = isoFmt.parse(iso)
             if (parsed != null) outFmt.format(parsed) else iso
         }.getOrDefault(iso)
@@ -1702,7 +1702,7 @@ object EmailAttributionEngine {
         if (allIsoDates.isEmpty()) return null to null
 
         fun toDisplay(iso: String): String =
-            runCatching {
+            runCatchingCancellable {
                 val d = isoFormat.parse(iso)
                 if (d != null) displayFormat.format(d) else iso
             }.getOrDefault(iso)

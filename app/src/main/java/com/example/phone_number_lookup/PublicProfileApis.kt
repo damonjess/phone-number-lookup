@@ -69,7 +69,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/vnd.github+json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val login = root.optString("login").takeIf { it.isNotBlank() } ?: return null
             val facts = buildList {
@@ -97,7 +97,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        val users = runCatching { JSONArray(response.body) }.getOrNull() ?: return null
+        val users = runCatchingCancellable { JSONArray(response.body) }.getOrNull() ?: return null
         if (users.length() == 0) return null
         val user = users.optJSONObject(0) ?: return null
         val username = user.optString("username").takeIf { it.isNotBlank() } ?: return null
@@ -150,7 +150,7 @@ object PublicProfileApis {
                 if (followingCount > 0) add("$followingCount following")
             }
         }
-        return runCatching {
+        return runCatchingCancellable {
             hit(
                 site = "GitLab",
                 category = "developer",
@@ -168,7 +168,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             val facts = buildList {
@@ -193,7 +193,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             val facts = buildList {
@@ -220,7 +220,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        val items = runCatching { JSONObject(response.body).optJSONArray("items") }.getOrNull() ?: return null
+        val items = runCatchingCancellable { JSONObject(response.body).optJSONArray("items") }.getOrNull() ?: return null
         for (i in 0 until items.length()) {
             val user = items.optJSONObject(i) ?: continue
             val display = user.optString("display_name").takeIf { it.isNotBlank() } ?: continue
@@ -270,7 +270,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             val facts = buildList {
@@ -296,7 +296,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val user = root.optString("user").takeIf { it.isNotBlank() } ?: handle
             val fullname = root.optString("fullname").takeIf { it.isNotBlank() && it != "null" }
@@ -326,7 +326,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: handle
             val name = root.optString("name").takeIf { it.isNotBlank() }
@@ -354,7 +354,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val user = JSONObject(response.body).optJSONObject("user") ?: return null
             val login = user.optString("login").takeIf { it.isNotBlank() } ?: return null
             val name = user.optString("name").takeIf { it.isNotBlank() && it != "null" }
@@ -382,7 +382,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val status = root.optString("status")
             if (status != "success" && !root.optBoolean("success", false)) return null
@@ -415,7 +415,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        val root = runCatching { JSONObject(response.body) }.getOrNull() ?: return null
+        val root = runCatchingCancellable { JSONObject(response.body) }.getOrNull() ?: return null
         val resolved = root.optString("handle").takeIf { it.isNotBlank() } ?: return null
         val did = root.optString("did")
 
@@ -469,7 +469,7 @@ object PublicProfileApis {
             }
             add("default @$actor handle")
         }
-        return runCatching {
+        return runCatchingCancellable {
             hit(
                 site = "Bluesky",
                 category = "social",
@@ -485,7 +485,7 @@ object PublicProfileApis {
         val response = ScanHttp.get("https://t.me/${ScanHttp.encode(handle)}", timeoutMs = 8_000)
         if (!response.isOk || response.body.isBlank()) return null
         if (!response.body.contains("tgme_page_title")) return null
-        return runCatching {
+        return runCatchingCancellable {
             val stripTags = Regex("<[^>]+>")
             val title = Regex("<div class=\"tgme_page_title\"[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
                 .find(response.body)?.groupValues?.getOrNull(1)
@@ -517,7 +517,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             if (!username.equals(handle, ignoreCase = true)) return null
@@ -546,7 +546,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             if (!username.equals(handle, ignoreCase = true)) return null
@@ -572,7 +572,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             val profile = root.optJSONObject("profile")
@@ -601,7 +601,7 @@ object PublicProfileApis {
         )
         if (!response.isOk || response.body.isBlank()) return null
         if (!Regex("<steamID64>\\d+</steamID64>").containsMatchIn(response.body)) return null
-        return runCatching {
+        return runCatchingCancellable {
             fun tag(name: String): String? = Regex("<$name>([\\s\\S]*?)</$name>")
                 .find(response.body)?.groupValues?.getOrNull(1)
                 ?.removePrefix("<![CDATA[")?.removeSuffix("]]>")
@@ -633,7 +633,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val data = JSONObject(response.body).optJSONArray("data") ?: return null
             val user = (0 until data.length()).mapNotNull { data.optJSONObject(it) }
                 .firstOrNull { it.optString("name").equals(handle, ignoreCase = true) } ?: return null
@@ -660,7 +660,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             val facts = buildList {
@@ -694,7 +694,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val user = JSONObject(response.body).optJSONObject("data")?.optJSONObject("User") ?: return null
             val name = user.optString("name").takeIf { it.isNotBlank() } ?: return null
             if (!name.equals(handle, ignoreCase = true)) return null
@@ -723,7 +723,7 @@ object PublicProfileApis {
             headers = mapOf("Accept" to "application/json")
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val rows = JSONArray(response.body)
             // Row 0 is the column header; every further row is one archived snapshot.
             if (rows.length() <= 1) return null
@@ -753,10 +753,10 @@ object PublicProfileApis {
     }
 
     /** Hacker News answers with the user object, or the text `null` when no account has that name. */
-    internal fun parseHackerNewsUser(handle: String, body: String): UsernameHit? = runCatching {
+    internal fun parseHackerNewsUser(handle: String, body: String): UsernameHit? = runCatchingCancellable {
         val root = JSONObject(body)
-        val id = root.optCleanString("id") ?: return@runCatching null
-        if (!id.equals(handle.trim(), ignoreCase = true)) return@runCatching null
+        val id = root.optCleanString("id") ?: return@runCatchingCancellable null
+        if (!id.equals(handle.trim(), ignoreCase = true)) return@runCatchingCancellable null
         val facts = buildList {
             root.optLong("created", 0L).takeIf { it > 0 }?.let { add("joined ${dateOf(it)}") }
             root.optInt("karma", 0).takeIf { it > 0 }?.let { add("$it karma") }
@@ -785,7 +785,7 @@ object PublicProfileApis {
             maxBodyChars = 250_000
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching { JSONObject(response.body) }.getOrNull()
+        return runCatchingCancellable { JSONObject(response.body) }.getOrNull()
     }
 
     private fun fetchJsonArray(url: String, timeoutMs: Int = 8_000): JSONArray? {
@@ -796,6 +796,6 @@ object PublicProfileApis {
             maxBodyChars = 250_000
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching { JSONArray(response.body) }.getOrNull()
+        return runCatchingCancellable { JSONArray(response.body) }.getOrNull()
     }
 }

@@ -2,13 +2,21 @@ package com.example.phone_number_lookup
 
 import com.example.phone_number_lookup.OsintDatasets.SRC_CURATED
 
+/**
+ * Curated email-registration probes.
+ *
+ * Every probe in this list was live-checked on 2026-12-19 with a known registered address
+ * (FOUND) and a made-up address (NOT_FOUND). See LiveCuratedEmailProbesTest.
+ *
+ * Removed because they answered 404/403 for every address or never showed a positive
+ * answer: Evernote, Strava, Figma, Last.fm, Patreon, Eventbrite, Samsung, Xing,
+ * Codecademy, Letterboxd and Duolingo.
+ */
 object CuratedEmailChecks {
 
     val PROBES: List<SiteProbe> = listOf(
-        anyDo(),
         chessCom(),
         gravatar(),
-        duolingo(),
         wordpress(),
         spotify(),
         github(),
@@ -16,16 +24,6 @@ object CuratedEmailChecks {
         ubuntuPgpKeys(),
         protonMailPks(),
         twitter(),
-        patreon(),
-        letterboxd(),
-        lastFm(),
-        eventbrite(),
-        evernote(),
-        samsung(),
-        xing(),
-        strava(),
-        figma(),
-        codecademy(),
         canva(),
         myFitnessPal(),
         wix(),
@@ -118,23 +116,6 @@ object CuratedEmailChecks {
         missingUrls = emptyList()
     )
 
-    private fun anyDo() = SiteProbe(
-        name = "Any.do",
-        category = "productivity",
-        source = SRC_CURATED,
-        method = "POST",
-        urlTemplate = "https://sm-prod2.any.do/check_email",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.any.do/",
-        headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
-        bodyTemplate = "{\"email\":\"{account}\"}",
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"user_exists\":true", "\"user_exists\": true"),
-        missingCodes = setOf(200),
-        missingStrings = listOf("\"user_exists\":false", "\"user_exists\": false"),
-        missingUrls = emptyList()
-    )
-
     private fun ubuntuPgpKeys() = SiteProbe(
         name = "Ubuntu OpenPGP Server",
         category = "tech",
@@ -179,9 +160,11 @@ object CuratedEmailChecks {
         profileTemplate = "https://www.chess.com/",
         headers = emptyMap(),
         bodyTemplate = null,
-        foundCodes = setOf(200),
+        // A registered address answers HTTP 226 with isEmailAvailable:false;
+        // a free one answers HTTP 200 with isEmailAvailable:true.
+        foundCodes = setOf(200, 226),
         foundStrings = listOf("\"isEmailAvailable\":false"),
-        missingCodes = setOf(417),
+        missingCodes = setOf(200, 417),
         missingStrings = listOf("\"isEmailAvailable\":true"),
         missingUrls = emptyList()
     )
@@ -200,23 +183,6 @@ object CuratedEmailChecks {
         foundStrings = emptyList(),
         missingCodes = setOf(404),
         missingStrings = listOf("User not found"),
-        missingUrls = emptyList()
-    )
-
-    private fun duolingo() = SiteProbe(
-        name = "Duolingo",
-        category = "learning",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.duolingo.com/2017-06-30/users?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.duolingo.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"username\":"),
-        missingCodes = setOf(404),
-        missingStrings = listOf("\"users\":[]"),
         missingUrls = emptyList()
     )
 
@@ -288,40 +254,6 @@ object CuratedEmailChecks {
         missingUrls = emptyList()
     )
 
-    private fun figma() = SiteProbe(
-        name = "Figma",
-        category = "design",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.figma.com/api/users/check_email?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.figma.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true"),
-        missingCodes = setOf(404),
-        missingStrings = listOf("\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun letterboxd() = SiteProbe(
-        name = "Letterboxd",
-        category = "movies",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://letterboxd.com/user/check-email/?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://letterboxd.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true", "\"result\":false"),
-        missingCodes = setOf(404),
-        missingStrings = listOf("\"exists\":false", "\"result\":true"),
-        missingUrls = emptyList()
-    )
-
     private fun twitter() = SiteProbe(
         name = "Twitter / X",
         category = "social",
@@ -338,141 +270,4 @@ object CuratedEmailChecks {
         missingStrings = listOf("\"taken\":false"),
         missingUrls = emptyList()
     )
-
-    private fun patreon() = SiteProbe(
-        name = "Patreon",
-        category = "social",
-        source = SRC_CURATED,
-        method = "POST",
-        urlTemplate = "https://www.patreon.com/api/user/email",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.patreon.com/",
-        headers = mapOf("Content-Type" to "application/json"),
-        bodyTemplate = "{\"email\":\"{account}\"}",
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true"),
-        missingCodes = setOf(200, 404),
-        missingStrings = listOf("\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun lastFm() = SiteProbe(
-        name = "Last.fm",
-        category = "music",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.last.fm/join/check_email?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.last.fm/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true", "\"taken\":true"),
-        missingCodes = setOf(200),
-        missingStrings = listOf("\"exists\":false", "\"taken\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun codecademy() = SiteProbe(
-        name = "Codecademy",
-        category = "learning",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.codecademy.com/api/v1/users/check_email?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.codecademy.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true"),
-        missingCodes = setOf(200, 404),
-        missingStrings = listOf("\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun eventbrite() = SiteProbe(
-        name = "Eventbrite",
-        category = "events",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.eventbrite.com/api/v3/users/check_email/?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.eventbrite.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"is_registered\":true", "\"exists\":true"),
-        missingCodes = setOf(200, 404),
-        missingStrings = listOf("\"is_registered\":false", "\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun evernote() = SiteProbe(
-        name = "Evernote",
-        category = "productivity",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.evernote.com/check_email?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://evernote.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true"),
-        missingCodes = setOf(200),
-        missingStrings = listOf("\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun samsung() = SiteProbe(
-        name = "Samsung",
-        category = "tech",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://account.samsung.com/membership/checkEmailAuth?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://account.samsung.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"result\":\"DUPLICATE\"", "\"exists\":true"),
-        missingCodes = setOf(200),
-        missingStrings = listOf("\"result\":\"SUCCESS\"", "\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun xing() = SiteProbe(
-        name = "Xing",
-        category = "professional",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.xing.com/api/signup/check_email?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.xing.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true"),
-        missingCodes = setOf(200, 404),
-        missingStrings = listOf("\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
-    private fun strava() = SiteProbe(
-        name = "Strava",
-        category = "fitness",
-        source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://www.strava.com/athletes/check_email?email={account}",
-        accountMode = AccountMode.RAW,
-        profileTemplate = "https://www.strava.com/",
-        headers = mapOf("Accept" to "application/json"),
-        bodyTemplate = null,
-        foundCodes = setOf(200),
-        foundStrings = listOf("\"exists\":true"),
-        missingCodes = setOf(200, 404),
-        missingStrings = listOf("\"exists\":false"),
-        missingUrls = emptyList()
-    )
-
 }

@@ -17,7 +17,7 @@ class BlockedSitesServerTest {
         name = kind, category = "social", source = "Test", method = "GET",
         urlTemplate = "$base/$kind/{account}", accountMode = AccountMode.RAW,
         profileTemplate = "$base/$kind/{account}", headers = emptyMap(), bodyTemplate = null,
-        foundCodes = emptySet(), foundStrings = listOf("Profile of"), missingCodes = emptySet(),
+        foundCodes = emptySet(), foundStrings = listOf("Profile of"), missingCodes = setOf(404),
         missingStrings = emptyList(), missingUrls = emptyList(),
     )
 

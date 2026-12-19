@@ -163,13 +163,13 @@ object SearchRepository {
         }
 
         // Fallback 2: Brave Search HTML, Bing HTML & Yahoo UK HTML (bypasses DuckDuckGo bot checks completely)
-        val braveItems = runCatching { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
+        val braveItems = runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
         if (braveItems.isNotEmpty()) return DdgOutcome.Results(braveItems)
 
-        val bingItems = runCatching { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList())
+        val bingItems = runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList())
         if (bingItems.isNotEmpty()) return DdgOutcome.Results(bingItems)
 
-        val yahooItems = runCatching { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList())
+        val yahooItems = runCatchingCancellable { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList())
         if (yahooItems.isNotEmpty()) return DdgOutcome.Results(yahooItems)
 
         // If Brave Search is reachable with HTTP 200 and returned 0 matches, treat as a genuine NoResults

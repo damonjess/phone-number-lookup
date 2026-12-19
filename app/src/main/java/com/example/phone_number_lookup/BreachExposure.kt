@@ -128,7 +128,7 @@ object BreachExposureExtractor {
             val digits = match.value.filter { it.isDigit() }
             if (digits.length !in 10..15) return@mapNotNull null
             val international = if (match.value.trimStart().startsWith("+")) "+$digits" else digits
-            runCatching {
+            runCatchingCancellable {
                 val parsed = util.parse(international, if (international.startsWith("+")) "ZZ" else "GB")
                 if (!util.isPossibleNumber(parsed)) null
                 else util.format(parsed, PhoneNumberUtil.PhoneNumberFormat.E164)

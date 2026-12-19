@@ -54,25 +54,27 @@ data class FastApiPhoneResult(
 object LocalFastApiPhoneBridge {
 
     /**
-     * Linux Mint workstation running phone_osint_server.py.
-     * Local Wi-Fi (this machine): 192.168.1.190
-     * Tailscale: use your workstation's 100.x.y.z address instead, e.g. "http://100.64.0.1:8099".
+     * Workstation running phone_osint_server.py (the optional PC bridge).
      *
-     * Whatever host/port you use here must also be listed in res/xml/network_security_config.xml,
-     * otherwise Android blocks the plaintext HTTP request.
+     * The address and the optional shared secret are stored in [BridgeSettings] and can be
+     * changed from the PC bridge card in the Pilot tab. Plain http:// is accepted only for a PC
+     * on the local network or Tailscale; https:// is recommended for anything else.
      */
-    @Volatile
-    var baseUrl: String = "http://192.168.1.190:8099"
+    var baseUrl: String
+        get() = BridgeSettings.baseUrl
+        set(value) {
+            BridgeSettings.baseUrl = value
+        }
 
     fun queryWorkstation(e164Phone: String, countryCode: String = "GB"): FastApiPhoneResult {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = BridgeSettings.baseUrl.trim().trimEnd('/')
         if (cleanBase.isBlank()) return FastApiPhoneResult(serverReachable = false)
 
         val url = "$cleanBase/api/v1/phone-osint?phone=${ScanHttp.encode(e164Phone)}&country=${ScanHttp.encode(countryCode)}"
         val resp = ScanHttp.get(
             url = url,
             timeoutMs = 15_000, // Increased from 5_500ms so Telethon + Gemini synthesis never times out at 5.5s
-            headers = mapOf("Accept" to "application/json")
+            headers = BridgeSettings.headers() + ("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) {
             return FastApiPhoneResult(
@@ -81,7 +83,7 @@ object LocalFastApiPhoneBridge {
             )
         }
 
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val tg = root.optJSONObject("telegram")
             val tc = root.optJSONObject("truecaller")

@@ -36,7 +36,7 @@ object GreyNoiseCommunity {
         parse(ip, response.body)
     }
 
-    internal fun parse(ip: String, body: String): GreyNoiseSummary? = runCatching {
+    internal fun parse(ip: String, body: String): GreyNoiseSummary? = runCatchingCancellable {
         val root = JSONObject(body)
         val message = optStringOrNull(root, "message")
         if (message != null && message.contains("not found", ignoreCase = true)) return null
@@ -229,7 +229,7 @@ object IanaRdap {
     }
 
     /** Picks the most specific RDAP base URL for [ip] from an IANA bootstrap file. */
-    internal fun rdapBaseFor(ip: String, bootstrapJson: String): String? = runCatching {
+    internal fun rdapBaseFor(ip: String, bootstrapJson: String): String? = runCatchingCancellable {
         val target = ipToBigInt(ip) ?: return null
         val bits = if (':' in ip) 128 else 32
         val services = JSONObject(bootstrapJson).optJSONArray("services") ?: return null
@@ -258,7 +258,7 @@ object IanaRdap {
         bestBase
     }.getOrNull()
 
-    internal fun parse(ip: String, body: String): IpRdapOwner? = runCatching {
+    internal fun parse(ip: String, body: String): IpRdapOwner? = runCatchingCancellable {
         val root = JSONObject(body)
         val orgNames = mutableListOf<String>()
         val emails = mutableListOf<String>()
@@ -331,7 +331,7 @@ object IanaRdap {
         val isV4 = clean.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
         val isV6 = ':' in clean && clean.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
         if (!isV4 && !isV6) return null
-        return runCatching {
+        return runCatchingCancellable {
             val bytes = java.net.InetAddress.getByName(clean).address
             if (isV4 && bytes.size != 4) return null
             BigInteger(1, bytes)

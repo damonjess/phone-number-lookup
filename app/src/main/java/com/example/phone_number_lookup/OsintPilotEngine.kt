@@ -68,7 +68,7 @@ internal fun formatPilotDuration(millis: Long): String {
     }
 }
 
-/** Elapsed label for a completed agent row; the six agents run in parallel. */
+/** Elapsed label for a completed check row; the six checks run in parallel. */
 private fun elapsedLabel(startedAt: Long): String =
     formatPilotDuration(System.currentTimeMillis() - startedAt)
 
@@ -85,27 +85,28 @@ data class PilotInvestigationReport(
     val startedAt: Long = System.currentTimeMillis(),
     val finishedAt: Long? = null,
     val isRunning: Boolean = false,
+    val isCancelled: Boolean = false,
     val agentStatuses: List<PilotAgentStatus> = emptyList(),
-    // Agent 1: Identity Resolution
+    // Check 1: Identity Resolution
     val resolvedNames: List<AttributedValue> = emptyList(),
     val resolvedAliases: List<AttributedValue> = emptyList(),
     val linkedEmails: List<String> = emptyList(),
     val linkedPhones: List<String> = emptyList(),
-    // Agent 2: Digital Footprint & Registrations
+    // Check 2: Digital Footprint & Registrations
     val linkedAccounts: List<PhoneAccountHit> = emptyList(),
-    // Agent 3: Breach Intelligence
+    // Check 3: Breach Intelligence
     val breachRecords: List<BreachDetail> = emptyList(),
     val totalBreachCount: Int = 0,
-    // Agent 4: Public Records & Filings
+    // Check 4: Public Records & Filings
     val publicRecords: List<AttributedValue> = emptyList(),
-    // Agent 5: Location & Telecom Telemetry
+    // Check 5: Location & Telecom Telemetry
     val locations: List<AttributedValue> = emptyList(),
     val telecomCarrier: String? = null,
     val telecomLineType: String? = null,
     val riskVerdict: RiskVerdict? = null,
-    // Agent 6: Media & Visual Recovery
+    // Check 6: Media & Visual Recovery
     val recoveredPhotos: List<PilotMediaPhoto> = emptyList(),
-    // Agent 7: Messaging & Telegram (Workstation FastAPI bridge)
+    // Check 7: Messaging & Telegram (PC bridge)
     val messagingApps: List<MessagingAppLinkage> = emptyList(),
     val telegramPhotoBase64: String? = null,
     // Unified Sourced Findings
@@ -113,6 +114,8 @@ data class PilotInvestigationReport(
     val rawMarkdownReport: String = "",
     val aiSummary: String? = null,
     val aiRiskLevel: String? = null,
+    /** True only when a model (Gemini or the PC bridge) wrote the summary; false for the rule-based fallback. */
+    val aiSummaryIsModelGenerated: Boolean = false,
     // Live progress in thousandths of one step, so a partly finished source counts too.
     val progressDone: Int = 0,
     val progressTotal: Int = 0,
@@ -224,12 +227,12 @@ object OsintPilotEngine {
         val startedAt = System.currentTimeMillis()
 
         val initialAgents = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Analyzing core identity markers & aliases…", isRunning = true),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probing accounts & platform registrations…", isRunning = true),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", "Querying breach catalogues & credential leaks…", isRunning = true),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Scanning comments, reviews, registries & DNS…", isRunning = true),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapping address history, network carrier & telemetry…", isRunning = true),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", "Recovering profile avatars, photos & visual presence…", isRunning = true)
+            PilotAgentStatus("agent_id", "Identity Resolution Check", "Who is this, really?", "Analyzing core identity markers & aliases…", isRunning = true),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Probing accounts & platform registrations…", isRunning = true),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Check", "What has already leaked?", "Querying breach catalogues & credential leaks…", isRunning = true),
+            PilotAgentStatus("agent_records", "Public Records Check", "What do the public records say?", "Scanning comments, reviews, registries & DNS…", isRunning = true),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Check", "Where can they be reached?", "Mapping address history, network carrier & telemetry…", isRunning = true),
+            PilotAgentStatus("agent_media", "Media & Visual Check", "What do they look like?", "Recovering profile avatars, photos & visual presence…", isRunning = true)
         )
 
         val currentReport = PilotInvestigationReport(
@@ -439,15 +442,9 @@ object OsintPilotEngine {
                     confidence = ConfidenceLevel.MEDIUM
                 )
             }
-            u.aiSummary?.takeIf { it.isNotBlank() }?.let { ai ->
-                publicRecords += AttributedValue("Workstation AI Synthesis [${u.aiRiskLevel ?: "INFO"}]: ${ai.take(400)}", "Workstation FastAPI Bridge")
-                findings += SourcedFinding(
-                    category = "AI Synthesis",
-                    claim = "[${u.aiRiskLevel ?: "INFO"}] ${ai.take(400)}",
-                    sourceName = "Workstation FastAPI Bridge",
-                    confidence = ConfidenceLevel.MEDIUM
-                )
-            }
+            // The PC bridge AI summary is commentary, not evidence. It is not added to the
+            // sourced findings or public records; the report summary is added later by
+            // OsintAiSynthesizer and shown in its own card.
             u.fastApiResult?.let { fa ->
                 if (fa.breachChecked) {
                     fa.breaches.forEach { bName ->
@@ -712,12 +709,12 @@ object OsintPilotEngine {
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved names, handles and linked emails from directories, bridge & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed directory registrations, messaging apps, Companies House, web pages & PhoneInfoga", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach exposures via linked email or bridge" else "No linked email or bridge breach exposures detected", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed caller directories, Companies House, open web pages & crawled pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP, HLR & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + 2),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (photos.isNotEmpty()) "Recovered ${photos.size} visual profiles" else "No direct public avatar exposed", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Check", "Who is this, really?", "Resolved names, handles and linked emails from directories, bridge & web pages", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Probed directory registrations, messaging apps, Companies House, web pages & PhoneInfoga", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Check", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach exposures via linked email or bridge" else "No linked email or bridge breach exposures detected", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
+            PilotAgentStatus("agent_records", "Public Records Check", "What do the public records say?", "Analyzed caller directories, Companies House, open web pages & crawled pages", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Check", "Where can they be reached?", "Carrier block, Ofcom allocation, OVH VoIP, HLR & area code mapped", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + 2),
+            PilotAgentStatus("agent_media", "Media & Visual Check", "What do they look like?", if (photos.isNotEmpty()) "Recovered ${photos.size} visual profiles" else "No direct public avatar exposed", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )
 
         val dedupFindings = findings.distinctBy { "${it.category}|${it.claim}|${it.sourceName}|${it.sourceUrl}" }
@@ -940,7 +937,7 @@ object OsintPilotEngine {
         val deepPublicRecords = deepRecordsDef.await()
         progress.complete(12, "Public records answered")
         deepPublicRecords?.let { records ->
-            // 1. Add Exposed PII & Password Storage Patterns to Breach Agent
+            // 1. Add Exposed PII & Password Storage Patterns to the Breach Check
             if (records.piiSummary.exposedFields.isNotEmpty()) {
                 val piiClaim = "Exposed PII Classes across breaches: ${records.piiSummary.exposedFields.joinToString(", ")}"
                 publicRecords += AttributedValue(piiClaim, "LeakCheck & XposedOrNot")
@@ -1500,12 +1497,12 @@ object OsintPilotEngine {
         val dedupPhotos = photos.distinctBy { it.url }
 
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved ${dedupNames.size} name(s), ${dedupAliases.size} username alias(es) & ${phones.distinct().size} phone(s)", countBadge = "${dedupNames.size + dedupAliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupNames.size + dedupAliases.size + phones.distinct().size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Probed email registrations, 300+ username sites & 24+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach & infostealer exposures" else "Zero direct credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = breaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Analyzed Google comments, Maps reviews, Wayback archives, DNS & PGP keys", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapped locations, stealer IP geolocation, timezones & mail routing", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} visual profile avatars" else "No public avatar returned", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupPhotos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Check", "Who is this, really?", "Resolved ${dedupNames.size} name(s), ${dedupAliases.size} username alias(es) & ${phones.distinct().size} phone(s)", countBadge = "${dedupNames.size + dedupAliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupNames.size + dedupAliases.size + phones.distinct().size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Probed email registrations, 300+ username sites & 24+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Check", "What has already leaked?", if (breaches.isNotEmpty()) "Identified ${breaches.size} breach & infostealer exposures" else "Zero direct credential exposures detected", countBadge = "${breaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = breaches.size),
+            PilotAgentStatus("agent_records", "Public Records Check", "What do the public records say?", "Analyzed Google comments, Maps reviews, Wayback archives, DNS & PGP keys", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Check", "Where can they be reached?", "Mapped locations, stealer IP geolocation, timezones & mail routing", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size),
+            PilotAgentStatus("agent_media", "Media & Visual Check", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} visual profile avatars" else "No public avatar returned", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupPhotos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -1887,12 +1884,12 @@ object OsintPilotEngine {
         val dedupPhotos = photos.distinctBy { it.url }
 
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Resolved ${names.distinctBy { it.value.lowercase() }.size} name(s), ${aliases.distinctBy { it.value.lowercase() }.size} alias(es) & ${discoveredEmails.distinct().size} email(s)", countBadge = "${names.distinctBy { it.value.lowercase() }.size} names", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Scanned 300+ platforms & 27+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach & stealer exposures" else "No breach exposures found", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Cross-referenced Companies House, Gazette, Case Law, Wayback & web records", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Mapped profile locations, postcodes & contact signals", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + discoveredPhones.size),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} profile avatars" else "No avatar found", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupPhotos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Check", "Who is this, really?", "Resolved ${names.distinctBy { it.value.lowercase() }.size} name(s), ${aliases.distinctBy { it.value.lowercase() }.size} alias(es) & ${discoveredEmails.distinct().size} email(s)", countBadge = "${names.distinctBy { it.value.lowercase() }.size} names", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size + discoveredEmails.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Scanned 300+ platforms & 27+ deep profile APIs", countBadge = "${dedupAccounts.size} accounts", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Check", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach & stealer exposures" else "No breach exposures found", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
+            PilotAgentStatus("agent_records", "Public Records Check", "What do the public records say?", "Cross-referenced Companies House, Gazette, Case Law, Wayback & web records", countBadge = "${publicRecords.size} records", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Check", "Where can they be reached?", "Mapped profile locations, postcodes & contact signals", countBadge = "${locations.distinctBy { it.value.lowercase() }.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = locations.size + discoveredPhones.size),
+            PilotAgentStatus("agent_media", "Media & Visual Check", "What do they look like?", if (dedupPhotos.isNotEmpty()) "Recovered ${dedupPhotos.size} profile avatars" else "No avatar found", countBadge = "${dedupPhotos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupPhotos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -2096,12 +2093,12 @@ object OsintPilotEngine {
         val dedupLocations = locations.distinctBy { it.value.lowercase() }
 
         val finalStatuses = listOf(
-            PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
-            PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried Companies House, Gazette, Case Law, GLEIF, SEC EDGAR, NPPES, Wikidata, ICIJ Offshore Leaks, sanctions & Interpol", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
-            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size + discoveredPhones.size),
-            PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", "Recovered ${photos.size} profile avatars", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
+            PilotAgentStatus("agent_id", "Identity Resolution Check", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_breach", "Breach Intelligence Check", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
+            PilotAgentStatus("agent_records", "Public Records Check", "What do the public records say?", "Queried Companies House, Gazette, Case Law, GLEIF, SEC EDGAR, NPPES, Wikidata, ICIJ Offshore Leaks, sanctions & Interpol", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_telecom", "Telecom & Telemetry Check", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size + discoveredPhones.size),
+            PilotAgentStatus("agent_media", "Media & Visual Check", "What do they look like?", "Recovered ${photos.size} profile avatars", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )
 
         val finalReport = initialReport.copy(
@@ -2467,15 +2464,15 @@ object OsintPilotEngine {
         findings: List<SourcedFinding>,
         messaging: List<MessagingAppLinkage> = emptyList()
     ): String = buildString {
-        appendLine("# OSINT Pilot — Automated Intelligence Investigation Report")
+        appendLine("# OSINT Pilot — Investigation Report")
         appendLine("**Investigation ID:** #$id")
         appendLine("**Target:** `$target` ($type)")
         appendLine("**Generated:** ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
-        appendLine("**Platform:** OSINT Pilot On-Device Autonomous Engine")
+        appendLine("**Platform:** OSINT Pilot (on-device checks)")
         appendLine()
         appendLine("---")
         appendLine()
-        appendLine("## Agent Status & Investigation Timeline")
+        appendLine("## Specialist Check Status & Timeline")
         agents.forEach { agent ->
             appendLine("- **${agent.agentName}** [${agent.question}]: ${agent.statusText} (${agent.countBadge ?: "Completed"})")
         }
@@ -2502,335 +2499,6 @@ object OsintPilotEngine {
             appendLine()
         }
         appendLine("---")
-        appendLine("*Report certified and compiled by OSINT Pilot*")
+        appendLine("*Report compiled by OSINT Pilot. Findings come from the named sources and are not proof of identity.*")
     }
 }
-
-object OsintProfileValidator {
-
-    private val GENERIC_BOILERPLATE_MARKERS = listOf(
-        "calendly connects and simplifies",
-        "your personal flight logbook",
-        "keeping track on where and how you have flown",
-        "log in to see",
-        "page not found",
-        "sign up for free",
-        "couldn't find this page",
-        "the link you followed may be broken",
-        "error 404",
-        "sorry, the page you were looking for doesn't exist",
-        "try going to duolingo.com",
-        "free adult live webcams"
-    )
-
-    fun canonicalPlatformKey(siteOrTitle: String, url: String?): String {
-        val raw = siteOrTitle
-            .substringBefore(" (@")
-            .substringBefore(" (via ")
-            .substringBefore(" (")
-            .trim()
-            .lowercase()
-            .removePrefix("www.")
-            .removePrefix("m.")
-            .removePrefix("my.")
-
-        return when {
-            raw in listOf("twitter", "twitter.com", "x", "x.com") -> "x_twitter"
-            raw.startsWith("twitch") -> "twitch"
-            raw.startsWith("chess") -> "chess.com"
-            raw.startsWith("mastodon") -> "mastodon"
-            raw.startsWith("duolingo") -> "duolingo"
-            raw.startsWith("bluesky") || raw.contains("bsky") -> "bluesky"
-            raw.startsWith("telegram") || raw == "t.me" -> "telegram"
-            raw.startsWith("soundcloud") -> "soundcloud"
-            raw.startsWith("snapchat") -> "snapchat"
-            raw.startsWith("lichess") -> "lichess"
-            raw.isNotBlank() -> raw.removeSuffix(".com").removeSuffix(".org").removeSuffix(".tv")
-            else -> url?.lowercase()?.substringAfter("://")?.substringBefore("/")?.removePrefix("www.").orEmpty()
-        }
-    }
-
-    fun cleanDisplayName(rawName: String?, platform: String): String? {
-        if (rawName.isNullOrBlank()) return null
-        val cleaned = rawName
-            .replace(Regex("""(?i)^steam community\s*::\s*"""), "")
-            .replace(Regex("""(?i)\s*[—\-|•]\s*(dev community profile|strava athlete profile|linktree|duolingo|tiktok|soundcloud).*$"""), "")
-            .replace(Regex("""(?i)\s*\|\s*linktree$"""), "")
-            .trim()
-        if (cleaned.length <= 2) return null
-        return cleaned
-    }
-
-    private val NON_LEGAL_NAME_TOKENS = setOf(
-        "dj", "mc", "lil", "big", "king", "queen", "lord", "lady", "sir",
-        "mr", "mrs", "ms", "dr", "prof", "the", "real", "official", "itz",
-        "iam", "its", "gaming", "gamer", "tv", "yt", "ttv", "uk", "usa",
-        "vip", "pro", "bot", "dev", "admin", "user", "anon", "crypto", "nft"
-    )
-
-    fun isPlausibleRealPersonName(
-        candidate: String,
-        targetUsername: String,
-        allowHandleSpelling: Boolean = false
-    ): Boolean {
-        val trimmed = candidate.trim()
-        if (' ' !in trimmed) return false
-        if (trimmed.any { it.isDigit() || it in listOf(':', '|', '(', ')', '[', ']', '@', '_', '/', '-', '.') }) return false
-
-        val words = trimmed.split(Regex("""\s+""")).filter { it.isNotBlank() }
-        if (words.size !in 2..3) return false
-
-        // Require at least 3 letters per word (filters out "Dj", "CJ", initials, etc.)
-        if (words.any { it.length < 3 }) return false
-
-        // Reject stage names, titles, and handle keywords
-        if (words.any { it.lowercase() in NON_LEGAL_NAME_TOKENS }) return false
-
-        // Reject if the spaced name simply spells the username
-        val collapsedName = trimmed.lowercase().filter { it.isLetter() }
-        val handleLetters = targetUsername.lowercase().filter { it.isLetter() }
-        if (!allowHandleSpelling && (collapsedName == handleLetters || handleLetters.startsWith(collapsedName))) {
-            return false
-        }
-        return true
-    }
-
-    fun isValidPlatformUsername(siteOrTitle: String, username: String?, url: String?): Boolean {
-        val lowerSite = siteOrTitle.lowercase()
-        val candidate = username?.trim()?.removePrefix("@")
-            ?: extractHandleFromUrl(url)
-            ?: return true
-
-        if (candidate.isBlank()) return false
-
-        return when {
-            lowerSite.contains("strava") -> !candidate.contains(".") && !candidate.contains(" ")
-            lowerSite.contains("flightradar") -> Regex("^[a-zA-Z0-9_]{3,20}$").matches(candidate)
-            lowerSite.contains("calendly") || lowerSite.contains("calendy") -> {
-                !candidate.contains(".") && Regex("^[a-zA-Z0-9_-]{3,60}$").matches(candidate)
-            }
-            else -> true
-        }
-    }
-
-    fun hasValidProfilePath(url: String?): Boolean {
-        if (url.isNullOrBlank()) return false
-        val clean = url.trim().lowercase().removeSuffix("/")
-        val pathAfterDomain = clean.substringAfter("://", "").substringAfter("/", "")
-        if (pathAfterDomain.isBlank()) return false
-        if (clean.contains("strava.com/athletes/") && pathAfterDomain.substringAfterLast("/").contains(".")) {
-            return false
-        }
-        return true
-    }
-
-    fun isBoilerplateOrMismatchedDossier(
-        siteOrTitle: String,
-        handle: String?,
-        scrapedName: String?,
-        scrapedBio: String?,
-        details: String?
-    ): Boolean {
-        val combined = listOfNotNull(scrapedName, scrapedBio, details)
-            .joinToString(" ")
-            .lowercase()
-
-        if (GENERIC_BOILERPLATE_MARKERS.any { combined.contains(it) }) {
-            return true
-        }
-
-        val lowerSite = siteOrTitle.lowercase()
-        val cleanHandle = handle?.trim()?.removePrefix("@")?.lowercase().orEmpty()
-
-        // Guard against Duolingo prefix search returning a different user (e.g. "example_user_two" for "example_user")
-        if (lowerSite.contains("duolingo") && cleanHandle.isNotBlank()) {
-            val checkName = scrapedName?.trim()?.lowercase().orEmpty()
-            if (checkName.isNotBlank() && checkName != cleanHandle && checkName.startsWith(cleanHandle)) {
-                return true
-            }
-            if (details != null && details.lowercase().contains("name: ${cleanHandle}") &&
-                !details.lowercase().contains("name: $cleanHandle •") &&
-                Regex("""name:\s*${Regex.escape(cleanHandle)}[a-z0-9_]+""").containsMatchIn(details.lowercase())
-            ) {
-                return true
-            }
-        }
-
-        if (lowerSite.contains("strava") && cleanHandle.contains(".")) {
-            return true
-        }
-        if (lowerSite.contains("strava") && !scrapedName.isNullOrBlank() && cleanHandle.isNotBlank()) {
-            val athleteName = scrapedName.substringBefore("|").trim().lowercase()
-            val handleTokens = cleanHandle.split(".", "_", "-").filter { it.length >= 3 }
-            if (handleTokens.size >= 2 && athleteName.contains(" ") && !athleteName.contains(handleTokens.last())) {
-                return true
-            }
-        }
-
-        return false
-    }
-
-    private fun extractHandleFromUrl(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        val path = url.trim().removeSuffix("/").substringAfter("://", "").substringAfter("/", "")
-        if (path.isBlank()) return null
-        return path.substringAfterLast("/").takeIf { it.isNotBlank() }
-    }
-}
-
-object OsintAiSynthesizer {
-    // Reads Gemini key securely from secrets.properties via BuildConfig (never committed to Git)
-    private val LOCAL_GEMINI_API_KEY = BuildConfig.GEMINI_API_KEY
-    private const val WORKSTATION_AI_URL = "http://192.168.1.190:8099/api/v1/pilot-ai-synthesis"
-
-    suspend fun enrichReportWithAi(report: PilotInvestigationReport): PilotInvestigationReport {
-        val (summary, risk) = withTimeoutOrNull(12_000L) {
-            withContext(Dispatchers.IO) { requestAiSummary(report) }
-        } ?: buildLocalFallbackSummary(report)
-
-        val aiAgentStatus = PilotAgentStatus(
-            agentId = "agent_ai",
-            agentName = "AI Analyst",
-            question = "What is the overall intelligence verdict?",
-            statusText = summary,
-            countBadge = "AI: $risk",
-            isRunning = false,
-            isComplete = true,
-            timeAgo = elapsedLabel(report.startedAt),
-            findingsCount = 1
-        )
-        val aiFinding = SourcedFinding(
-            category = "AI Synthesis",
-            claim = "[$risk EXPOSURE] $summary",
-            sourceName = "OSINT Pilot AI Analyst",
-            confidence = ConfidenceLevel.MEDIUM
-        )
-
-        return report.copy(
-            aiSummary = summary,
-            aiRiskLevel = risk,
-            agentStatuses = listOf(aiAgentStatus) + report.agentStatuses,
-            findings = listOf(aiFinding) + report.findings
-        )
-    }
-
-    private fun buildLocalFallbackSummary(report: PilotInvestigationReport): Pair<String, String> {
-        val risk = when {
-            report.totalBreachCount >= 5 -> "HIGH"
-            report.totalBreachCount >= 1 || report.linkedAccounts.size >= 15 -> "MEDIUM"
-            else -> "LOW"
-        }
-        val primaryName = report.resolvedNames.firstOrNull()?.value ?: report.target
-        val summary = "Target '${report.target}' ($primaryName) resolved across ${report.linkedAccounts.size} verified platforms " +
-            "with ${report.totalBreachCount} credential/breach exposures and ${report.publicRecords.size} public records. " +
-            "Overall digital footprint and credential exposure classified as $risk."
-        return summary to risk
-    }
-
-    private fun requestAiSummary(report: PilotInvestigationReport): Pair<String, String>? {
-        val namesStr = report.resolvedNames.take(5).joinToString(", ") { "${it.value} (${it.source})" }.ifBlank { "None" }
-        val accountsStr = report.linkedAccounts.take(15).joinToString(", ") { it.platform }.ifBlank { "None" }
-        val breachesStr = report.breachRecords.take(8).joinToString(", ") { it.name }.ifBlank { "None" }
-        val locationsStr = report.locations.take(5).joinToString(", ") { it.value }.ifBlank { "None" }
-        val topFindingsStr = report.findings.take(10).joinToString("; ") { "${it.sourceName}: ${it.claim}" }
-
-        // 1. Try direct Gemini API if LOCAL_GEMINI_API_KEY is set
-        if (LOCAL_GEMINI_API_KEY.isNotBlank()) {
-            runCatchingCancellable {
-                val prompt = "You are an OSINT analyst. Write a concise 2-to-3 sentence intelligence summary of this target " +
-                    "based strictly on the verified findings below, then state a risk/exposure level (LOW, MEDIUM, or HIGH).\n" +
-                    "Target: ${report.target} (${report.detectedType})\n" +
-                    "Resolved Names: $namesStr\n" +
-                    "Confirmed Accounts (${report.linkedAccounts.size}): $accountsStr\n" +
-                    "Breaches (${report.totalBreachCount}): $breachesStr\n" +
-                    "Locations: $locationsStr\n" +
-                    "Findings: $topFindingsStr"
-
-                val bodyJson = org.json.JSONObject().apply {
-                    put("contents", org.json.JSONArray().put(
-                        org.json.JSONObject().put("parts", org.json.JSONArray().put(
-                            org.json.JSONObject().put("text", prompt)
-                        ))
-                    ))
-                }.toString()
-
-                val url = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent")
-                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("x-goog-api-key", LOCAL_GEMINI_API_KEY)
-                }
-                try {
-                    conn.outputStream.use { it.write(bodyJson.toByteArray()) }
-                    val code = conn.responseCode
-                    if (code == 200) {
-                        val respText = conn.inputStream.bufferedReader().readText()
-                        val json = org.json.JSONObject(respText)
-                        val text = json.optJSONArray("candidates")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                            ?.optJSONObject(0)
-                            ?.optString("text", "")
-                            ?.trim()
-                            .orEmpty()
-                        if (text.isNotBlank()) {
-                            val upper = text.uppercase()
-                            val risk = if ("HIGH" in upper) "HIGH" else if ("MEDIUM" in upper) "MEDIUM" else "LOW"
-                            android.util.Log.d("OsintAiSynthesizer", "Gemini synthesis succeeded (risk=$risk)")
-                            return text to risk
-                        }
-                    } else {
-                        val errText = conn.errorStream?.bufferedReader()?.readText() ?: ""
-                        android.util.Log.w("OsintAiSynthesizer", "Gemini API HTTP $code: $errText")
-                    }
-                } finally {
-                    conn.disconnect()
-                }
-            }
-        }
-
-        // 2. Otherwise query the Linux Mint Workstation Bridge (192.168.1.190:8099)
-        return runCatchingCancellable {
-            val payload = org.json.JSONObject().apply {
-                put("target", report.target)
-                put("target_type", report.detectedType.name)
-                put("names", namesStr)
-                put("account_count", report.linkedAccounts.size)
-                put("accounts", accountsStr)
-                put("breach_count", report.totalBreachCount)
-                put("breaches", breachesStr)
-                put("locations", locationsStr)
-                put("top_findings", topFindingsStr)
-            }.toString()
-
-            val url = java.net.URL(WORKSTATION_AI_URL)
-            val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 4000
-                readTimeout = 6000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            try {
-                conn.outputStream.use { it.write(payload.toByteArray()) }
-                if (conn.responseCode == 200) {
-                    val respText = conn.inputStream.bufferedReader().readText()
-                    val json = org.json.JSONObject(respText)
-                    if (json.optBoolean("enabled", false)) {
-                        val summary = json.optString("summary", "").trim()
-                        val risk = json.optString("risk_level", "LOW").trim()
-                        if (summary.isNotBlank()) return summary to risk
-                    }
-                }
-                null
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
-    }
-}
-

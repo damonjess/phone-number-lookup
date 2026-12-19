@@ -47,7 +47,7 @@ object WhoCallsApp {
         parse(e164, response.body)
     }
 
-    internal fun parse(e164: String, body: String): WhoCallsReport? = runCatching {
+    internal fun parse(e164: String, body: String): WhoCallsReport? = runCatchingCancellable {
         val root = JSONObject(body)
         val number = root.optJSONObject("number") ?: JSONObject()
         val verdict = root.optJSONObject("verdict") ?: JSONObject()
@@ -137,7 +137,7 @@ object ShadyCall {
         parse(response.body)
     }
 
-    internal fun parse(body: String): ShadyCallReport? = runCatching {
+    internal fun parse(body: String): ShadyCallReport? = runCatchingCancellable {
         val root = JSONObject(body)
         if (!root.has("verdict") && !root.has("number")) return null
         val names = mutableListOf<String>()

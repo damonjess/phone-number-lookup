@@ -273,7 +273,7 @@ object PhoneDirectoryScraper {
                 headers = mapOf("Accept" to "application/json")
             )
             if (resp.isOk && resp.body.isNotBlank()) {
-                val existsResult = runCatching {
+                val existsResult = runCatchingCancellable {
                     JSONObject(resp.body).optInt("IfExistsResult", -1)
                 }.getOrDefault(-1)
                 if (existsResult == 0 || existsResult == 5 || existsResult == 6) {
@@ -308,7 +308,7 @@ object PhoneDirectoryScraper {
                 )
             )
             if (resp.isOk && resp.body.isNotBlank()) {
-                val hit = runCatching {
+                val hit = runCatchingCancellable {
                     val json = JSONObject(resp.body)
                     val hasPhone = json.optBoolean("has_valid_phone", false)
                     val obfEmail = json.optString("obfuscated_email").takeIf { it.isNotBlank() && it != "null" }
@@ -462,7 +462,7 @@ object PhoneDirectoryScraper {
                 headers = headers
             )
             if (resp.isOk && resp.body.isNotBlank()) {
-                val hit = runCatching {
+                val hit = runCatchingCancellable {
                     val root = JSONObject(resp.body)
                     val count = root.optInt("total_count", 0)
                     val first = root.optJSONArray("items")?.optJSONObject(0)
@@ -727,7 +727,7 @@ object PhoneDirectoryScraper {
         val resp = ScanHttp.get(url, timeoutMs = 12_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val elements = JSONObject(resp.body).optJSONArray("elements") ?: return emptyList()
             (0 until elements.length()).mapNotNull { i ->
                 val tags = elements.optJSONObject(i)?.optJSONObject("tags") ?: return@mapNotNull null
@@ -831,7 +831,7 @@ object PhoneDirectoryScraper {
     }
 
     private fun hostOf(url: String): String =
-        runCatching { java.net.URI(url).host?.lowercase()?.removePrefix("www.").orEmpty() }.getOrDefault("")
+        runCatchingCancellable { java.net.URI(url).host?.lowercase()?.removePrefix("www.").orEmpty() }.getOrDefault("")
 
     private fun String.cleanHtml(): String =
         BreachCatalog.plainText(replace(TAG_STRIP, " ")).replace(WS_CLEAN, " ").trim()

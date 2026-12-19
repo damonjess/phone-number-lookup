@@ -191,13 +191,13 @@ object GoogleMetadataExtractor {
         "Google refused the saved key (expired, revoked, or from another OAuth client). Add a new refresh token to secrets.properties, then rebuild the app."
 
     private fun logD(tag: String, msg: String) {
-        runCatching { Log.d(tag, msg) }.onFailure { println("[$tag] $msg") }
+        runCatchingCancellable { Log.d(tag, msg) }.onFailure { println("[$tag] $msg") }
     }
     private fun logW(tag: String, msg: String) {
-        runCatching { Log.w(tag, msg) }.onFailure { println("[$tag] $msg") }
+        runCatchingCancellable { Log.w(tag, msg) }.onFailure { println("[$tag] $msg") }
     }
     private fun logE(tag: String, msg: String) {
-        runCatching { Log.e(tag, msg) }.onFailure { println("[$tag] $msg") }
+        runCatchingCancellable { Log.e(tag, msg) }.onFailure { println("[$tag] $msg") }
     }
 
     /** Set when Google rejects the refresh token, so the card can explain its missing fields. */
@@ -506,7 +506,7 @@ object GoogleMetadataExtractor {
         }
         tokenWarning = null
 
-        var currentJson = runCatching { JSONObject(resp.body) }.getOrNull() ?: return null
+        var currentJson = runCatchingCancellable { JSONObject(resp.body) }.getOrNull() ?: return null
         val resourceName = currentJson.optString("resourceName").takeIf { it.isNotBlank() }
 
         try {
@@ -525,7 +525,7 @@ object GoogleMetadataExtractor {
                     )
                 )
                 if (getResp.isOk && getResp.body.isNotBlank()) {
-                    currentJson = runCatching { JSONObject(getResp.body) }.getOrNull() ?: currentJson
+                    currentJson = runCatchingCancellable { JSONObject(getResp.body) }.getOrNull() ?: currentJson
                     parsed = parsePeoplePersonJson(currentJson)
                 }
             }
@@ -541,7 +541,7 @@ object GoogleMetadataExtractor {
                     )
                 )
                 if (profResp.isOk && profResp.body.isNotBlank()) {
-                    val profJson = runCatching { JSONObject(profResp.body) }.getOrNull()
+                    val profJson = runCatchingCancellable { JSONObject(profResp.body) }.getOrNull()
                     if (profJson != null) {
                         val profParsed = parsePeoplePersonJson(profJson)
                         parsed = parsed.copy(
@@ -565,7 +565,7 @@ object GoogleMetadataExtractor {
             return NativeWebScraper.loadResolvedGaiaIndex(email)
         } finally {
             if (resourceName != null) {
-                runCatching {
+                runCatchingCancellable {
                     val deleteUrl = "https://people.googleapis.com/v1/$resourceName:deleteContact"
                     val conn = (URL(deleteUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "DELETE"
@@ -653,15 +653,15 @@ object GoogleMetadataExtractor {
             return cachedRefreshedAccessToken
         }
 
-        val refreshToken = runCatching {
+        val refreshToken = runCatchingCancellable {
             BuildConfig::class.java.getField("GOOGLE_REFRESH_TOKEN").get(null) as? String
         }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
 
-        val clientId = runCatching {
+        val clientId = runCatchingCancellable {
             BuildConfig::class.java.getField("GOOGLE_CLIENT_ID").get(null) as? String
         }.getOrNull()?.trim().orEmpty()
 
-        val clientSecret = runCatching {
+        val clientSecret = runCatchingCancellable {
             BuildConfig::class.java.getField("GOOGLE_CLIENT_SECRET").get(null) as? String
         }.getOrNull()?.trim().orEmpty()
 
@@ -696,7 +696,7 @@ object GoogleMetadataExtractor {
             }
             logD("GooglePeopleApi", "oauth2 token refresh resp code: ${tokenResp.code}, isOk: ${tokenResp.isOk}, body: ${tokenResp.body}")
             if (tokenResp.isOk && tokenResp.body.isNotBlank()) {
-                val json = runCatching { JSONObject(tokenResp.body) }.getOrNull()
+                val json = runCatchingCancellable { JSONObject(tokenResp.body) }.getOrNull()
                 val fresh = json?.optString("access_token")?.takeIf { it.isNotBlank() }
                 val expiresInSec = json?.optLong("expires_in", 3500L) ?: 3500L
                 if (fresh != null) {
@@ -707,7 +707,7 @@ object GoogleMetadataExtractor {
                 }
             }
             logW("GooglePeopleApi", "oauth2 token refresh failed! code: ${tokenResp.code}, body: ${tokenResp.body}")
-            val googleError = runCatching {
+            val googleError = runCatchingCancellable {
                 JSONObject(tokenResp.body).optString("error")
             }.getOrNull().orEmpty()
             tokenWarning = when {
@@ -724,7 +724,7 @@ object GoogleMetadataExtractor {
             ?.getString("google_people_token", null)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-            ?: runCatching {
+            ?: runCatchingCancellable {
                 BuildConfig::class.java.getField("GOOGLE_PEOPLE_TOKEN").get(null) as? String
             }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
     }
@@ -797,10 +797,10 @@ object GoogleMetadataExtractor {
     }
 
     internal suspend fun searchOpenWebForContribGaiaId(dork: String, mustContainName: String? = null): String? = coroutineScope {
-        val googleDef = async { runCatching { GoogleCommentScraper.scrapeGoogleSearch(dork) }.getOrDefault(emptyList()) }
-        val braveDef = async { runCatching { OpenWebOsintScraper.scrapeBraveHtml(dork) }.getOrDefault(emptyList()) }
-        val bingDef = async { runCatching { OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList()) }
-        val startpageDef = async { runCatching { GoogleCommentScraper.scrapeStartpageGoogleHtml(dork) }.getOrDefault(emptyList()) }
+        val googleDef = async { runCatchingCancellable { GoogleCommentScraper.scrapeGoogleSearch(dork) }.getOrDefault(emptyList()) }
+        val braveDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(dork) }.getOrDefault(emptyList()) }
+        val bingDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList()) }
+        val startpageDef = async { runCatchingCancellable { GoogleCommentScraper.scrapeStartpageGoogleHtml(dork) }.getOrDefault(emptyList()) }
 
         val allItems = googleDef.await() + braveDef.await() + bingDef.await() + startpageDef.await()
         for (item in allItems) {
@@ -933,17 +933,17 @@ object GoogleMetadataExtractor {
 
         val jobs = mapsQueries.map { q ->
             async {
-                val googleItems = runCatching {
+                val googleItems = runCatchingCancellable {
                     HostGate.run("google.co.uk", minGapMs = 350) {
                         GoogleCommentScraper.scrapeGoogleSearch(q)
                     }
                 }.getOrDefault(emptyList())
-                val braveItems = runCatching {
+                val braveItems = runCatchingCancellable {
                     HostGate.run("search.brave.com", minGapMs = 300) {
                         OpenWebOsintScraper.scrapeBraveHtml(q)
                     }
                 }.getOrDefault(emptyList())
-                val bingItems = runCatching {
+                val bingItems = runCatchingCancellable {
                     HostGate.run("bing.com", minGapMs = 300) {
                         OpenWebOsintScraper.scrapeBingHtml(q)
                     }
@@ -1509,7 +1509,7 @@ object GoogleMetadataExtractor {
             val oembedUrl = "https://www.youtube.com/oembed?url=https://www.youtube.com/@${ScanHttp.encode(localPart)}&format=json"
             val resp = ScanHttp.get(oembedUrl, timeoutMs = 6_000, headers = mapOf("Accept" to "application/json"))
             if (resp.isOk && resp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val json = JSONObject(resp.body)
                     val author = json.optString("author_name").takeIf { it.isNotBlank() }
                     val url = json.optString("author_url").ifBlank { "https://www.youtube.com/@$localPart" }
@@ -1571,7 +1571,7 @@ object GoogleMetadataExtractor {
         val url = "https://nominatim.openstreetmap.org/search?q=${ScanHttp.encode(address)}&format=json&limit=1"
         val resp = ScanHttp.get(url, timeoutMs = 5_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank() || !resp.body.trim().startsWith("[")) return null
-        return runCatching {
+        return runCatchingCancellable {
             val first = JSONArray(resp.body).optJSONObject(0) ?: return null
             val lat = first.optString("lat").toDoubleOrNull() ?: return null
             val lon = first.optString("lon").toDoubleOrNull() ?: return null
@@ -1671,7 +1671,7 @@ object GoogleMetadataExtractor {
         }
         if (!cleanJson.startsWith("[")) return parseContributorHtml(rawBody, gaiaId).takeIf { it.fullName != null || it.reviews.isNotEmpty() }
 
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONArray(cleanJson)
 
             var fullName: String? = null
@@ -1853,7 +1853,7 @@ object GoogleMetadataExtractor {
         if (micros <= 0L) return null
         val millis = micros / 1_000L
         if (millis <= 946684800000L || millis > System.currentTimeMillis()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
             sdf.format(java.util.Date(millis))

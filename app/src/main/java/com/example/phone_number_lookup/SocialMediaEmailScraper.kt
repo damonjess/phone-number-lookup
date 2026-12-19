@@ -62,13 +62,13 @@ object SocialMediaEmailScraper {
                 async {
                     withTimeoutOrNull(10_000L) {
                         val brave = HostGate.run("search.brave.com", minGapMs = 350) {
-                            runCatching { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
+                            runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
                         }
                         val bing = HostGate.run("bing.com", minGapMs = 350) {
-                            runCatching { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList())
+                            runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList())
                         }
                         val yahoo = HostGate.run("yahoo.com", minGapMs = 350) {
-                            runCatching { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList())
+                            runCatchingCancellable { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList())
                         }
                         (brave + bing + yahoo).mapNotNull { item ->
                             toSocialHitIfValid(item, cleanEmail, matchLabel, strictIds)
@@ -130,7 +130,7 @@ object SocialMediaEmailScraper {
             )
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val json = JSONObject(resp.body)
             val phone = json.optString("obfuscated_phone").takeIf { it.isNotBlank() }
                 ?: json.optJSONObject("user")?.optString("obfuscated_phone")?.takeIf { it.isNotBlank() }

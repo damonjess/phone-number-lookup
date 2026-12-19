@@ -293,8 +293,8 @@ class OsintParsingTest {
         assertEquals("https://www.github.com/{account}", github.urlTemplate)
         assertEquals("GET", github.method)
         assertEquals(emptySet<Int>(), github.foundCodes)
-        // No errorCode in the source object, so nothing is declared as a miss marker.
-        assertEquals(emptySet<Int>(), github.missingCodes)
+        // No errorCode in the source object, so the parser declares the standard 404/410 miss codes.
+        assertEquals(setOf(404, 410), github.missingCodes)
 
         val forum = sites.first { it.name == "SomeForum" }
         assertEquals("POST", forum.method)
@@ -341,6 +341,7 @@ class OsintParsingTest {
         assertEquals("https://www.youtube.com/@{account}", youtube.urlTemplate)
         assertEquals(AccountMode.APPEND, youtube.accountMode)
         assertEquals(listOf("This page isn't available."), youtube.missingStrings)
+        assertEquals(setOf(404, 410), youtube.missingCodes)
 
         // "none" is the dataset's placeholder for "no marker" and must not become a signal.
         val nsfw = sites.first { it.category == "nsfw" }

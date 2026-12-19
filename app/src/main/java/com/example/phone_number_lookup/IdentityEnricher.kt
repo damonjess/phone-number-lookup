@@ -73,7 +73,7 @@ object IdentityEnricher {
         var failedCount = 0
 
         val keybaseDeferred = async {
-            runCatching {
+            runCatchingCancellable {
                 val primary = fetchKeybase(clean, isEmail)
                 if (isEmail && primary.first == null && primary.third.isEmpty()) {
                     val handle = EmailRegistrationScanner.localPart(clean)
@@ -91,7 +91,7 @@ object IdentityEnricher {
             }
         }
         val pgpDeferred = async {
-            runCatching {
+            runCatchingCancellable {
                 if (isEmail) fetchEmailPgpKeys(clean) else fetchPgpKeys(clean)
             }.getOrElse {
                 synchronized(this) { failedCount++ }
@@ -99,7 +99,7 @@ object IdentityEnricher {
             }
         }
         val waybackDeferred = async {
-            runCatching {
+            runCatchingCancellable {
                 if (!isEmail) {
                     fetchWaybackForUsername(clean)
                 } else {
@@ -117,7 +117,7 @@ object IdentityEnricher {
         }
 
         val avatarDeferred = async {
-            runCatching {
+            runCatchingCancellable {
                 if (isEmail) {
                     listOfNotNull(UnavatarLookup.lookupByEmail(clean))
                 } else {
@@ -131,7 +131,7 @@ object IdentityEnricher {
             }
         }
         val hudsonRockDeferred = async {
-            runCatching {
+            runCatchingCancellable {
                 if (isEmail) emptyList() else HudsonRockUsername.lookup(clean)
             }.getOrElse {
                 synchronized(this) { failedCount++ }
@@ -163,7 +163,7 @@ object IdentityEnricher {
         val response = ScanHttp.get(url, timeoutMs = 10_000, headers = mapOf("Accept" to "application/json"))
         if (!response.isOk || response.body.isBlank()) return Triple(null, null, emptyList())
 
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val them = root.optJSONArray("them") ?: return Triple(null, null, emptyList())
             val user = them.optJSONObject(0) ?: return Triple(null, null, emptyList())
@@ -191,8 +191,8 @@ object IdentityEnricher {
     /** Combines Ubuntu's keyserver with keys.openpgp.org and the domain's WKD for an email. */
     internal suspend fun fetchEmailPgpKeys(email: String): List<PgpKeyRecord> = withContext(Dispatchers.IO) {
         coroutineScope {
-            val ubuntuDef = async { runCatching { fetchPgpKeys(email) }.getOrDefault(emptyList()) }
-            val extraDef = async { runCatching { OpenPgpDirectory.lookup(email) }.getOrDefault(emptyList()) }
+            val ubuntuDef = async { runCatchingCancellable { fetchPgpKeys(email) }.getOrDefault(emptyList()) }
+            val extraDef = async { runCatchingCancellable { OpenPgpDirectory.lookup(email) }.getOrDefault(emptyList()) }
             (ubuntuDef.await() + extraDef.await())
                 .distinctBy { "${it.source}|${it.keyId}" }
                 .take(10)
@@ -234,7 +234,7 @@ object IdentityEnricher {
                 }
                 line.startsWith("uid:") -> {
                     val rawUid = line.split(':').getOrNull(1).orEmpty()
-                    val decoded = runCatching { java.net.URLDecoder.decode(rawUid, "UTF-8") }.getOrDefault(rawUid).trim()
+                    val decoded = runCatchingCancellable { java.net.URLDecoder.decode(rawUid, "UTF-8") }.getOrDefault(rawUid).trim()
                     if (decoded.isNotBlank() && decoded !in currentUids) {
                         currentUids += decoded
                     }
@@ -266,7 +266,7 @@ object IdentityEnricher {
         val response = ScanHttp.get(cdxUrl, timeoutMs = 10_000)
         if (!response.isOk || response.body.isBlank()) return null
 
-        return runCatching {
+        return runCatchingCancellable {
             val arr = JSONArray(response.body)
             if (arr.length() <= 1) return null // Row 0 is the ["timestamp","original"] header
             val count = arr.length() - 1

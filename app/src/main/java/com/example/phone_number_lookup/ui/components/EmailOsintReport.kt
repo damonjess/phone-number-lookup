@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -37,6 +38,7 @@ import com.example.phone_number_lookup.UsernameHit
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.phone_number_lookup.runCatchingCancellable
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -510,6 +512,7 @@ fun EmailLinkedAccountsSection(
 
 @Composable
 private fun LinkedAccountBlock(account: EmailLinkedAccount, onOpenUrl: (String) -> Unit) {
+    val locale = LocalConfiguration.current.locales[0]
     Surface(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         shape = MaterialTheme.shapes.small,
@@ -547,7 +550,7 @@ private fun LinkedAccountBlock(account: EmailLinkedAccount, onOpenUrl: (String) 
             account.fields.forEach { (label, value) ->
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                     Text(
-                        text = label.uppercase(Locale.getDefault()),
+                        text = label.uppercase(locale),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -577,7 +580,7 @@ private fun shortDate(raw: String?): String? {
         return value
     }
     val day = value.take(10)
-    return runCatching {
+    return runCatchingCancellable {
         SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
             .format(SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(day) as Date)
     }.getOrNull() ?: value

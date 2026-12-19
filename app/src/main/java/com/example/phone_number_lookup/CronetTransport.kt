@@ -27,7 +27,7 @@ object CronetTransport {
         if (engine != null) return
         synchronized(this) {
             if (engine != null) return
-            val built = runCatching {
+            val built = runCatchingCancellable {
                 CronetEngine.Builder(context.applicationContext)
                     .enableHttp2(true)
                     .enableQuic(true)
@@ -41,7 +41,7 @@ object CronetTransport {
                 Log.i(TAG, "Cronet engine initialized")
             }
             interceptor = built?.let { cronet ->
-                runCatching {
+                runCatchingCancellable {
                     CronetInterceptor.newBuilder(cronet)
                         // ScanHttp follows redirects itself so it can capture cookies.
                         .setRedirectStrategy(RedirectStrategy.withoutRedirects())

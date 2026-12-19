@@ -109,7 +109,7 @@ object UsernameScanner {
 
     /** Same probe, but sent the way a browser would when following a link within the site. */
     private fun sameOriginVariant(site: SiteProbe): SiteProbe {
-        val origin = runCatching {
+        val origin = runCatchingCancellable {
             java.net.URI(site.urlTemplate.replace("{account}", "x"))
         }.getOrNull()?.takeIf { !it.host.isNullOrBlank() }?.let { "${it.scheme ?: "https"}://${it.host}/" }
         val extra = LinkedHashMap<String, String>()

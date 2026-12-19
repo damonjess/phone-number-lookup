@@ -95,25 +95,25 @@ object GoogleCommentScraper {
 
         coroutineScope {
             val redditDef = async {
-                runCatching {
+                runCatchingCancellable {
                     scrapeRedditUserComments(cleanHandle) + scrapeRedditCommentsByQuery("\"$cleanHandle\"", "@$cleanHandle")
                 }.getOrDefault(emptyList())
             }
             val hnDef = async {
-                runCatching { scrapeHackerNewsComments(cleanHandle, "@$cleanHandle", byAuthor = true) }.getOrDefault(emptyList())
+                runCatchingCancellable { scrapeHackerNewsComments(cleanHandle, "@$cleanHandle", byAuthor = true) }.getOrDefault(emptyList())
             }
             val ghDef = async {
-                runCatching {
+                runCatchingCancellable {
                     scrapeGitHubCommentActivity(cleanHandle, "@$cleanHandle", isAuthorHandle = true) +
                         scrapeGitHubIssueCommentsOnly(cleanHandle)
                 }.getOrDefault(emptyList())
             }
             val soDef = async {
-                runCatching { scrapeStackOverflowUserActivity(cleanHandle) }.getOrDefault(emptyList())
+                runCatchingCancellable { scrapeStackOverflowUserActivity(cleanHandle) }.getOrDefault(emptyList())
             }
             val braveDef = queries.map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("search.brave.com", minGapMs = 300) {
                             OpenWebOsintScraper.scrapeBraveHtml(q)
                         }
@@ -122,7 +122,7 @@ object GoogleCommentScraper {
             }
             val yahooDef = queries.take(3).map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("yahoo.com", minGapMs = 300) {
                             scrapeYahooSearchHtml(q)
                         }
@@ -241,7 +241,7 @@ object GoogleCommentScraper {
         coroutineScope {
             // 0. Direct Google Maps Contributor Reviews & Comments
             val googleMapsDef = async {
-                runCatching {
+                runCatchingCancellable {
                     val meta = knownGoogleMetadata ?: GoogleMetadataExtractor.extract(
                         email = cleanEmail,
                         hintNames = effectiveDisplayNames,
@@ -249,7 +249,7 @@ object GoogleCommentScraper {
                     )
                     val reviews = meta.reviews.ifEmpty {
                         meta.gaiaId?.takeIf { it.isNotBlank() }?.let { gaia: String ->
-                            runCatching {
+                            runCatchingCancellable {
                                 GoogleMetadataExtractor.fetchContributorReviewsByGaiaId(gaia)
                             }.getOrDefault(emptyList<GoogleMapsReview>())
                         }.orEmpty()
@@ -261,7 +261,7 @@ object GoogleCommentScraper {
             // 1. Google Search HTML queries
             val googleDeferred = prioritizedQueries.map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("google.co.uk", minGapMs = 350) {
                             q to scrapeGoogleSearchWithStatus(q)
                         }
@@ -272,7 +272,7 @@ object GoogleCommentScraper {
             // 2. Multi-engine search scrapers (Brave, Startpage, DuckDuckGo, Bing, Yahoo)
             val braveDeferred = prioritizedQueries.map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("search.brave.com", minGapMs = 300) {
                             q to OpenWebOsintScraper.scrapeBraveHtml(q)
                         }
@@ -281,7 +281,7 @@ object GoogleCommentScraper {
             }
             val startpageDeferred = prioritizedQueries.take(4).map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("startpage.com", minGapMs = 300) {
                             q to scrapeStartpageGoogleHtml(q)
                         }
@@ -290,7 +290,7 @@ object GoogleCommentScraper {
             }
             val ddgDeferred = prioritizedQueries.take(5).map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("duckduckgo.com", minGapMs = 350) {
                             q to scrapeDuckDuckGoComments(q)
                         }
@@ -299,7 +299,7 @@ object GoogleCommentScraper {
             }
             val bingDeferred = prioritizedQueries.take(5).map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("bing.com", minGapMs = 300) {
                             q to OpenWebOsintScraper.scrapeBingHtml(q)
                         }
@@ -308,7 +308,7 @@ object GoogleCommentScraper {
             }
             val yahooDeferred = prioritizedQueries.take(5).map { q ->
                 async {
-                    runCatching {
+                    runCatchingCancellable {
                         HostGate.run("yahoo.com", minGapMs = 300) {
                             q to scrapeYahooSearchHtml(q)
                         }
@@ -317,20 +317,20 @@ object GoogleCommentScraper {
             }
 
             // 3. Direct Comment APIs (Reddit, HackerNews, GitHub, StackOverflow)
-            val redditEmailDef = async { runCatching { scrapeRedditCommentsByQuery("\"$cleanEmail\"", cleanEmail) }.getOrDefault(emptyList()) }
+            val redditEmailDef = async { runCatchingCancellable { scrapeRedditCommentsByQuery("\"$cleanEmail\"", cleanEmail) }.getOrDefault(emptyList()) }
             val redditHandlesDef = async {
                 allHandles.map { h ->
                     async {
-                        runCatching { scrapeRedditUserComments(h) + scrapeRedditCommentsByQuery("\"$h\"", "@$h") }.getOrDefault(emptyList())
+                        runCatchingCancellable { scrapeRedditUserComments(h) + scrapeRedditCommentsByQuery("\"$h\"", "@$h") }.getOrDefault(emptyList())
                     }
                 }.awaitAll().flatten()
             }
 
-            val hnEmailDef = async { runCatching { scrapeHackerNewsComments("\"$cleanEmail\"", cleanEmail, byAuthor = false) }.getOrDefault(emptyList()) }
+            val hnEmailDef = async { runCatchingCancellable { scrapeHackerNewsComments("\"$cleanEmail\"", cleanEmail, byAuthor = false) }.getOrDefault(emptyList()) }
             val hnHandlesDef = async {
                 allHandles.map { h ->
                     async {
-                        runCatching {
+                        runCatchingCancellable {
                             // Only query byAuthor for handles so common English words don't pull random 2015 HN comments
                             scrapeHackerNewsComments(h, "@$h", byAuthor = true)
                         }.getOrDefault(emptyList())
@@ -338,11 +338,11 @@ object GoogleCommentScraper {
                 }.awaitAll().flatten()
             }
 
-            val ghEmailDef = async { runCatching { scrapeGitHubCommentActivity("\"$cleanEmail\"", cleanEmail, isAuthorHandle = false) }.getOrDefault(emptyList()) }
+            val ghEmailDef = async { runCatchingCancellable { scrapeGitHubCommentActivity("\"$cleanEmail\"", cleanEmail, isAuthorHandle = false) }.getOrDefault(emptyList()) }
             val ghHandlesDef = async {
                 allHandles.map { h ->
                     async {
-                        runCatching {
+                        runCatchingCancellable {
                             scrapeGitHubCommentActivity(h, "@$h", isAuthorHandle = true) +
                                 scrapeGitHubIssueCommentsOnly(h)
                         }.getOrDefault(emptyList())
@@ -352,7 +352,7 @@ object GoogleCommentScraper {
 
             val stackOverflowDef = async {
                 allHandles.map { h ->
-                    async { runCatching { scrapeStackOverflowUserActivity(h) }.getOrDefault(emptyList()) }
+                    async { runCatchingCancellable { scrapeStackOverflowUserActivity(h) }.getOrDefault(emptyList()) }
                 }.awaitAll().flatten()
             }
 
@@ -458,7 +458,7 @@ object GoogleCommentScraper {
             val searchTerms = (listOf(cleanEmail, rawHandle) + allHandles + effectiveDisplayNames)
                 .filter { it.length >= 3 }
                 .distinct()
-            val enriched = runCatching { enrichCommentsWithPageCrawl(deduplicated, searchTerms) }.getOrDefault(deduplicated)
+            val enriched = runCatchingCancellable { enrichCommentsWithPageCrawl(deduplicated, searchTerms) }.getOrDefault(deduplicated)
                 .sortedWith(
                     compareByDescending<CommentHit> {
                         it.sourceEngine == "Google Maps Reviews" &&
@@ -800,7 +800,7 @@ object GoogleCommentScraper {
         val userResp = ScanHttp.get(userUrl, timeoutMs = 8_000, headers = mapOf("Accept" to "application/json"))
         if (!userResp.isOk || userResp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val items = JSONObject(userResp.body).optJSONArray("items") ?: return emptyList()
             val exactUser = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
                 .firstOrNull { it.optString("display_name").equals(clean, ignoreCase = true) } ?: return emptyList()
@@ -844,7 +844,7 @@ object GoogleCommentScraper {
         val eventsUrl = "https://api.github.com/users/${ScanHttp.encode(clean)}/events/public?per_page=25"
         val eventsResp = ScanHttp.get(eventsUrl, timeoutMs = 8_000, headers = headers)
         if (eventsResp.isOk && eventsResp.body.isNotBlank()) {
-            runCatching {
+            runCatchingCancellable {
                 val arr = JSONArray(eventsResp.body)
                 for (i in 0 until arr.length()) {
                     val ev = arr.optJSONObject(i) ?: continue
@@ -938,7 +938,7 @@ object GoogleCommentScraper {
             val reposUrl = "https://api.github.com/users/${ScanHttp.encode(clean)}/repos?per_page=3&sort=pushed"
             val reposResp = ScanHttp.get(reposUrl, timeoutMs = 8_000, headers = headers)
             if (reposResp.isOk && reposResp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val reposArr = JSONArray(reposResp.body)
                     for (rIdx in 0 until minOf(reposArr.length(), 2)) {
                         val repoObj = reposArr.optJSONObject(rIdx) ?: continue
@@ -1004,7 +1004,7 @@ object GoogleCommentScraper {
                 headers = mapOf("Accept" to "application/vnd.github+json")
             )
             if (commitResp.isOk && commitResp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val items = JSONObject(commitResp.body).optJSONArray("items")
                     if (items != null) {
                         for (i in 0 until items.length()) {
@@ -1042,7 +1042,7 @@ object GoogleCommentScraper {
         authorMatch: String,
         isAuthorHandle: Boolean
     ): List<CommentHit> {
-        return runCatching {
+        return runCatchingCancellable {
             val items = JSONObject(body).optJSONArray("items") ?: return emptyList()
             (0 until items.length()).mapNotNull { i ->
                 val item = items.optJSONObject(i) ?: return@mapNotNull null
@@ -1248,7 +1248,7 @@ object GoogleCommentScraper {
     }
 
     internal fun parseRedditCommentsJson(body: String, authorMatch: String): List<CommentHit> {
-        return runCatching {
+        return runCatchingCancellable {
             val children = JSONObject(body)
                 .optJSONObject("data")
                 ?.optJSONArray("children") ?: return emptyList()
@@ -1303,7 +1303,7 @@ object GoogleCommentScraper {
     }
 
     internal fun parseHackerNewsCommentsJson(body: String, authorMatch: String): List<CommentHit> {
-        return runCatching {
+        return runCatchingCancellable {
             val hits = JSONObject(body).optJSONArray("hits") ?: return emptyList()
             (0 until hits.length()).mapNotNull { i ->
                 val h = hits.optJSONObject(i) ?: return@mapNotNull null

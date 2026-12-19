@@ -175,7 +175,7 @@ object OsintDatasets {
         val lowerProfile = profileTemplate.lowercase()
         val lowerName = siteName.lowercase().trim()
 
-        val host = runCatching { java.net.URI(lowerUrl).host }.getOrNull().orEmpty()
+        val host = runCatchingCancellable { java.net.URI(lowerUrl).host }.getOrNull().orEmpty()
         if (ScanFilterConfig.isExcludedHost(host) ||
             ScanFilterConfig.isExcludedHost(lowerUrl) ||
             ScanFilterConfig.isExcludedHost(lowerName)
@@ -717,7 +717,7 @@ object OsintDatasets {
         }
 
         if (isFediverseProbe(probe)) {
-            val host = runCatching { java.net.URI(probe.urlTemplate.replace("{account}", "x")).host }.getOrNull()
+            val host = runCatchingCancellable { java.net.URI(probe.urlTemplate.replace("{account}", "x")).host }.getOrNull()
                 ?: probe.urlTemplate.substringAfter("://").substringBefore('/')
             val resp = checkFediverseAccount(host, target)
             val fedProfileUrl = "https://$host/@$target"
@@ -812,14 +812,9 @@ object OsintDatasets {
             return ProbeResult(probe, ProbeVerdict.NOT_FOUND, profileUrl, response.code, finalUrl, evidence)
         }
 
-        // A 404/410 is the ordinary "no such profile" answer. Tookie entries (and some others) declare no
-        // missing codes, so these used to come back inconclusive and were counted as "blocked".
-        if ((response.code == 404 || response.code == 410) && response.code !in probe.foundCodes) {
-            return ProbeResult(
-                probe, ProbeVerdict.NOT_FOUND, profileUrl, response.code, finalUrl,
-                "HTTP ${response.code} — profile not found"
-            )
-        }
+        // A bare 404/410 means "not found" only when the site declares that code as a missing
+        // answer (handled above). Otherwise a dead endpoint looks the same as a normal miss,
+        // so fall through to UNKNOWN and report the check as failed.
 
         val pageTitle = extractPageTitle(text)
         val isFalsePositive = response.isOk && isFalsePositiveProfilePage(probe.name, account, finalUrl, pageTitle, text)
@@ -1223,7 +1218,8 @@ object OsintDatasets {
                         bodyTemplate = payload,
                         foundCodes = emptySet(),
                         foundStrings = emptyList(),
-                        missingCodes = errorCodes,
+                        // Sherlock profiles answer HTTP 404 when no errorCode is declared.
+                        missingCodes = errorCodes.ifEmpty { setOf(404, 410) },
                         missingStrings = errorMsgs,
                         missingUrls = errorUrls,
                         knownAccount = s.optString("username_claimed", "").cleanSignal()
@@ -1260,7 +1256,8 @@ object OsintDatasets {
                         bodyTemplate = null,
                         foundCodes = emptySet(),
                         foundStrings = emptyList(),
-                        missingCodes = emptySet(),
+                        // Tookie profile pages use the standard HTTP 404/410 for a missing account.
+                        missingCodes = setOf(404, 410),
                         missingStrings = listOfNotNull(errorMessage),
                         missingUrls = emptyList()
                     )
@@ -1404,7 +1401,7 @@ object OsintDatasets {
     /** Keep specific source records intact; profile-template cleanup may remove deep paths. */
     fun preserveSourceUrl(rawUrl: String): String? {
         val trimmed = rawUrl.trim()
-        return runCatching {
+        return runCatchingCancellable {
             val uri = java.net.URI(trimmed)
             val scheme = uri.scheme?.lowercase()
             trimmed.takeIf { scheme in setOf("http", "https") && !uri.host.isNullOrBlank() }
@@ -1422,7 +1419,7 @@ object OsintDatasets {
         // 1. Unwrap any oEmbed endpoint (?url=https://www.tiktok.com/@user, YouTube, SoundCloud, etc.)
         if (trimmed.contains("/oembed", ignoreCase = true) && trimmed.contains("url=")) {
             val embedded = trimmed.substringAfter("url=").substringBefore('&')
-            val decoded = runCatching { java.net.URLDecoder.decode(embedded, "UTF-8") }.getOrDefault(embedded)
+            val decoded = runCatchingCancellable { java.net.URLDecoder.decode(embedded, "UTF-8") }.getOrDefault(embedded)
             if (decoded.startsWith("http")) {
                 return decoded
             }

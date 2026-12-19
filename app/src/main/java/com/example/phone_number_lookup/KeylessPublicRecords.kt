@@ -47,9 +47,9 @@ object InterpolNotices {
         parse(response.body, query = name)
     }
 
-    internal fun parse(body: String, query: String = ""): InterpolSearchReport? = runCatching {
+    internal fun parse(body: String, query: String = ""): InterpolSearchReport? = runCatchingCancellable {
         val root = JSONObject(body)
-        val arr = root.optJSONObject("_embedded")?.optJSONArray("notices") ?: return@runCatching InterpolSearchReport()
+        val arr = root.optJSONObject("_embedded")?.optJSONArray("notices") ?: return@runCatchingCancellable InterpolSearchReport()
         val all = mutableListOf<InterpolNotice>()
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
@@ -164,7 +164,7 @@ object LandRegistryPricePaid {
         } ORDER BY DESC(?date) LIMIT $MAX_SALES
         """.trimIndent()
 
-    internal fun parse(postcode: String, body: String): LandRegistrySalesReport? = runCatching {
+    internal fun parse(postcode: String, body: String): LandRegistrySalesReport? = runCatchingCancellable {
         val results = JSONObject(body).optJSONObject("results") ?: return null
         val bindings = results.optJSONArray("bindings") ?: return null
         val sales = mutableListOf<LandRegistrySale>()

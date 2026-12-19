@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
+   Backup rules for Android 11 and lower. android:allowBackup is false, so cloud backup is off.
+   These excludes are kept as a second layer for tools or OEMs that ignore allowBackup.
    See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!-- Scan history and the PhoneInfoga server address stay on the device only. -->
+    <!-- Scan history, login tokens, cached profiles and local PC settings stay on the device only. -->
     <exclude domain="sharedpref" path="number_finder_history.xml"/>
     <exclude domain="sharedpref" path="phoneinfoga_prefs.xml"/>
+    <exclude domain="sharedpref" path="osint_runtime_auth.xml"/>
+    <exclude domain="sharedpref" path="osint_gaia_index_v1.xml"/>
+    <exclude domain="sharedpref" path="osint_harvest_cache_v4.xml"/>
+    <exclude domain="sharedpref" path="pc_bridge_prefs.xml"/>
+    <exclude domain="sharedpref" path="local_network_permission_prefs.xml"/>
 </full-backup-content>

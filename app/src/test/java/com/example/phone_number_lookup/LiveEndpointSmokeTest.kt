@@ -86,7 +86,7 @@ class LiveEndpointSmokeTest {
 
         println("[live] email registration probes: ${probes.size}")
 
-        // Firefox, Chess.com and Gravatar are the curated, live-verified probes.
+        // The curated probes are the live-verified signup checks (see LiveCuratedEmailProbesTest).
         val curated = probes.filter { it.source == OsintDatasets.SRC_CURATED }
         assertTrue("the verified probes went missing", curated.size == CuratedEmailChecks.PROBES.size)
 

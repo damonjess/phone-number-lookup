@@ -43,7 +43,7 @@ object PythonOsintBridge {
         val module = py.getModule("upstream_osint")
         val effectiveLimit = if (limit <= 0) 0 else limit
 
-        val payloads: List<String> = runCatching {
+        val payloads: List<String> = runCatchingCancellable {
             kotlinx.coroutines.withTimeout(30_000L) {
                 when (mode) {
                     PythonToolMode.SHERLOCK_PY -> listOf(
@@ -73,7 +73,7 @@ object PythonOsintBridge {
     ): EmailRegistrationOutcome = withContext(Dispatchers.IO) {
         ensureStarted(context)
         val module = Python.getInstance().getModule("upstream_osint")
-        runCatching {
+        runCatchingCancellable {
             // Holehe runs ~146 site checks (8-12 at a time); a 25 s cap cut off slow sites and
             // threw away the whole result. 60 s lets the sweep finish.
             val root = kotlinx.coroutines.withTimeout(60_000L) {
@@ -187,7 +187,7 @@ object PythonOsintBridge {
         val datasetCounts = LinkedHashMap<String, Int>()
 
         for (raw in payloads) {
-            runCatching {
+            runCatchingCancellable {
                 val root = JSONObject(raw)
                 val checked = root.optInt("sitesChecked", 0)
                 totalChecked += checked
@@ -319,7 +319,7 @@ object PythonOsintBridge {
         hits: List<UsernameHit>
     ): Pair<List<UsernameHit>, List<String>> = coroutineScope {
         // Load once: a failed dataset download would otherwise be retried for every hit.
-        val sites = runCatching { OsintDatasets.loadUsernameDatabases() }.getOrDefault(emptyList())
+        val sites = runCatchingCancellable { OsintDatasets.loadUsernameDatabases() }.getOrDefault(emptyList())
         val semaphore = Semaphore(6)
         // One page read per hit that has no local probe, capped so a slow site cannot stall a scan.
         val pageBudget = AtomicInteger(MAX_PAGE_INSPECTIONS)
@@ -330,7 +330,7 @@ object PythonOsintBridge {
                     val controlResult = if (probe == null) {
                         null
                     } else {
-                        runCatching {
+                        runCatchingCancellable {
                             OsintDatasets.evaluate(
                                 probe,
                                 HitVerifier.randomUsername(),
@@ -375,7 +375,7 @@ object PythonOsintBridge {
      */
     private suspend fun inspectProfilePage(url: String): PageWall {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return PageWall.NONE
-        val response = runCatching { ScanHttp.get(url = url, timeoutMs = 6_000) }.getOrNull()
+        val response = runCatchingCancellable { ScanHttp.get(url = url, timeoutMs = 6_000) }.getOrNull()
             ?: return PageWall.NONE
         // Only a page we could actually read can be judged. A refusal (403, Cloudflare, bot
         // check) says nothing about the profile: Medium, Behance and Letterboxd refuse the

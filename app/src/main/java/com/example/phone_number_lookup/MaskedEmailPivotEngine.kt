@@ -156,7 +156,7 @@ object MaskedEmailPivotEngine {
             )
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val json = JSONObject(resp.body)
             val obfEmail = json.optString("obfuscated_email").trim().lowercase()
             if (obfEmail.isNotBlank() && '@' in obfEmail && '*' in obfEmail) {

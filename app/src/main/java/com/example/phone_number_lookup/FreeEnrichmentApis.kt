@@ -51,7 +51,7 @@ object OrelysBreachChecker {
         parse(response.body)
     }
 
-    internal fun parse(body: String): OrelysBreachReport? = runCatching {
+    internal fun parse(body: String): OrelysBreachReport? = runCatchingCancellable {
         val root = JSONObject(body)
         if (!root.has("found") && !root.has("breaches")) return null
         val arr = root.optJSONArray("breaches") ?: JSONArray()
@@ -108,7 +108,7 @@ object DisifyChecker {
         parse(response.body)
     }
 
-    internal fun parse(body: String): DisifyReport? = runCatching {
+    internal fun parse(body: String): DisifyReport? = runCatchingCancellable {
         val root = JSONObject(body)
         if (!root.has("format")) return null
         DisifyReport(
@@ -152,7 +152,7 @@ object HudsonRockUsername {
         parse(response.body)
     }
 
-    internal fun parse(body: String): List<HudsonRockUsernameHit> = runCatching {
+    internal fun parse(body: String): List<HudsonRockUsernameHit> = runCatchingCancellable {
         val stealers = JSONObject(body).optJSONArray("stealers") ?: return emptyList()
         (0 until stealers.length()).mapNotNull { i ->
             val item = stealers.optJSONObject(i) ?: return@mapNotNull null
@@ -228,7 +228,7 @@ object UnavatarLookup {
             maxBodyChars = 20_000
         )
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val url = JSONObject(response.body).optString("url").trim()
             if (!url.startsWith("http")) return null
             if (url.contains("default_profile_images", ignoreCase = true)) return null
@@ -255,7 +255,7 @@ object KickboxOpen {
         parse(response.body)
     }
 
-    internal fun parse(body: String): Boolean? = runCatching {
+    internal fun parse(body: String): Boolean? = runCatchingCancellable {
         parseDisposableFlag(JSONObject(body))
     }.getOrNull()
 }
@@ -275,7 +275,7 @@ object DebounceDisposable {
         parse(response.body)
     }
 
-    internal fun parse(body: String): Boolean? = runCatching {
+    internal fun parse(body: String): Boolean? = runCatchingCancellable {
         parseDisposableFlag(JSONObject(body))
     }.getOrNull()
 }

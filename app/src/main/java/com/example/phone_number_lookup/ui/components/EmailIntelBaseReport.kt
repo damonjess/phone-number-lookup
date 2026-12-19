@@ -58,6 +58,7 @@ import com.example.phone_number_lookup.UsernameHit
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.phone_number_lookup.runCatchingCancellable
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1227,7 +1228,7 @@ private fun formatIntelBaseDate(raw: String): String {
     val clean = raw.trim()
     if (Regex("""^\d{4}-\d{2}-\d{2}""").containsMatchIn(clean)) {
         val datePart = clean.take(10)
-        return runCatching {
+        return runCatchingCancellable {
             val sdfIn = SimpleDateFormat("yyyy-MM-dd", Locale.US)
             val sdfOut = SimpleDateFormat("d MMM yyyy", Locale.US)
             sdfOut.format(sdfIn.parse(datePart) as Date)

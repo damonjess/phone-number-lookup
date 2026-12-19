@@ -81,6 +81,7 @@ import com.example.phone_number_lookup.ui.components.UnifiedPhoneIntelligenceDas
 import com.example.phone_number_lookup.ui.components.VerdictCard
 import com.example.phone_number_lookup.ui.components.openUrl
 import com.example.phone_number_lookup.ui.viewmodels.PhoneLookupViewModel
+import com.example.phone_number_lookup.runCatchingCancellable
 
 private data class TelecomTelemetry(
     val capabilityBadge: String,
@@ -860,7 +861,7 @@ fun PhoneLookupScreen(
             if (phoneReportData != null) {
                 val avatarBitmap = remember(phoneReportData.telegramPhotoBase64) {
                     phoneReportData.telegramPhotoBase64?.let { b64 ->
-                        runCatching {
+                        runCatchingCancellable {
                             val bytes = Base64.decode(b64, Base64.DEFAULT)
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                         }.getOrNull()

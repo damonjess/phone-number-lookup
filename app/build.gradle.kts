@@ -13,11 +13,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.phone_number_lookup"
+        // Real application id: the old com.example.* id cannot be published on Google Play.
+        applicationId = "com.damonjess.phonenumberlookup"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -35,6 +36,19 @@ android {
         }
     }
 
+    signingConfigs {
+        val keystorePropertiesFile = rootProject.file("keystore.properties")
+        if (keystorePropertiesFile.exists()) {
+            val keystoreProperties = Properties()
+            keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
     buildTypes {
         debug {
             // Local-only credentials: read from the untracked secrets.properties and baked
@@ -46,6 +60,9 @@ android {
                     secrets.load(stream)
                 }
             }
+            if (secrets.isNotEmpty()) {
+                logger.warn("WARNING: debug builds embed credentials from secrets.properties. Do not share debug APKs.")
+            }
             buildConfigField("String", "GEMINI_API_KEY", "\"${secrets.getProperty("GEMINI_API_KEY") ?: ""}\"")
             buildConfigField("String", "GOOGLE_PEOPLE_TOKEN", "\"${secrets.getProperty("GOOGLE_PEOPLE_TOKEN") ?: ""}\"")
             buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${secrets.getProperty("GOOGLE_CLIENT_ID") ?: ""}\"")
@@ -53,6 +70,10 @@ android {
             buildConfigField("String", "GOOGLE_REFRESH_TOKEN", "\"${secrets.getProperty("GOOGLE_REFRESH_TOKEN") ?: ""}\"")
         }
         release {
+            // Release signing comes from an untracked keystore.properties in the project root:
+            //   storeFile=release.jks  storePassword=...  keyAlias=...  keyPassword=...
+            // Without that file the release APK is left unsigned.
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

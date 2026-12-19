@@ -131,7 +131,7 @@ object OsintPdfExporter {
         val safeTarget = target.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(32)
         val fileName = "OSINT_${safeTarget}_${System.currentTimeMillis() / 1000}.pdf"
 
-        val saved = runCatching {
+        val saved = runCatchingCancellable {
             savePdfStream(context, fileName) { out ->
                 document.writeTo(out)
             }

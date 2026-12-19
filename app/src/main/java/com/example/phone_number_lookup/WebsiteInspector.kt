@@ -129,7 +129,7 @@ object WebsiteInspector {
         return parseObservatory(response.body)
     }
 
-    internal fun parseObservatory(body: String): HttpObservatoryReport? = runCatching {
+    internal fun parseObservatory(body: String): HttpObservatoryReport? = runCatchingCancellable {
         val root = JSONObject(body)
         if (!root.isNull("error") && root.optString("error").isNotBlank()) return null
         val grade = root.optString("grade").trim().takeIf { it.isNotBlank() } ?: return null
@@ -154,7 +154,7 @@ object WebsiteInspector {
         return parseSslLabs(response.body)
     }
 
-    internal fun parseSslLabs(body: String): SslLabsSummary? = runCatching {
+    internal fun parseSslLabs(body: String): SslLabsSummary? = runCatchingCancellable {
         val root = JSONObject(body)
         val status = root.optString("status").takeIf { it.isNotBlank() } ?: return null
         if (status == "ERROR" || status == "DNS") {

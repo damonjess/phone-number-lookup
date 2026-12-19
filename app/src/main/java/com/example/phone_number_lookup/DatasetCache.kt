@@ -17,19 +17,19 @@ class DatasetCache(private val dir: File?) {
     fun read(key: String, nowMs: Long, maxAgeMs: Long = TTL_MS): String? {
         val file = fileFor(key) ?: return null
         if (!file.isFile) return null
-        return runCatching {
+        return runCatchingCancellable {
             val reader = file.bufferedReader()
-            val savedAt = reader.readLine()?.trim()?.toLongOrNull() ?: return@runCatching null
+            val savedAt = reader.readLine()?.trim()?.toLongOrNull() ?: return@runCatchingCancellable null
             val body = reader.use { it.readText() }
-            if (body.isBlank()) return@runCatching null
-            if (nowMs - savedAt > maxAgeMs) return@runCatching null
+            if (body.isBlank()) return@runCatchingCancellable null
+            if (nowMs - savedAt > maxAgeMs) return@runCatchingCancellable null
             body
         }.getOrNull()
     }
 
     fun write(key: String, body: String, nowMs: Long) {
         val file = fileFor(key) ?: return
-        runCatching {
+        runCatchingCancellable {
             file.parentFile?.mkdirs()
             val temp = File(file.parentFile, "${file.name}.tmp")
             temp.writeText("$nowMs\n$body")
@@ -41,7 +41,7 @@ class DatasetCache(private val dir: File?) {
     }
 
     fun clear() {
-        dir?.listFiles()?.forEach { runCatching { it.delete() } }
+        dir?.listFiles()?.forEach { runCatchingCancellable { it.delete() } }
     }
 
     private fun fileFor(key: String): File? {

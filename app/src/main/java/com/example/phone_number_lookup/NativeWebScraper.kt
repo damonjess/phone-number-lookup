@@ -75,7 +75,7 @@ object NativeWebScraper {
     @SuppressLint("PrivateApi")
     internal fun getSafeContext(): Context? {
         appContext?.let { return it }
-        return runCatching {
+        return runCatchingCancellable {
             val activityThread = Class.forName("android.app.ActivityThread")
             val app = activityThread.getMethod("currentApplication").invoke(null) as? Application
             app?.applicationContext?.also { appContext = it }
@@ -85,10 +85,10 @@ object NativeWebScraper {
     internal fun saveResolvedGaiaIndex(email: String, gaiaId: String, fullName: String?, avatarUrl: String?, lastSeen: String?) {
         val ctx = getSafeContext() ?: return
         if (gaiaId.length != 21 || gaiaId == DEMO_GAIA_ID) return
-        runCatching {
+        runCatchingCancellable {
             val existingRaw = ctx.getSharedPreferences(GAIA_INDEX_PREFS, Context.MODE_PRIVATE)
                 .getString(email.trim().lowercase(), null)
-            val existing = if (existingRaw != null) runCatching { JSONObject(existingRaw) }.getOrNull() else null
+            val existing = if (existingRaw != null) runCatchingCancellable { JSONObject(existingRaw) }.getOrNull() else null
             val obj = JSONObject().apply {
                 put("gaiaId", gaiaId)
                 put("fullName", fullName?.takeUnless { isBogusGoogleName(it) } ?: existing?.optString("fullName").orEmpty())
@@ -106,7 +106,7 @@ object NativeWebScraper {
         val ctx = getSafeContext() ?: return null
         val raw = ctx.getSharedPreferences(GAIA_INDEX_PREFS, Context.MODE_PRIVATE)
             .getString(email.trim().lowercase(), null) ?: return null
-        return runCatching {
+        return runCatchingCancellable {
             val obj = JSONObject(raw)
             val gaia = obj.optString("gaiaId").takeIf { it.length == 21 && it != DEMO_GAIA_ID } ?: return null
             GoogleMetadataExtractor.ParsedContribData(
@@ -334,7 +334,7 @@ object NativeWebScraper {
                 jsToEvaluate = contributorJs
             ) ?: return@withContext null
 
-            runCatching {
+            runCatchingCancellable {
                 val root = JSONObject(jsonResult)
                 val fullName = root.optString("fullName").takeUnless { isBogusGoogleName(it) }
                 val avatarUrl = root.optString("avatarUrl").takeIf { it.startsWith("http") && !isDefaultMonogramUrl(it) }
@@ -482,7 +482,7 @@ object NativeWebScraper {
 
     fun attachInteractiveHarvester(webView: WebView, loadedUrl: String, explicitEmail: String? = null) {
         if (loadedUrl.contains("intelbase.is", ignoreCase = true)) {
-            val queryParam = explicitEmail ?: runCatching {
+            val queryParam = explicitEmail ?: runCatchingCancellable {
                 android.net.Uri.parse(loadedUrl).getQueryParameter("q").orEmpty()
             }.getOrDefault("")
 
@@ -490,7 +490,7 @@ object NativeWebScraper {
                 val js = buildIntelBaseSubmitJs(queryParam)
                 listOf(400L, 1_600L, 3_200L).forEach { delayMs ->
                     mainHandler.postDelayed({
-                        runCatching { webView.evaluateJavascript(js, null) }
+                        runCatchingCancellable { webView.evaluateJavascript(js, null) }
                     }, delayMs)
                 }
             }
@@ -498,7 +498,7 @@ object NativeWebScraper {
 
         listOf(3_500L, 7_000L, 11_000L, 15_000L).forEach { delayMs ->
             mainHandler.postDelayed({
-                runCatching {
+                runCatchingCancellable {
                     webView.evaluateJavascript(
                         "(function() { return document.documentElement ? document.documentElement.outerHTML : ''; })();"
                     ) { raw ->
@@ -631,7 +631,7 @@ object NativeWebScraper {
 
         if (mergedGaia == null && mergedReviews.isEmpty() && meta.playGamesUsername == null) return
 
-        runCatching {
+        runCatchingCancellable {
             val root = JSONObject().apply {
                 put("email", meta.email)
                 put("gaiaId", mergedGaia ?: "")
@@ -701,7 +701,7 @@ object NativeWebScraper {
         val ctx = getSafeContext() ?: return null
         val raw = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(email.trim().lowercase(), null) ?: return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(raw)
             val gaia = root.optString("gaiaId").takeIf { it.isNotBlank() && it != DEMO_GAIA_ID }
             val fullName = root.optString("fullName").takeUnless { isBogusGoogleName(it) }
@@ -859,7 +859,7 @@ object NativeWebScraper {
                         while (elapsed < maxWaitMs) {
                             delay(1_500L)
                             elapsed += 1_500L
-                            runCatching {
+                            runCatchingCancellable {
                                 wv.evaluateJavascript(submitJs, null)
                                 wv.evaluateJavascript("window.scrollTo(0, 2200);", null)
                             }
@@ -912,7 +912,7 @@ object NativeWebScraper {
                     } catch (_: Exception) {
                         null
                     } finally {
-                        runCatching {
+                        runCatchingCancellable {
                             webView?.stopLoading()
                             webView?.destroy()
                         }
@@ -983,7 +983,7 @@ object NativeWebScraper {
                             val watchdog = Runnable {
                                 if (!completed && cont.isActive) {
                                     completed = true
-                                    runCatching { wv.stopLoading() }
+                                    runCatchingCancellable { wv.stopLoading() }
                                     cont.resume(Unit)
                                 }
                             }
@@ -1038,7 +1038,7 @@ object NativeWebScraper {
                     } catch (_: Exception) {
                         null
                     } finally {
-                        runCatching {
+                        runCatchingCancellable {
                             webView?.stopLoading()
                             webView?.destroy()
                         }
@@ -1073,7 +1073,7 @@ object NativeWebScraper {
 
     internal fun decodeJsString(raw: String?): String? {
         if (raw.isNullOrBlank() || raw == "null") return null
-        return runCatching {
+        return runCatchingCancellable {
             JSONTokener(raw).nextValue()?.toString()
         }.getOrNull()
     }

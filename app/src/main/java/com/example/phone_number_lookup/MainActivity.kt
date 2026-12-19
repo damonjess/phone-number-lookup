@@ -1,12 +1,9 @@
 package com.example.phone_number_lookup
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
@@ -53,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -76,7 +74,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.phone_number_lookup.ui.components.CyberBackdrop
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.SegmentedTabs
@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
         ScanHttp.init(applicationContext)
         NativeWebScraper.init(applicationContext)
         OsintDatasets.init(applicationContext)
+        BridgeSettings.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             PhonenumberlookupTheme {
@@ -114,16 +115,38 @@ fun NumberFinderApp(modifier: Modifier = Modifier) {
     val browserReq by NativeWebScraper.browserRequest.collectAsState()
     val context = LocalContext.current
     // Android 17 blocks traffic to LAN addresses (the PC bridge) without this runtime permission.
+    // Explain why before the system prompt appears; the bridge card offers a way back after a denial.
     val localNetworkPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 37 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            localNetworkPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    var showLocalNetworkDialog by rememberSaveable { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && LocalNetworkAccess.isGranted(context)) {
+                showLocalNetworkDialog = false
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        if (LocalNetworkAccess.shouldExplain(context)) {
+            showLocalNetworkDialog = true
+        }
+    }
+    if (showLocalNetworkDialog) {
+        LocalNetworkPermissionDialog(
+            onAllow = {
+                showLocalNetworkDialog = false
+                LocalNetworkAccess.markExplanationShown(context)
+                localNetworkPermission.launch(LocalNetworkAccess.permission())
+            },
+            onNotNow = {
+                showLocalNetworkDialog = false
+                LocalNetworkAccess.markExplanationShown(context)
+            },
+        )
     }
     val tabs = listOf(
         AppTab("Pilot", Icons.Filled.Search),
@@ -295,7 +318,7 @@ private fun InAppOsintBrowserDialog(
                             )
                             TextButton(
                                 onClick = {
-                                    runCatching {
+                                    runCatchingCancellable {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
                                     }
                                 },
@@ -367,7 +390,7 @@ private fun InAppOsintBrowserDialog(
                             )
                             TextButton(
                                 onClick = {
-                                    runCatching {
+                                    runCatchingCancellable {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
                                     }
                                 },
@@ -422,7 +445,7 @@ private fun InAppOsintBrowserDialog(
                                     ): Boolean {
                                         val target = req?.url?.toString() ?: return false
                                         if (!target.startsWith("http://") && !target.startsWith("https://")) {
-                                            runCatching {
+                                            runCatchingCancellable {
                                                 ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
                                             }
                                             return true
@@ -535,7 +558,7 @@ private fun AppHeaderBar(
                         )
                     }
                     Text(
-                        text = "AUTONOMOUS INVESTIGATIONS · ON-DEVICE RECON",
+                        text = "SIX SPECIALIST CHECKS",
                         style = MaterialTheme.typography.labelSmall,
                         letterSpacing = 1.4.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

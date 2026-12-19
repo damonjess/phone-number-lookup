@@ -120,7 +120,7 @@ object EmailLinkedAccounts {
     /** Host of a profile URL, without the leading "www.". */
     private fun host(url: String?): String? {
         if (url.isNullOrBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             java.net.URI(url).host?.removePrefix("www.")?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }

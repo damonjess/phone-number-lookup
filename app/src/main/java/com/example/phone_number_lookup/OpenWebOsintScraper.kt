@@ -90,8 +90,8 @@ object OpenWebOsintScraper {
         val allHits = mutableListOf<SearchResultItem>()
 
         for (query in queries) {
-            val brave = runCatching { scrapeBraveHtml(query) }.getOrDefault(emptyList())
-            val bing = runCatching { scrapeBingHtml(query) }.getOrDefault(emptyList())
+            val brave = runCatchingCancellable { scrapeBraveHtml(query) }.getOrDefault(emptyList())
+            val bing = runCatchingCancellable { scrapeBingHtml(query) }.getOrDefault(emptyList())
             allHits.addAll(brave + bing)
         }
 
@@ -338,7 +338,7 @@ object OpenWebOsintScraper {
         val href = raw.replace("&amp;", "&").trim()
         if (!href.contains("bing.com/ck/a")) return href
         val encoded = Regex("""[?&]u=a1([^&]+)""").find(href)?.groupValues?.get(1) ?: return href
-        return runCatching {
+        return runCatchingCancellable {
             val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
             String(Base64.getUrlDecoder().decode(padded), Charsets.UTF_8)
         }.getOrDefault(href).takeIf { it.startsWith("http") } ?: href
@@ -434,7 +434,7 @@ object OpenWebOsintScraper {
         val resp = ScanHttp.get(url, timeoutMs = 10_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val children = JSONObject(resp.body)
                 .optJSONObject("data")
                 ?.optJSONArray("children") ?: return emptyList()
@@ -464,7 +464,7 @@ object OpenWebOsintScraper {
         val resp = ScanHttp.get(url, timeoutMs = 10_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val hits = JSONObject(resp.body).optJSONArray("hits") ?: return emptyList()
             (0 until hits.length()).mapNotNull { i ->
                 val h = hits.optJSONObject(i) ?: return@mapNotNull null
@@ -495,7 +495,7 @@ object OpenWebOsintScraper {
         val resp = ScanHttp.get(url, timeoutMs = 10_000, headers = headers)
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val items = JSONObject(resp.body).optJSONArray("items") ?: return emptyList()
             (0 until items.length()).mapNotNull { i ->
                 val item = items.optJSONObject(i) ?: return@mapNotNull null
@@ -526,7 +526,7 @@ object OpenWebOsintScraper {
         val resp = ScanHttp.get(url, timeoutMs = 10_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val elements = JSONObject(resp.body).optJSONArray("elements") ?: return emptyList()
             (0 until elements.length()).mapNotNull { i ->
                 val tags = elements.optJSONObject(i)?.optJSONObject("tags") ?: return@mapNotNull null

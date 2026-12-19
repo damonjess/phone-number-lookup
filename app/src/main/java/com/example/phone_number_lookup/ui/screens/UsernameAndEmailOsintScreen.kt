@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +81,7 @@ import com.example.phone_number_lookup.ui.components.EnrichedProfilesSection
 import com.example.phone_number_lookup.ui.components.GoogleCommentsSection
 import com.example.phone_number_lookup.ui.components.IssuesSection
 import com.example.phone_number_lookup.ui.components.LoadingRow
+import com.example.phone_number_lookup.ui.components.EmailScanPrivacyNotice
 import com.example.phone_number_lookup.ui.components.Notice
 import com.example.phone_number_lookup.ui.components.NumberedLinksHubCard
 import com.example.phone_number_lookup.ui.components.OpenWebMentionsSection
@@ -101,7 +103,6 @@ import com.example.phone_number_lookup.ui.components.openUrl
 import com.example.phone_number_lookup.ui.viewmodels.UsernameAndEmailOsintViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -112,6 +113,8 @@ fun UsernameAndEmailOsintScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
+    val evidenceDateFormatter = remember(locale) { SimpleDateFormat("yyyy-MM-dd HH:mm", locale) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         com.example.phone_number_lookup.NativeWebScraper.init(context)
     }
@@ -252,10 +255,7 @@ fun UsernameAndEmailOsintScreen(
 
         if (uiState.subTabState == 1) {
             Spacer(Modifier.height(Space.md))
-            Notice(
-                "Email scans query public third-party services (Google, DuckDuckGo, Brave, Bing, Yahoo, Reddit, GitHub, XposedOrNot, HudsonRock, Cloudflare DoH, Gravatar, Keybase) directly over HTTPS.",
-                tone = Tone.NEUTRAL
-            )
+            EmailScanPrivacyNotice()
         }
 
         // The run progress stays next to the button, so it is visible without scrolling
@@ -1188,7 +1188,7 @@ fun UsernameAndEmailOsintScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 SubHeading("Evidence timeline")
                                 Text(
-                                    "${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(report.checkedAt))} — XposedOrNot, LeakCheck, HudsonRock, COMB & Pastebin lookup completed",
+                                    "${evidenceDateFormatter.format(Date(report.checkedAt))} — XposedOrNot, LeakCheck, HudsonRock, COMB & Pastebin lookup completed",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     softWrap = true

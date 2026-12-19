@@ -84,6 +84,7 @@ import com.example.phone_number_lookup.UsernameHit
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
+import com.example.phone_number_lookup.runCatchingCancellable
 
 private val IbCardBg = Color(0xFF121215)
 private val IbCardBorder = Color(0xFF242429)
@@ -500,7 +501,7 @@ fun EmailIntelDashboard(
             if (yearRegex.matches(norm)) return "$norm-01-01"
             val dmyFormats = listOf("d MMM yyyy", "dd MMM yyyy", "MMM d, yyyy", "MMMM d, yyyy")
             for (fmt in dmyFormats) {
-                val parsed = runCatching {
+                val parsed = runCatchingCancellable {
                     val sdf = SimpleDateFormat(fmt, Locale.ENGLISH)
                     sdf.isLenient = false
                     sdf.parse(cleaned)
@@ -2639,7 +2640,7 @@ private fun extractDomain(url: String, siteFallback: String): String {
 
 private fun formatIntelBaseDate(raw: String): String {
     val clean = raw.trim().take(10)
-    return runCatching {
+    return runCatchingCancellable {
         val parser = SimpleDateFormat("yyyy-MM-dd", Locale.UK)
         val parsed = parser.parse(clean)
         if (parsed != null) {
@@ -2654,7 +2655,7 @@ private fun openLocationSafely(
     onOpenUrl: (String) -> Unit
 ) {
     val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(query)}"))
-    runCatching {
+    runCatchingCancellable {
         context.startActivity(geoIntent)
     }.onFailure {
         onOpenUrl("https://www.openstreetmap.org/search?query=${Uri.encode(query)}")

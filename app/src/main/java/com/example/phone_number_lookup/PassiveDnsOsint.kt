@@ -36,7 +36,7 @@ object MnemonicPassiveDns {
             parse(response.body)
         }
 
-    internal fun parse(body: String): List<PassiveDnsRecord> = runCatching {
+    internal fun parse(body: String): List<PassiveDnsRecord> = runCatchingCancellable {
         val root = JSONObject(body)
         if (root.optInt("responseCode", 200) != 200) return emptyList()
         val data = root.optJSONArray("data") ?: return emptyList()
@@ -64,7 +64,7 @@ object MnemonicPassiveDns {
 
     private fun epochDate(value: Long): String? {
         if (value <= 0L) return null
-        return runCatching {
+        return runCatchingCancellable {
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(value))
         }.getOrNull()
     }

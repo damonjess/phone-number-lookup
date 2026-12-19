@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.example.phone_number_lookup.runCatchingCancellable
 
 data class UsernameAndEmailOsintUiState(
     val subTabState: Int = 0, // 0: Username, 1: Email, 2: Domain & Network
@@ -386,7 +387,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     // Report real site-by-site progress so the UI percentage matches work done.
                     val lastPercent = java.util.concurrent.atomic.AtomicInteger(-1)
                     val nativeDef = async {
-                        runCatching {
+                        runCatchingCancellable {
                             UsernameScanner.scan(
                                 username = target,
                                 limit = nativeLimit,
@@ -421,7 +422,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 return@start
             }
 
-            val apiHits = runCatching { PublicProfileApis.lookup(target) }.getOrDefault(emptyList())
+            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(target) }.getOrDefault(emptyList())
             val mergedHits = mergeProfileFacts(outcome.confirmed, apiHits)
 
             if (scans.isCurrent(active)) {
@@ -445,12 +446,12 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
             coroutineScope {
                 val dossiersDef = async {
-                    runCatching {
+                    runCatchingCancellable {
                         DeepProfileScraper.scrapeUsernameDossier(target, mergedHits)
                     }.getOrDefault(emptyList())
                 }
                 val webMentionsDef = async {
-                    runCatching {
+                    runCatchingCancellable {
                         OpenWebOsintScraper.scrapeAll(listOf(target))
                     }.getOrNull()
                 }
@@ -458,7 +459,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     val dossiers = dossiersDef.await()
                     val names = dossiers.mapNotNull { it.displayName }.distinct()
                     val locs = dossiers.mapNotNull { it.location }.distinct()
-                    runCatching {
+                    runCatchingCancellable {
                         GoogleCommentScraper.scrapeForUsername(
                             username = target,
                             knownDisplayNames = names,
@@ -486,7 +487,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
         scans.start(token) { active ->
             try {
-                val enrichment = runCatching {
+                val enrichment = runCatchingCancellable {
                     IdentityEnricher.enrich(
                         target,
                         isEmail = false,
@@ -758,7 +759,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
                 val commentsDef = async {
                     val resolvedMeta = metaDef.await()
-                    runCatching {
+                    runCatchingCancellable {
                         GoogleCommentScraper.scrapeForEmail(
                             email = target,
                             knownDisplayNames = discoveredNames,
@@ -775,7 +776,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                         ?: discoveredNames.firstOrNull { ' ' in it.trim() }
                     val currentLocs = (_uiState.value.attributionReport?.locationsFound.orEmpty() +
                         resolvedMeta.mappedLocations.map { AttributedValue(it, "Google Maps") })
-                    runCatching {
+                    runCatchingCancellable {
                         com.example.phone_number_lookup.FreePublicRecordsAndBreachIntel.enrichTarget(
                             email = target,
                             username = target.substringBefore('@'),
@@ -974,7 +975,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         // 5. Keybase / PGP / Wayback Identity Enrichment
         scans.start(token) { active ->
             try {
-                val enrichment = runCatching {
+                val enrichment = runCatchingCancellable {
                     IdentityEnricher.enrich(target, isEmail = true)
                 }.getOrElse {
                     IdentityEnrichment(query = target, providersChecked = 3, providersFailed = 3)
@@ -998,7 +999,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         scans.start(token) { active ->
             val handle = EmailRegistrationScanner.localPart(target)
             val queries = listOfNotNull(target, handle?.takeIf { it.length >= 4 })
-            val openWeb = runCatching { OpenWebOsintScraper.scrapeAll(queries) }.getOrNull()
+            val openWeb = runCatchingCancellable { OpenWebOsintScraper.scrapeAll(queries) }.getOrNull()
             if (scans.isCurrent(active)) {
                 _uiState.update { it.copy(openWebReport = openWeb) }
                 if (openWeb != null) {
@@ -1026,7 +1027,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 }
                 return@start
             }
-            val apiHits = runCatching { PublicProfileApis.lookup(handle) }.getOrDefault(emptyList())
+            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(handle) }.getOrDefault(emptyList())
             val mergedHits = (outcome.confirmed + apiHits)
                 .map { hit -> hit.copy(profileUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)) }
                 .distinctBy { it.profileUrl.lowercase().trimEnd('/') }
@@ -1049,7 +1050,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             }
 
             if (handle.length >= 4) {
-                val handleDossiers = runCatching {
+                val handleDossiers = runCatchingCancellable {
                     DeepProfileScraper.scrapeUsernameDossier(handle, mergedHits)
                 }.getOrDefault(emptyList())
                 if (scans.isCurrent(active)) {

@@ -59,6 +59,7 @@ import com.example.phone_number_lookup.phoneBreachLine
 import com.example.phone_number_lookup.ScrapedWebReport
 import com.example.phone_number_lookup.SearchResultItem
 import com.example.phone_number_lookup.TimelineEvent
+import com.example.phone_number_lookup.runCatchingCancellable
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -1175,7 +1176,7 @@ fun IntelBaseLocationsCard(
                                 android.content.Intent.ACTION_VIEW,
                                 android.net.Uri.parse("geo:0,0?q=${android.net.Uri.encode(cleanLoc)}")
                             )
-                            runCatching {
+                            runCatchingCancellable {
                                 context.startActivity(geoIntent)
                             }.onFailure {
                                 onOpenUrl("https://www.openstreetmap.org/search?query=${android.net.Uri.encode(cleanLoc)}")

@@ -64,7 +64,7 @@ object BreachCatalog {
         if (wanted.isEmpty()) return emptyList()
 
         val matches = mutableListOf<BreachDetail>()
-        runCatching {
+        runCatchingCancellable {
             val entries = org.json.JSONArray(body)
             for (i in 0 until entries.length()) {
                 val entry = entries.optJSONObject(i) ?: continue

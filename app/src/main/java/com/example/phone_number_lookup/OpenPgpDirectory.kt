@@ -132,7 +132,7 @@ object OpenPgpDirectory {
         } catch (_: Exception) {
             null
         } finally {
-            runCatching { connection?.disconnect() }
+            runCatchingCancellable { connection?.disconnect() }
         }
     }
 
@@ -229,7 +229,7 @@ object OpenPgpDirectory {
         return value
     }
 
-    private fun formatEpoch(epochSeconds: Long): String? = runCatching {
+    private fun formatEpoch(epochSeconds: Long): String? = runCatchingCancellable {
         val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         formatter.timeZone = TimeZone.getTimeZone("UTC")
         formatter.format(Date(epochSeconds * 1000L))

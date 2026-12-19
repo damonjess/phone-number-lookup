@@ -114,7 +114,7 @@ object ScanHttp {
         val last = hostLastHit.put(host, now) ?: return
         val waitMs = (last + MIN_HOST_GAP_MS) - now
         if (waitMs > 0) {
-            runCatching { Thread.sleep(waitMs) }
+            runCatchingCancellable { Thread.sleep(waitMs) }
             hostLastHit[host] = System.currentTimeMillis()
         }
     }
@@ -304,6 +304,13 @@ object ScanHttp {
             }
 
             val host = targetUrl.host?.lowercase().orEmpty()
+            // The platform config permits cleartext so the user can point the PC bridge at any
+            // local IP, but all other HTTP traffic stays HTTPS-only.
+            if (targetUrl.protocol.equals("http", ignoreCase = true) && host.isNotBlank() &&
+                !BridgeSettings.isLocalOrPrivateHost(host)
+            ) {
+                return HttpResponse(-1, "", currentUrl, errorKind = "CLEARTEXT_BLOCKED")
+            }
             val isLocalHost = host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2"
             if (!isLocalHost && host.isNotEmpty()) {
                 val cachedDead = deadHostCache[host]
@@ -381,7 +388,7 @@ object ScanHttp {
 
                 val okHeaders = Headers.Builder().apply {
                     headerMap.forEach { (k, v) ->
-                        runCatching { set(k, v) }
+                        runCatchingCancellable { set(k, v) }
                     }
                 }.build()
 
@@ -433,8 +440,8 @@ object ScanHttp {
                         val decodedStream = when {
                             bodyStream == null -> null
                             okHttpClientUsesCronet -> bodyStream // Cronet decodes gzip, deflate, and brotli natively
-                            contentEncoding == "gzip" -> runCatching { GZIPInputStream(bodyStream) }.getOrDefault(bodyStream)
-                            contentEncoding == "deflate" -> runCatching { InflaterInputStream(bodyStream) }.getOrDefault(bodyStream)
+                            contentEncoding == "gzip" -> runCatchingCancellable { GZIPInputStream(bodyStream) }.getOrDefault(bodyStream)
+                            contentEncoding == "deflate" -> runCatchingCancellable { InflaterInputStream(bodyStream) }.getOrDefault(bodyStream)
                             else -> bodyStream
                         }
 
@@ -461,7 +468,7 @@ object ScanHttp {
                 if (redirected) continue
 
                 // Single backoff retry for HTTP 429 on paced hosts
-                runCatching { Thread.sleep(1_500L) }
+                runCatchingCancellable { Thread.sleep(1_500L) }
                 exec()?.let { return it }
                 if (redirected) continue
                 return HttpResponse(429, "", currentUrl, errorKind = "RATE_LIMITED")
@@ -477,7 +484,7 @@ object ScanHttp {
                 return HttpResponse(-1, "", currentUrl, errorKind = "TLS")
             } catch (e: ConnectException) {
                 if (host in PACED_HOSTS) {
-                    runCatching { Thread.sleep(1_500L) }
+                    runCatchingCancellable { Thread.sleep(1_500L) }
                     executeOnce?.invoke()?.let { return it }
                 }
                 return HttpResponse(-1, "", currentUrl, errorKind = "REFUSED")
@@ -503,7 +510,7 @@ object ScanHttp {
                     else -> "NETWORK"
                 }
                 if (kind == "REFUSED" && host in PACED_HOSTS) {
-                    runCatching { Thread.sleep(1_500L) }
+                    runCatchingCancellable { Thread.sleep(1_500L) }
                     executeOnce?.invoke()?.let { return it }
                 }
                 return HttpResponse(-1, "", currentUrl, errorKind = kind)

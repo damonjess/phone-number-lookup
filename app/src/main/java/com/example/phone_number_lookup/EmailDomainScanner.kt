@@ -296,7 +296,7 @@ object EmailDomainScanner {
         val md5 = OsintDatasets.transformAccount(email, AccountMode.HASH_MD5)
         val response = ScanHttp.get("https://en.gravatar.com/$md5.json", timeoutMs = 8_000)
         if (!response.isOk || response.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val entry = JSONObject(response.body).optJSONArray("entry")?.optJSONObject(0) ?: return null
             val displayName = entry.optCleanString("displayName")
             val username = entry.optCleanString("preferredUsername")
@@ -329,8 +329,8 @@ object EmailDomainScanner {
         for (url in endpoints) {
             val response = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/dns-json"))
             if (!response.isOk || response.body.isBlank()) continue
-            val parsed = runCatching {
-                val answers = JSONObject(response.body).optJSONArray("Answer") ?: return@runCatching emptyList()
+            val parsed = runCatchingCancellable {
+                val answers = JSONObject(response.body).optJSONArray("Answer") ?: return@runCatchingCancellable emptyList()
                 (0 until answers.length()).mapNotNull {
                     answers.optJSONObject(it)?.optString("data")?.trim('"')?.takeIf { v -> v.isNotBlank() }
                 }

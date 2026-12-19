@@ -9,7 +9,7 @@ import java.net.URLEncoder
 object QuickCheckTabs {
 
     fun openUrl(context: Context, url: String) {
-        runCatching {
+        runCatchingCancellable {
             CustomTabsIntent.Builder()
                 .setShowTitle(true)
                 .build()
@@ -18,7 +18,7 @@ object QuickCheckTabs {
     }
 
     fun openSiteSearch(context: Context, profileUrl: String, username: String) {
-        val domain = runCatching { URL(profileUrl).host.removePrefix("www.") }
+        val domain = runCatchingCancellable { URL(profileUrl).host.removePrefix("www.") }
             .getOrDefault("")
         val query = if (domain.isNotBlank()) {
             "site:$domain \"$username\""

@@ -1,18 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
+   Data extraction rules for Android 12 and higher. android:allowBackup is false, so cloud backup
+   is off. Excludes are repeated for cloud backup and device-to-device transfer as a second layer.
    See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- Scan history and the PhoneInfoga server address stay on the device only. -->
+        <!-- Scan history, login tokens, cached profiles and local PC settings stay on the device only. -->
         <exclude domain="sharedpref" path="number_finder_history.xml"/>
         <exclude domain="sharedpref" path="phoneinfoga_prefs.xml"/>
+        <exclude domain="sharedpref" path="osint_runtime_auth.xml"/>
+        <exclude domain="sharedpref" path="osint_gaia_index_v1.xml"/>
+        <exclude domain="sharedpref" path="osint_harvest_cache_v4.xml"/>
+        <exclude domain="sharedpref" path="pc_bridge_prefs.xml"/>
+        <exclude domain="sharedpref" path="local_network_permission_prefs.xml"/>
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="number_finder_history.xml"/>
+        <exclude domain="sharedpref" path="phoneinfoga_prefs.xml"/>
+        <exclude domain="sharedpref" path="osint_runtime_auth.xml"/>
+        <exclude domain="sharedpref" path="osint_gaia_index_v1.xml"/>
+        <exclude domain="sharedpref" path="osint_harvest_cache_v4.xml"/>
+        <exclude domain="sharedpref" path="pc_bridge_prefs.xml"/>
+        <exclude domain="sharedpref" path="local_network_permission_prefs.xml"/>
     </device-transfer>
-    -->
 </data-extraction-rules>

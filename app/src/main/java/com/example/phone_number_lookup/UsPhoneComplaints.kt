@@ -98,7 +98,7 @@ object UsPhoneComplaints {
         val topSubjects: List<ComplaintTally>
     )
 
-    internal fun parseFtc(body: String): FtcResult? = runCatching {
+    internal fun parseFtc(body: String): FtcResult? = runCatchingCancellable {
         val complaints = JSONObject(body).optJSONObject("complaints") ?: return null
         val subjects = mutableListOf<ComplaintTally>()
         complaints.optJSONArray("top_subjects")?.let { arr ->
@@ -129,7 +129,7 @@ object UsPhoneComplaints {
             maxBodyChars = 20_000
         )
         if (!countResponse.isOk || countResponse.body.isBlank()) return null
-        val total = runCatching {
+        val total = runCatchingCancellable {
             JSONArray(countResponse.body).optJSONObject(0)?.optString("count")?.toIntOrNull() ?: 0
         }.getOrDefault(0)
 
@@ -152,7 +152,7 @@ object UsPhoneComplaints {
         val lastSeen: String?
     )
 
-    internal fun parseFccRows(total: Int, body: String): FccResult? = runCatching {
+    internal fun parseFccRows(total: Int, body: String): FccResult? = runCatchingCancellable {
         val arr = JSONArray(body)
         val counts = LinkedHashMap<String, Int>()
         var newest: String? = null

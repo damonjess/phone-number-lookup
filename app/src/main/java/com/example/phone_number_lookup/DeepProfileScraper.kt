@@ -207,7 +207,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val authorName = root.optString("author_name").takeIf { it.isNotBlank() } ?: return null
             // Reject TikTok's default "用户<digits>" stub placeholder for unconfigured/empty accounts
@@ -235,7 +235,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val authorName = root.optString("author_name").takeIf { it.isNotBlank() } ?: return null
             val authorUrl = root.optString("author_url").takeIf { it.startsWith("http") } ?: profileUrl
@@ -259,7 +259,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val author = root.optString("author_name").takeIf { it.isNotBlank() } ?: return null
             val rawDesc = root.optString("description").takeIf { it.isNotBlank() }
@@ -337,7 +337,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val user = JSONObject(resp.body).optJSONArray("users")?.optJSONObject(0) ?: return null
             val username = user.optString("username").takeIf { it.isNotBlank() } ?: return null
             if (!username.equals(u, ignoreCase = true)) return null
@@ -363,7 +363,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val entry = JSONObject(resp.body).optJSONArray("entry")?.optJSONObject(0) ?: return null
             val pref = entry.optString("preferredUsername").ifBlank { u }
             val display = entry.optString("displayName").takeIf { it.isNotBlank() }
@@ -391,7 +391,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val data = JSONObject(resp.body).optJSONArray("data")?.optJSONObject(0) ?: return null
             val id = data.optLong("id", -1L)
             if (id <= 0L) return null
@@ -414,7 +414,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val user = root.optString("user").ifBlank { u }
             val fullname = root.optString("fullname").takeIf { it.isNotBlank() && it != "null" }
@@ -450,7 +450,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val username = root.optString("username").ifBlank { u }
             val name = root.optString("name").takeIf { it.isNotBlank() && it != "null" }
@@ -483,7 +483,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val status = root.optString("status")
             if (status != "success" && !root.optBoolean("success", false)) return null
@@ -514,7 +514,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank() || !resp.body.trim().startsWith("[")) return null
-        return runCatching {
+        return runCatchingCancellable {
             val arr = org.json.JSONArray(resp.body)
             val gemNames = (0 until minOf(arr.length(), 6)).mapNotNull { i ->
                 arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }
@@ -536,7 +536,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val user = JSONObject(resp.body).optJSONObject("user") ?: return null
             val login = user.optString("login").takeIf { it.isNotBlank() } ?: return null
             val name = user.optString("name").takeIf { it.isNotBlank() && it != "null" }
@@ -556,7 +556,7 @@ object DeepProfileScraper {
     private fun fetchVimeoUser(u: String): EnrichedProfileCard? {
         val resp = ScanHttp.get("https://vimeo.com/api/v2/${ScanHttp.encode(u)}/info.json", timeoutMs = 8_000)
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val name = root.optString("display_name").takeIf { it.isNotBlank() } ?: return null
             val bio = BreachCatalog.plainText(root.optString("bio")).takeIf { it.isNotBlank() }
@@ -582,7 +582,7 @@ object DeepProfileScraper {
             timeoutMs = 8_000
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             if (root.has("error")) return null
             val screen = root.optString("screenname").takeIf { it.isNotBlank() } ?: return null
@@ -603,7 +603,7 @@ object DeepProfileScraper {
     private fun fetchScratchUser(u: String): EnrichedProfileCard? {
         val resp = ScanHttp.get("https://api.scratch.mit.edu/users/${ScanHttp.encode(u)}", timeoutMs = 8_000)
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val username = root.optString("username").takeIf { it.isNotBlank() } ?: return null
             val profile = root.optJSONObject("profile")
@@ -624,7 +624,7 @@ object DeepProfileScraper {
     private fun fetchMinecraftUser(u: String): EnrichedProfileCard? {
         val resp = ScanHttp.get("https://api.mojang.com/users/profiles/minecraft/${ScanHttp.encode(u)}", timeoutMs = 8_000)
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val id = root.optString("id").takeIf { it.isNotBlank() } ?: return null
             val name = root.optString("name", u)
@@ -673,7 +673,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val data = JSONObject(resp.body).optJSONObject("data") ?: return null
             val name = data.optString("name").ifBlank { return null }
             val sub = data.optJSONObject("subreddit")
@@ -706,7 +706,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val handle = root.optString("handle").ifBlank { return null }
             val desc = root.optString("description").takeIf { it.isNotBlank() }
@@ -732,7 +732,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val acct = root.optString("acct").ifBlank { return null }
             val rawNote = root.optString("note")
@@ -768,7 +768,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val id = root.optString("username").ifBlank { return null }
             val profile = root.optJSONObject("profile")
@@ -802,7 +802,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val username = root.optString("username").ifBlank { return null }
             val joined = root.optLong("joined", 0L)
@@ -826,7 +826,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val username = root.optString("username").ifBlank { return null }
             val links = buildList {
@@ -855,7 +855,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank() || resp.body.trim() == "null") return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val id = root.optString("id").ifBlank { return null }
             val about = BreachCatalog.plainText(root.optString("about")).takeIf { it.isNotBlank() }
@@ -880,7 +880,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(resp.body)
             val username = root.optString("username").ifBlank { return null }
             val company = root.optString("company").takeIf { it.isNotBlank() }
@@ -904,7 +904,7 @@ object DeepProfileScraper {
             headers = mapOf("Accept" to "application/json")
         )
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val objects = JSONObject(resp.body).optJSONArray("objects") ?: return null
             if (objects.length() == 0) return null
             val emails = LinkedHashSet<String>()
@@ -943,7 +943,7 @@ object DeepProfileScraper {
         val url = "https://en.wikipedia.org/w/api.php?action=query&meta=globaluserinfo&guiuser=${ScanHttp.encode(u)}&guiprop=editcount|merged&format=json"
         val resp = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val gui = JSONObject(resp.body).optJSONObject("query")?.optJSONObject("globaluserinfo") ?: return null
             if (gui.has("missing")) return null
             val name = gui.optString("name").ifBlank { return null }
@@ -964,7 +964,7 @@ object DeepProfileScraper {
         val url = "https://api.stackexchange.com/2.3/users?inname=${ScanHttp.encode(u)}&site=stackoverflow&pagesize=3"
         val resp = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return null
-        return runCatching {
+        return runCatchingCancellable {
             val items = JSONObject(resp.body).optJSONArray("items") ?: return null
             val exact = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
                 .firstOrNull { it.optString("display_name").equals(u, ignoreCase = true) } ?: return null

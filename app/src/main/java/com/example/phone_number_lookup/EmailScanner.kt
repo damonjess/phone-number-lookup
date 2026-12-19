@@ -376,7 +376,7 @@ object EmailScanner {
     /** Extracts breach year and exposed data classes from XposedOrNot's breach-analytics response. */
     private fun parseDetailedAnalytics(body: String): Map<String, String> {
         val map = LinkedHashMap<String, String>()
-        runCatching {
+        runCatchingCancellable {
             val root = JSONObject(body)
             val details = root.optJSONObject("ExposedBreaches")?.optJSONArray("breaches_details") ?: return emptyMap()
             for (i in 0 until details.length()) {
@@ -402,7 +402,7 @@ object EmailScanner {
 
     /** Extracts password storage strength metrics & per-breach password risk from XposedOrNot. */
     internal fun parseXposedOrNotPasswordMetrics(body: String): PasswordStorageMetrics {
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(body)
             val pwdStrength = root.optJSONObject("BreachMetrics")
                 ?.optJSONArray("passwords_strength")
@@ -458,7 +458,7 @@ object EmailScanner {
     }
 
     internal fun parseLeakCheckPublic(body: String): LeakCheckResult {
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(body)
             if (!root.optBoolean("success", false)) return LeakCheckResult()
             val fields = mutableListOf<String>()
@@ -508,7 +508,7 @@ object EmailScanner {
     }
 
     internal fun parseHudsonRockStealers(cleanEmail: String, body: String): HudsonRockStealers {
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(body)
             val stealers = root.optJSONArray("stealers") ?: return HudsonRockStealers()
             val findings = mutableListOf<String>()
@@ -590,7 +590,7 @@ object EmailScanner {
     }
 
     internal fun parseProxyNovaComb(cleanEmail: String, body: String): CombResult {
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(body)
             val count = root.optInt("count", 0)
             val lines = root.optJSONArray("lines")
@@ -665,7 +665,7 @@ object EmailScanner {
         localPart: String,
         body: String
     ): HandleCombResult {
-        return runCatching {
+        return runCatchingCancellable {
             val lines = JSONObject(body).optJSONArray("lines") ?: return HandleCombResult()
             val exactEmailCreds = mutableListOf<LeakedCredential>()
             val siblingHandleCreds = mutableListOf<LeakedCredential>()
@@ -727,9 +727,9 @@ object EmailScanner {
      */
     private suspend fun checkWebCredentialSnippets(cleanEmail: String): PasteDumpResult = kotlinx.coroutines.coroutineScope {
         val dork = "\"$cleanEmail:\""
-        val braveDef = async { runCatching { OpenWebOsintScraper.scrapeBraveHtml(dork) }.getOrDefault(emptyList()) }
-        val bingDef = async { runCatching { OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList()) }
-        val ghDef = async { runCatching { OpenWebOsintScraper.scrapeGitHubIssuesAndCommits(cleanEmail) }.getOrDefault(emptyList()) }
+        val braveDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(dork) }.getOrDefault(emptyList()) }
+        val bingDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList()) }
+        val ghDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeGitHubIssuesAndCommits(cleanEmail) }.getOrDefault(emptyList()) }
 
         val items = braveDef.await() + bingDef.await() + ghDef.await()
         if (items.isEmpty()) return@coroutineScope PasteDumpResult()

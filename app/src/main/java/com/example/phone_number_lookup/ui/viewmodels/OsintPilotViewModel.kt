@@ -31,6 +31,39 @@ data class OsintPilotUiState(
     val exportStatus: String? = null
 )
 
+/**
+ * State after the user cancels a running scan: keep the partial report (or make a minimal one),
+ * mark it cancelled, stop running rows, and add it to the session history.
+ */
+internal fun OsintPilotUiState.withScanCancelled(now: Long = System.currentTimeMillis()): OsintPilotUiState {
+    val base = report ?: PilotInvestigationReport(
+        target = targetInput.trim(),
+        detectedType = targetType,
+        startedAt = now,
+        finishedAt = now,
+        isRunning = false,
+        isCancelled = true
+    )
+    val cancelled = base.copy(
+        isRunning = false,
+        isCancelled = true,
+        finishedAt = base.finishedAt ?: now,
+        agentStatuses = base.agentStatuses.map { check ->
+            if (check.isRunning) {
+                check.copy(isRunning = false, statusText = "Stopped — scan cancelled")
+            } else {
+                check
+            }
+        }
+    )
+    return copy(
+        isInvestigating = false,
+        report = cancelled,
+        investigationHistory = (listOf(cancelled) + investigationHistory).distinctBy { it.investigationId },
+        exportStatus = null
+    )
+}
+
 class OsintPilotViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(OsintPilotUiState())
@@ -118,6 +151,17 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /** Stops the running scan and keeps the partial report, marked as cancelled. */
+    fun cancelInvestigation() {
+        val state = _uiState.value
+        if (!state.isInvestigating && state.report?.isRunning != true) return
+        investigationJob?.cancel()
+        investigationJob = null
+        runToken++
+        val now = System.currentTimeMillis()
+        _uiState.update { it.withScanCancelled(now) }
+    }
+
     /** Reopens a finished report from the session history without re-running it. */
     fun restoreReport(report: PilotInvestigationReport) {
         investigationJob?.cancel()
@@ -147,15 +191,16 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
         val sections = mutableListOf<PdfSection>()
 
         sections += PdfSection(
-            heading = "Autonomous Agent Investigation Status",
+            heading = "Specialist Check Status",
             lines = rep.agentStatuses.map {
                 "${it.agentName} [${it.question}]: ${it.statusText} (${it.countBadge ?: "Complete"})"
             }
         )
 
         if (!rep.aiSummary.isNullOrBlank()) {
+            val summaryKind = if (rep.aiSummaryIsModelGenerated) "AI Summary" else "Rule-based Summary"
             sections += PdfSection(
-                heading = "AI Synthesis [${rep.aiRiskLevel ?: "INFO"}]",
+                heading = "$summaryKind [${rep.aiRiskLevel ?: "INFO"}]",
                 lines = listOf(rep.aiSummary)
             )
         }

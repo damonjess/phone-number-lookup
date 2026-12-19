@@ -142,7 +142,7 @@ object SanctionsScreener {
             File(File(ctx.cacheDir, "sanctions"), "${source.key}.csv")
         }
         if (cacheFile != null && cacheFile.isFile) {
-            val fresh = runCatching {
+            val fresh = runCatchingCancellable {
                 cacheFile.bufferedReader().use { reader ->
                     val savedAt = reader.readLine()?.trim()?.toLongOrNull() ?: 0L
                     if (System.currentTimeMillis() - savedAt > TTL_MS) return@use null
@@ -160,7 +160,7 @@ object SanctionsScreener {
         if (!response.isOk || response.body.isBlank()) return null
         if (!response.body.contains("\"name\"")) return null
         if (cacheFile != null) {
-            runCatching {
+            runCatchingCancellable {
                 cacheFile.parentFile?.mkdirs()
                 val temp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
                 temp.bufferedWriter().use { writer ->

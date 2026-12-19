@@ -168,7 +168,7 @@ object DomainNetworkOsint {
      * city/country. The location belongs to the server, not to a person.
      */
     private fun fetchIpInfo(ip: String): IpGeoSummary? {
-        val reverse = runCatching { queryDns("$ip.in-addr.arpa", "PTR") }.getOrDefault(emptyList())
+        val reverse = runCatchingCancellable { queryDns("$ip.in-addr.arpa", "PTR") }.getOrDefault(emptyList())
         val response = ScanHttp.get(
             "https://ipwho.is/${ScanHttp.encode(ip)}",
             timeoutMs = 10_000,
@@ -208,7 +208,7 @@ object DomainNetworkOsint {
         val url = "https://cloudflare-dns.com/dns-query?name=${ScanHttp.encode(domain)}&type=$type"
         val response = ScanHttp.get(url, timeoutMs = 8_000, headers = mapOf("Accept" to "application/dns-json"))
         if (!response.isOk || response.body.isBlank()) return emptyList()
-        return runCatching {
+        return runCatchingCancellable {
             val answers = JSONObject(response.body).optJSONArray("Answer") ?: return emptyList()
             (0 until answers.length()).mapNotNull { i ->
                 answers.optJSONObject(i)?.optString("data")?.trim('"', '.')?.takeIf { it.isNotBlank() }
@@ -224,7 +224,7 @@ object DomainNetworkOsint {
         )
         if (!response.isOk || response.body.isBlank()) return null
 
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val handle = root.optString("handle").takeIf { it.isNotBlank() }
 
@@ -298,7 +298,7 @@ object DomainNetworkOsint {
         val response = ScanHttp.get(url, timeoutMs = 15_000, headers = mapOf("Accept" to "application/json"))
         if (!response.isOk || response.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val arr = JSONArray(response.body)
             val subs = LinkedHashSet<String>()
             for (i in 0 until arr.length()) {
@@ -324,7 +324,7 @@ object DomainNetworkOsint {
         )
         if (!response.isOk || response.body.isBlank()) return null
 
-        return runCatching {
+        return runCatchingCancellable {
             val root = JSONObject(response.body)
             val ports = root.optJSONArray("ports").toIntList()
             val hostnames = root.optJSONArray("hostnames").toStringList()

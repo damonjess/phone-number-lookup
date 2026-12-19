@@ -167,7 +167,7 @@ object FreePublicRecordsAndBreachIntel {
                 headers = mapOf("Accept" to "application/json")
             )
             if (lcResp.isOk && lcResp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val root = JSONObject(lcResp.body)
                     if (root.optBoolean("success", false)) {
                         val fieldsArr = root.optJSONArray("fields")
@@ -198,7 +198,7 @@ object FreePublicRecordsAndBreachIntel {
                 headers = mapOf("Accept" to "application/json")
             )
             if (xonResp.isOk && xonResp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val root = JSONObject(xonResp.body)
                     val metrics = root.optJSONObject("BreachMetrics")
                     val pwdStrength = metrics?.optJSONArray("passwords_strength")?.optJSONObject(0)
@@ -233,7 +233,7 @@ object FreePublicRecordsAndBreachIntel {
                 headers = mapOf("Accept" to "application/json")
             )
             if (hrResp.isOk && hrResp.body.isNotBlank()) {
-                runCatching {
+                runCatchingCancellable {
                     val stealers = JSONObject(hrResp.body).optJSONArray("stealers")
                     if (stealers != null) {
                         for (i in 0 until stealers.length()) {
@@ -385,7 +385,7 @@ object FreePublicRecordsAndBreachIntel {
         val resp = ScanHttp.get(url, timeoutMs = 7_000, headers = mapOf("Accept" to "application/vnd.api+json,application/json"))
         if (!resp.isOk || resp.body.isBlank()) return emptyList()
 
-        return runCatching {
+        return runCatchingCancellable {
             val data = JSONObject(resp.body).optJSONArray("data") ?: return emptyList()
             (0 until data.length()).mapNotNull { i ->
                 val item = data.optJSONObject(i) ?: return@mapNotNull null
@@ -421,7 +421,7 @@ object FreePublicRecordsAndBreachIntel {
         val resp = ScanHttp.get(url, timeoutMs = 5_000, headers = mapOf("Accept" to "application/json"))
         if (!resp.isOk || resp.body.isBlank()) return null
 
-        return runCatching {
+        return runCatchingCancellable {
             val res = JSONObject(resp.body).optJSONObject("result") ?: return null
             val ward = res.optString("admin_ward")
             val district = res.optString("admin_district")

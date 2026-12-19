@@ -85,7 +85,9 @@ import com.example.phone_number_lookup.PilotMediaPhoto
 import com.example.phone_number_lookup.PilotTargetType
 import com.example.phone_number_lookup.SourcedFinding
 import com.example.phone_number_lookup.formatPilotDuration
+import com.example.phone_number_lookup.ui.components.BridgeSettingsCard
 import com.example.phone_number_lookup.ui.components.Notice
+import com.example.phone_number_lookup.ui.components.PilotScanPrivacyNotice
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.ScanProgressBar
 import com.example.phone_number_lookup.ui.components.SectionCard
@@ -96,6 +98,7 @@ import com.example.phone_number_lookup.ui.viewmodels.OsintPilotViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.phone_number_lookup.runCatchingCancellable
 
 @Composable
 fun OsintPilotScreen(
@@ -114,6 +117,10 @@ fun OsintPilotScreen(
     ) {
         item {
             PilotHeader()
+        }
+
+        item {
+            PilotScanPrivacyNotice()
         }
 
         item {
@@ -137,10 +144,18 @@ fun OsintPilotScreen(
                     keyboard?.hide()
                     viewModel.launchInvestigation()
                 },
+                onCancel = {
+                    keyboard?.hide()
+                    viewModel.cancelInvestigation()
+                },
                 hasReport = uiState.report != null,
                 onClearInput = { viewModel.onTargetInputChanged("") },
                 onClearAll = viewModel::clear
             )
+        }
+
+        item {
+            BridgeSettingsCard()
         }
 
         if (uiState.investigationHistory.isNotEmpty()) {
@@ -170,7 +185,11 @@ fun OsintPilotScreen(
 
             if (!report.aiSummary.isNullOrBlank()) {
                 item {
-                    PilotAiSummaryCard(summary = report.aiSummary, riskLevel = report.aiRiskLevel)
+                    PilotAiSummaryCard(
+                        summary = report.aiSummary,
+                        riskLevel = report.aiRiskLevel,
+                        isModelGenerated = report.aiSummaryIsModelGenerated
+                    )
                 }
             }
 
@@ -279,6 +298,7 @@ private fun PilotHistoryCard(
                                     append(entry.detectedType.name)
                                     append(" · ${entry.findings.size} findings")
                                     append(" · ${entry.linkedAccounts.size} accounts")
+                                    if (entry.isCancelled) append(" · cancelled")
                                     entry.finishedAt?.let { finished ->
                                         append(" · took ${formatPilotDuration(finished - entry.startedAt)}")
                                     }
@@ -309,10 +329,10 @@ private fun PilotHeader() {
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "OSINT",
@@ -335,11 +355,11 @@ private fun PilotHeader() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Pill("AUTONOMOUS", tone = Tone.ACCENT)
+            Pill("ON-DEVICE", tone = Tone.ACCENT)
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Six specialist agents and an AI analyst work in parallel across 30+ intelligence sources to deliver complete, sourced dossiers.",
+            text = "Six fixed specialist checks gather evidence from 30+ intelligence sources. An AI model may add a summary when one is available; otherwise a rule-based summary is shown.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -348,7 +368,7 @@ private fun PilotHeader() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PilotTargetInputCard(
+internal fun PilotTargetInputCard(
     input: String,
     selectedType: PilotTargetType,
     locationHint: String,
@@ -365,13 +385,14 @@ private fun PilotTargetInputCard(
     onAliasesChange: (String) -> Unit,
     onToggleContext: () -> Unit,
     onLaunch: () -> Unit,
+    onCancel: () -> Unit,
     hasReport: Boolean,
     onClearInput: () -> Unit,
     onClearAll: () -> Unit
 ) {
     SectionCard(
         title = "INVESTIGATION TARGET",
-        subtitle = "Enter phone, email, username or full name to deploy agents",
+        subtitle = "Enter phone, email, username or full name to run the checks",
         tone = Tone.ACCENT
     ) {
         OutlinedTextField(
@@ -485,7 +506,7 @@ private fun PilotTargetInputCard(
 
         Button(
             onClick = onLaunch,
-            enabled = input.isNotBlank(),
+            enabled = input.isNotBlank() && !isInvestigating,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
         ) {
@@ -496,9 +517,20 @@ private fun PilotTargetInputCard(
                     color = MaterialTheme.colorScheme.onPrimary
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("AGENTS INVESTIGATING...")
+                Text("CHECKS RUNNING...")
             } else {
                 Text("LAUNCH PILOT INVESTIGATION")
+            }
+        }
+
+        if (isInvestigating) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small
+            ) {
+                Text("Cancel scan", style = MaterialTheme.typography.labelMedium)
             }
         }
 
@@ -541,15 +573,18 @@ private fun PilotReportOverviewCard(
         Column(modifier = Modifier.padding(Space.lg)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "INVESTIGATION #${report.investigationId}",
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (report.isRunning) {
                     Surface(
@@ -577,6 +612,8 @@ private fun PilotReportOverviewCard(
                             )
                         }
                     }
+                } else if (report.isCancelled) {
+                    Pill("CANCELLED", tone = Tone.WARNING)
                 } else {
                     Pill("REPORT READY", tone = Tone.ACCENT)
                 }
@@ -591,13 +628,21 @@ private fun PilotReportOverviewCard(
                 color = MaterialTheme.colorScheme.primary
             )
             Text(
-                text = "${report.findings.size} total findings verified & source-linked across 6 specialist agents and an AI analyst.",
+                text = if (report.isCancelled) {
+                    "${report.findings.size} findings found from 6 specialist checks · scan cancelled, partial results kept."
+                } else {
+                    "${report.findings.size} findings found & source-linked from 6 specialist checks."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             report.finishedAt?.let { finished ->
                 Text(
-                    text = "Completed in ${formatPilotDuration(finished - report.startedAt)}",
+                    text = if (report.isCancelled) {
+                        "Stopped after ${formatPilotDuration(finished - report.startedAt)}"
+                    } else {
+                        "Completed in ${formatPilotDuration(finished - report.startedAt)}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -631,15 +676,19 @@ private fun PilotReportOverviewCard(
 }
 
 @Composable
-private fun PilotAiSummaryCard(summary: String, riskLevel: String?) {
+private fun PilotAiSummaryCard(summary: String, riskLevel: String?, isModelGenerated: Boolean) {
     val tone = when (riskLevel?.uppercase()) {
         "HIGH" -> Tone.DANGER
         "MEDIUM" -> Tone.WARNING
         else -> Tone.ACCENT
     }
     SectionCard(
-        title = "AI SYNTHESIS",
-        subtitle = "Overall intelligence verdict from the AI analyst",
+        title = if (isModelGenerated) "AI SUMMARY" else "RULE-BASED SUMMARY",
+        subtitle = if (isModelGenerated) {
+            "Written by an AI model from the findings in this report"
+        } else {
+            "Built by fixed rules from the findings in this report. No AI model answered."
+        },
         tone = tone
     ) {
         Row(
@@ -670,8 +719,8 @@ private fun PilotAgentsFeedCard(
     isRunning: Boolean
 ) {
     SectionCard(
-        title = "AI AGENT WORKFLOW & DISCOVERY FEED",
-        subtitle = "Six specialist agents and an AI analyst",
+        title = "SPECIALIST CHECK WORKFLOW & DISCOVERY FEED",
+        subtitle = "Six specialist checks and an optional summary",
         tone = Tone.ACCENT
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -793,7 +842,7 @@ private fun PilotMessagingIntelCard(
     val context = LocalContext.current
     val avatarBitmap = remember(telegramPhotoBase64) {
         telegramPhotoBase64?.let { b64 ->
-            runCatching {
+            runCatchingCancellable {
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }.getOrNull()
@@ -802,7 +851,7 @@ private fun PilotMessagingIntelCard(
 
     SectionCard(
         title = "MESSAGING & TELEGRAM INTEL",
-        subtitle = "Workstation FastAPI bridge (MTProto) · ${apps.count { it.verifiedPresence }} verified presence" +
+        subtitle = "PC bridge (MTProto) · ${apps.count { it.verifiedPresence }} reported presence" +
             if (apps.any { it.linkOnly }) " · Chat links are not presence checks" else "",
         tone = Tone.ACCENT
     ) {
@@ -1085,7 +1134,7 @@ private fun PilotPublicRecordsCard(records: List<com.example.phone_number_lookup
     val context = LocalContext.current
     SectionCard(
         title = "PUBLIC RECORDS, COMMENTS & CORPORATE FILINGS",
-        subtitle = "${records.size} verified public entries",
+        subtitle = "${records.size} public entries",
         tone = Tone.ACCENT
     ) {
         records.forEachIndexed { idx, rec ->

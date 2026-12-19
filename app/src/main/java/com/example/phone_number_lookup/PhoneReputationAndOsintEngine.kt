@@ -9,16 +9,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Like [runCatching], but lets coroutine cancellation pass through so a cancelled run stops. */
-internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
-    try {
-        Result.success(block())
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        Result.failure(e)
-    }
-
 enum class SpamSeverity(val label: String) {
     SAFE("Safe"),
     NEUTRAL("Neutral"),
@@ -344,7 +334,7 @@ object PhoneReputationAndOsintEngine {
                     sourceName = "Workstation FastAPI Bridge",
                     status = "OFFLINE",
                     confidence = "Unverified",
-                    detail = "Could not reach http://192.168.1.190:8099"
+                    detail = "Could not reach ${LocalFastApiPhoneBridge.baseUrl}"
                 )
             }
 

@@ -13,8 +13,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.phone_number_lookup.EvidenceKind
@@ -24,7 +26,6 @@ import com.example.phone_number_lookup.UnifiedScanEvidence
 import com.example.phone_number_lookup.UnifiedSourceStatus
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 @Composable
 fun UnifiedEvidenceCard(
@@ -32,6 +33,8 @@ fun UnifiedEvidenceCard(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val locale = LocalConfiguration.current.locales[0]
+    val startedFormatter = remember(locale) { SimpleDateFormat("MMM d, HH:mm", locale) }
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.58f)),
@@ -40,7 +43,7 @@ fun UnifiedEvidenceCard(
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Text("Cross-scanner evidence", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                "${report.scanType} · ${report.target} · started ${SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(report.startedAt))}",
+                "${report.scanType} · ${report.target} · started ${startedFormatter.format(Date(report.startedAt))}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 softWrap = true,

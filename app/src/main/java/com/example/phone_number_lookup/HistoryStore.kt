@@ -18,15 +18,15 @@ data class HistoryEntry(
 class HistoryStore(context: Context) {
     // Local JVM tests do not provide Android's SharedPreferences implementation. Keep a
     // process-local fallback there; on a real device this always uses private app storage.
-    private val preferences: SharedPreferences? = runCatching {
+    private val preferences: SharedPreferences? = runCatchingCancellable {
         context.getSharedPreferences("number_finder_history", Context.MODE_PRIVATE)
     }.getOrNull()
     private var inMemoryEntries: List<HistoryEntry> = emptyList()
     private val key = "entries"
 
-    fun load(): List<HistoryEntry> = runCatching {
+    fun load(): List<HistoryEntry> = runCatchingCancellable {
         val stored = preferences?.getString(key, null)
-        if (stored == null && preferences == null) return@runCatching inMemoryEntries
+        if (stored == null && preferences == null) return@runCatchingCancellable inMemoryEntries
         val array = JSONArray(stored ?: "[]")
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null

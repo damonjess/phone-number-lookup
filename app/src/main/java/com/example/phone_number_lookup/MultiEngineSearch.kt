@@ -14,9 +14,9 @@ object MultiEngineSearch {
         coroutineScope {
             queries.map { q ->
                 async {
-                    val ddg = runCatching { SearchRepository.searchWeb(listOf(q)) }.getOrDefault(SearchResponse(emptyList()))
-                    val brave = runCatching { OpenWebOsintScraper.scrapeBraveHtml(q) }.getOrDefault(emptyList())
-                    val bing = runCatching { OpenWebOsintScraper.scrapeBingHtml(q) }.getOrDefault(emptyList())
+                    val ddg = runCatchingCancellable { SearchRepository.searchWeb(listOf(q)) }.getOrDefault(SearchResponse(emptyList()))
+                    val brave = runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(q) }.getOrDefault(emptyList())
+                    val bing = runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(q) }.getOrDefault(emptyList())
 
                     (ddg.results + brave + bing).map { item ->
                         item.copy(
