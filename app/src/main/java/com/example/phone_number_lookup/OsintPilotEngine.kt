@@ -533,6 +533,83 @@ object OsintPilotEngine {
                     )
                 }
             }
+            u.whoCalls?.let { wc ->
+                val detail = buildString {
+                    append("whocalls.app: ${wc.verdictLabel ?: "Answered"}")
+                    wc.numberType?.let { append(" • type $it") }
+                    (wc.region ?: wc.country)?.let { append(" • $it") }
+                    append(" • ${wc.reviews} review(s)")
+                    if (wc.reports30d > 0) append(" • ${wc.reports30d} in the last 30 days")
+                    wc.trustScore?.let { append(" • trust score $it") }
+                }
+                publicRecords += AttributedValue(detail, "whocalls.app")
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = detail,
+                    sourceName = "whocalls.app",
+                    sourceUrl = wc.profileUrl,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+                if (wc.summary.isNotBlank()) {
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = "whocalls.app summary: ${wc.summary.take(240)}",
+                        sourceName = "whocalls.app (unverified community data)",
+                        sourceUrl = wc.profileUrl,
+                        confidence = ConfidenceLevel.LOW
+                    )
+                }
+                wc.license?.takeIf { it.isNotBlank() }?.let { note ->
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = "whocalls.app licence: ${note.take(200)}",
+                        sourceName = "whocalls.app licence",
+                        sourceUrl = wc.profileUrl,
+                        confidence = ConfidenceLevel.LOW
+                    )
+                }
+            }
+            u.shadyCall?.let { sc ->
+                val detail = buildString {
+                    append("ShadyCall: ${sc.verdictLabel ?: "Answered"}")
+                    sc.score?.let { append(" • score $it") }
+                    sc.typeLabel?.let { append(" • $it") }
+                    sc.location?.let { append(" • $it") }
+                    append(" • ${sc.reports} report(s), ${sc.complaints} complaint(s)")
+                    if (sc.ftcComplaints > 0 || sc.fccComplaints > 0) append(" • FTC ${sc.ftcComplaints} / FCC ${sc.fccComplaints}")
+                    sc.topSubject?.let { append(" • top subject: ${it.take(80)}") }
+                }
+                publicRecords += AttributedValue(detail, "ShadyCall")
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = detail,
+                    sourceName = "ShadyCall",
+                    sourceUrl = sc.url,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+                sc.attribution?.takeIf { it.isNotBlank() }?.let { note ->
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = "ShadyCall note: ${note.take(220)}",
+                        sourceName = "ShadyCall attribution",
+                        sourceUrl = sc.url,
+                        confidence = ConfidenceLevel.LOW
+                    )
+                }
+            }
+            u.nanpaArea?.let { n ->
+                val detail = "NANPA area code ${n.npa}: ${n.summaryLabel()}" +
+                    (n.assignmentDate?.let { " • assigned $it" } ?: "") +
+                    (n.overlay?.takeIf { it.isNotBlank() }?.let { " • overlay $it" } ?: "")
+                publicRecords += AttributedValue(detail, "NANPA Numbering Data")
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = detail,
+                    sourceName = "NANPA Numbering Data",
+                    sourceUrl = NanpaNumberingData.SOURCE_URL,
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
         }
         mergeWorkstationMessaging(
             fastApi = fastApi,
@@ -1328,6 +1405,59 @@ object OsintPilotEngine {
                     confidence = ConfidenceLevel.MEDIUM
                 )
             }
+            dom.ipRdap?.takeIf { it.hasData }?.let { owner ->
+                val detail = "IP RDAP owner: " + listOfNotNull(
+                    owner.name,
+                    owner.handle?.let { "handle $it" },
+                    owner.country,
+                    owner.orgNames.take(2).joinToString(", ").takeIf { it.isNotBlank() },
+                    owner.startAddress?.let { "$it – ${owner.endAddress ?: "?"}" }
+                ).joinToString(" · ")
+                publicRecords += AttributedValue(detail, "IANA RDAP bootstrap")
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = detail,
+                    sourceName = "IP RDAP (IANA bootstrap)",
+                    sourceUrl = owner.link,
+                    confidence = ConfidenceLevel.HIGH
+                )
+            }
+            dom.greyNoise?.takeIf { it.hasData }?.let { gn ->
+                val detail = "GreyNoise: " + listOfNotNull(
+                    if (gn.noise) "internet scanner noise" else null,
+                    if (gn.riot) "common business service (RIOT)" else null,
+                    gn.classification,
+                    gn.name,
+                    gn.lastSeen?.let { "last seen $it" }
+                ).joinToString(" · ")
+                publicRecords += AttributedValue(detail, "GreyNoise Community")
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = detail,
+                    sourceName = "GreyNoise Community",
+                    sourceUrl = gn.link,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
+            dom.hackerTarget?.takeIf { it.hasData }?.let { ht ->
+                val detail = buildString {
+                    append("HackerTarget:")
+                    if (ht.reverseIpHosts.isNotEmpty()) {
+                        append(" ${ht.reverseIpHosts.size} reverse-IP host(s) e.g. ${ht.reverseIpHosts.take(3).joinToString(", ")}")
+                    }
+                    if (ht.hostSearch.isNotEmpty()) {
+                        append(" • host search: ${ht.hostSearch.take(4).joinToString(", ") { "${it.host} → ${it.ip}" }}")
+                    }
+                }
+                publicRecords += AttributedValue(detail, "HackerTarget")
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = detail,
+                    sourceName = "HackerTarget",
+                    sourceUrl = "https://hackertarget.com/",
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
         }
 
         // Process Gravatar Photo
@@ -1917,8 +2047,10 @@ object OsintPilotEngine {
         progress.complete(4, "Sanctions screening answered")
         sanctions?.let { screen ->
             screen.matches.forEach { m ->
+                val isInterpol = m.listName.startsWith("Interpol", ignoreCase = true)
                 val detail = buildString {
-                    append("Sanctions list match (${m.listName}): ${m.entityName}")
+                    append(if (isInterpol) "Interpol public notice match" else "Sanctions list match")
+                    append(" (${m.listName}): ${m.entityName}")
                     if (m.aliases.isNotEmpty()) append(" • aliases: ${m.aliases.joinToString(", ")}")
                     m.birthDate?.let { append(" • DOB: $it") }
                     if (m.countries.isNotEmpty()) append(" • countries: ${m.countries.joinToString(", ")}")
@@ -1927,11 +2059,11 @@ object OsintPilotEngine {
                     if (m.sanctionSummary.isNotBlank()) append(" • ${m.sanctionSummary.take(140)}")
                     append(" • ${m.matchReason}")
                 }
-                publicRecords += AttributedValue(detail, "OpenSanctions / ${m.listName}")
+                publicRecords += AttributedValue(detail, if (isInterpol) "Interpol public notices" else "OpenSanctions / ${m.listName}")
                 findings += SourcedFinding(
                     category = "Public Record",
                     claim = detail,
-                    sourceName = "Sanctions list: ${m.listName}",
+                    sourceName = if (isInterpol) "Interpol public notices" else "Sanctions list: ${m.listName}",
                     sourceUrl = m.entityUrl.takeIf { it.isNotBlank() },
                     confidence = if (m.matchReason.startsWith("Exact")) ConfidenceLevel.HIGH else ConfidenceLevel.LOW
                 )
@@ -1939,16 +2071,16 @@ object OsintPilotEngine {
             if (screen.matches.isNotEmpty()) {
                 findings += SourcedFinding(
                     category = "Public Record",
-                    claim = "Sanctions screening: ${screen.matches.size} possible name match(es) across ${screen.listsChecked.size} list(s). A name match is not proof of identity; confirm date of birth and country.",
-                    sourceName = "OpenSanctions bulk data",
+                    claim = "Sanctions and Interpol screening: ${screen.matches.size} possible name match(es) across ${screen.listsChecked.size} list(s). A name match is not proof of identity; confirm date of birth and country.",
+                    sourceName = "OpenSanctions bulk data & Interpol public notices",
                     sourceUrl = "https://www.opensanctions.org/",
                     confidence = ConfidenceLevel.MEDIUM
                 )
             } else if (screen.listsChecked.isNotEmpty()) {
                 findings += SourcedFinding(
                     category = "Public Record",
-                    claim = "Sanctions screening: no name match in ${screen.listsChecked.joinToString(", ")}",
-                    sourceName = "OpenSanctions bulk data",
+                    claim = "Sanctions and Interpol screening: no name match in ${screen.listsChecked.joinToString(", ")}",
+                    sourceName = "OpenSanctions bulk data & Interpol public notices",
                     sourceUrl = "https://www.opensanctions.org/",
                     confidence = ConfidenceLevel.MEDIUM
                 )
@@ -1967,7 +2099,7 @@ object OsintPilotEngine {
             PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size),
             PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
             PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried Companies House, Gazette, Case Law, GLEIF, SEC EDGAR, NPPES, Wikidata, ICIJ Offshore Leaks & sanctions", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried Companies House, Gazette, Case Law, GLEIF, SEC EDGAR, NPPES, Wikidata, ICIJ Offshore Leaks, sanctions & Interpol", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
             PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size + discoveredPhones.size),
             PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", "Recovered ${photos.size} profile avatars", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )

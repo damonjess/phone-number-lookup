@@ -211,6 +211,10 @@ object UnifiedEvidenceBuilder {
                     (if (report.disifySignals.isNotEmpty()) " · signals: ${report.disifySignals.joinToString(", ")}" else "")
                 items += item(EvidenceKind.DOMAIN, "Disify email validation", detail, "disify.com", EvidenceConfidence.MODERATE, "Free disposable/role/DNS email checker", id = "disify|$target")
             }
+            if (report.kickboxDisposable != null || report.debounceDisposable != null) {
+                val detail = "Kickbox Open=${report.kickboxDisposable ?: "no answer"} · DeBounce=${report.debounceDisposable ?: "no answer"}"
+                items += item(EvidenceKind.DOMAIN, "Extra disposable checks", detail, "Kickbox Open / DeBounce", EvidenceConfidence.MODERATE, "Free keyless disposable-domain checks", id = "keyless-disposable|$target")
+            }
         }
         val sources = mutableListOf<UnifiedSourceStatus>()
         sources += UnifiedSourceStatus(
@@ -313,6 +317,50 @@ object UnifiedEvidenceBuilder {
                 if (place.isNotBlank()) items += item(EvidenceKind.LOCATION, "Hosting location", place, "ipwho.is", EvidenceConfidence.MODERATE, "Approximate location of the server, not a person")
                 info.org?.let { items += item(EvidenceKind.NETWORK, "IP organisation", it, "ipwho.is", EvidenceConfidence.MODERATE, "Network owner for ${info.ip}") }
                 info.asn?.let { items += item(EvidenceKind.NETWORK, "ASN", it, "ipwho.is", EvidenceConfidence.MODERATE, "Autonomous system for ${info.ip}") }
+            }
+            data.ipRdap?.takeIf { it.hasData }?.let { owner ->
+                val value = listOfNotNull(
+                    owner.name,
+                    owner.handle?.let { "handle $it" },
+                    owner.country,
+                    owner.orgNames.take(2).joinToString(", ").takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                items += item(
+                    EvidenceKind.NETWORK,
+                    "IP RDAP owner",
+                    value.ifBlank { owner.ip },
+                    "IANA RDAP bootstrap",
+                    EvidenceConfidence.HIGH,
+                    listOfNotNull(
+                        owner.startAddress?.let { "$it – ${owner.endAddress ?: "?"}" },
+                        owner.registered?.let { "registered $it" }
+                    ).joinToString(" · "),
+                    owner.link
+                )
+            }
+            data.greyNoise?.takeIf { it.hasData }?.let { gn ->
+                items += item(
+                    EvidenceKind.NETWORK,
+                    "GreyNoise community",
+                    listOfNotNull(
+                        if (gn.noise) "internet scanner noise" else null,
+                        if (gn.riot) "common business service" else null,
+                        gn.classification,
+                        gn.name
+                    ).joinToString(" · ").ifBlank { gn.ip },
+                    "GreyNoise Community",
+                    EvidenceConfidence.MODERATE,
+                    listOfNotNull(gn.lastSeen?.let { "last seen $it" }, "Unauthenticated community data (10 requests a day per IP)").joinToString(" · "),
+                    gn.link
+                )
+            }
+            data.hackerTarget?.takeIf { it.hasData }?.let { ht ->
+                ht.reverseIpHosts.take(10).forEach { host ->
+                    items += item(EvidenceKind.NETWORK, "Reverse IP host", host, "HackerTarget", EvidenceConfidence.MODERATE, "Other hosts that share this IP address; shared hosting is common", id = "hackertarget-rev|$host")
+                }
+                ht.hostSearch.take(10).forEach { row ->
+                    items += item(EvidenceKind.NETWORK, "Host search", "${row.host} → ${row.ip}", "HackerTarget", EvidenceConfidence.MODERATE, "Host names returned for this domain; keyless quota is about 20 calls a day", id = "hackertarget-host|${row.host}|${row.ip}")
+                }
             }
             data.networkRegistry?.takeIf { it.hasData }?.let { reg ->
                 reg.asnNumber?.let { asn ->
@@ -422,6 +470,9 @@ object UnifiedEvidenceBuilder {
             UnifiedSourceStatus("RIPEstat / PeeringDB", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.networkRegistry != null -> EvidenceSourceState.RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.networkRegistry != null -> "ASN, announced prefix and PeeringDB network data returned."; else -> "No network registry data captured." }),
             UnifiedSourceStatus("Cert Spotter", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.certSpotter?.hasData == true -> EvidenceSourceState.RESULTS; report.certSpotter != null -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { isScanning -> "Checking certificate transparency issuances."; report == null -> "Not checked."; report.certSpotter?.hasData == true -> "${report.certSpotter.certs.size} certificate(s), ${report.certSpotter.subdomains.size} subdomain(s)."; report.certSpotter != null -> "No certificates returned (possibly the anonymous rate limit)."; else -> "Cert Spotter did not answer." }),
             UnifiedSourceStatus("Common Crawl", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.commonCrawl?.hasData == true -> EvidenceSourceState.RESULTS; report.commonCrawl != null -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { isScanning -> "Checking the latest Common Crawl index."; report == null -> "Not checked."; report.commonCrawl?.hasData == true -> "${report.commonCrawl.captures.size} indexed URL(s) in ${report.commonCrawl.indexId}."; report.commonCrawl != null -> "No indexed URLs in the latest Common Crawl index."; else -> "The Common Crawl index did not answer (rate limit or timeout)." }),
+            UnifiedSourceStatus("IP RDAP (IANA bootstrap)", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.ipRdap != null -> EvidenceSourceState.RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.ipRdap != null -> "Network owner data returned."; else -> "IP RDAP did not answer." }),
+            UnifiedSourceStatus("GreyNoise Community", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.greyNoise?.hasData == true -> EvidenceSourceState.RESULTS; report.greyNoise != null -> EvidenceSourceState.NO_RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.greyNoise?.hasData == true -> "GreyNoise returned classification data."; report?.greyNoise != null -> "No scanner noise record for this IP."; else -> "GreyNoise did not answer (rate limit or timeout)." }),
+            UnifiedSourceStatus("HackerTarget", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.hackerTarget?.hasData == true -> EvidenceSourceState.RESULTS; report.hackerTarget != null && report.hackerTarget.anyAnswered -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { isScanning -> "Checking reverse IP and host search."; report == null -> "Not checked."; report.hackerTarget?.hasData == true -> "Reverse IP and host search data returned."; report.hackerTarget != null && report.hackerTarget.anyAnswered -> "HackerTarget answered with no hosts."; else -> "HackerTarget did not answer or the daily quota is used up." }),
         )
         return UnifiedScanEvidence(target, "Domain / network", startedAt, items.distinctBy { it.id }, sources)
     }

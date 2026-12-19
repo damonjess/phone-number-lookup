@@ -1076,6 +1076,11 @@ fun UsernameAndEmailOsintScreen(
                                         ResultRow("Disify signals", domain.disifySignals.joinToString(", "))
                                     }
                                 }
+                                if (domain.kickboxDisposable != null || domain.debounceDisposable != null) {
+                                    SubHeading("Extra disposable checks (keyless)")
+                                    domain.kickboxDisposable?.let { ResultRow("Kickbox Open", if (it) "Disposable" else "Not disposable") }
+                                    domain.debounceDisposable?.let { ResultRow("DeBounce", if (it) "Disposable" else "Not disposable") }
+                                }
                                 domain.qualityScore?.let { ResultRow("Local quality assessment", "$it / 100") }
                                 if (domain.reasons.isNotEmpty()) {
                                     SubHeading("Why")
@@ -1464,6 +1469,56 @@ fun UsernameAndEmailOsintScreen(
                                     info.org?.let { ResultRow("Organisation", it) }
                                     info.isp?.takeIf { it != info.org }?.let { ResultRow("ISP", it) }
                                     info.asn?.let { ResultRow("ASN", it) }
+                                }
+
+                                net.ipRdap?.let { owner ->
+                                    SubHeading("IP RDAP · network owner · ${owner.ip}")
+                                    owner.name?.let { ResultRow("Network name", it) }
+                                    owner.handle?.let { ResultRow("Handle", it) }
+                                    if (owner.orgNames.isNotEmpty()) ResultRow("Organisation", owner.orgNames.joinToString(", "))
+                                    owner.country?.let { ResultRow("Country", it) }
+                                    if (owner.startAddress != null || owner.endAddress != null) {
+                                        ResultRow("Address range", "${owner.startAddress ?: "?"} – ${owner.endAddress ?: "?"}")
+                                    }
+                                    owner.registered?.let { ResultRow("Registered", it) }
+                                    owner.lastChanged?.let { ResultRow("Last changed", it) }
+                                    if (owner.contactEmails.isNotEmpty()) ResultRow("Contact", owner.contactEmails.joinToString(", "))
+                                    TextButton(onClick = { openUrl(context, owner.link ?: "https://rdap.org/ip/${owner.ip}") }) {
+                                        Text("Open RDAP record ↗")
+                                    }
+                                }
+
+                                net.greyNoise?.let { gn ->
+                                    SubHeading("GreyNoise Community · ${gn.ip}")
+                                    if (gn.hasData) {
+                                        ResultRow("Noise", if (gn.noise) "Observed scanning the internet" else "Not observed")
+                                        ResultRow("RIOT", if (gn.riot) "Common business service" else "No")
+                                        gn.classification?.let { ResultRow("Classification", it) }
+                                        gn.name?.let { ResultRow("Actor / service", it) }
+                                        gn.lastSeen?.let { ResultRow("Last seen", it) }
+                                        gn.link?.let { link ->
+                                            TextButton(onClick = { openUrl(context, link) }) { Text("Open GreyNoise ↗") }
+                                        }
+                                    } else {
+                                        ResultRow("Result", gn.message ?: "No GreyNoise record")
+                                    }
+                                }
+
+                                net.hackerTarget?.let { ht ->
+                                    if (ht.wasAttempted) {
+                                        SubHeading("HackerTarget · keyless (about 20 calls a day)")
+                                        if (ht.reverseIpHosts.isNotEmpty()) {
+                                            ResultRow("Reverse IP hosts", ht.reverseIpHosts.take(10).joinToString(", "))
+                                        }
+                                        ht.reverseIpError?.let { ResultRow("Reverse IP", it) }
+                                        if (ht.hostSearch.isNotEmpty()) {
+                                            ResultRow("Host search", ht.hostSearch.take(10).joinToString(", ") { "${it.host} → ${it.ip}" })
+                                        }
+                                        ht.hostSearchError?.let { ResultRow("Host search", it) }
+                                        if (!ht.hasData && ht.reverseIpError == null && ht.hostSearchError == null) {
+                                            ResultRow("Result", "No hosts returned")
+                                        }
+                                    }
                                 }
 
                                 net.networkRegistry?.takeIf { it.hasData }?.let { reg ->

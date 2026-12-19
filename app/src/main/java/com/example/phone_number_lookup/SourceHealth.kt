@@ -47,6 +47,9 @@ object SourceHealth {
     suspend fun checkAll(phoneInfogaUrl: String): List<SourceHealthResult> = coroutineScope {
         listOf(
             async { timed("tellows") { checkTellows() } },
+            async { timed("whocalls.app") { checkWhoCalls() } },
+            async { timed("ShadyCall") { checkShadyCall() } },
+            async { timed("NANPA area-code file") { checkNanpa() } },
             async { timed("WhoCallsMe (US/CA)") { checkHtml("https://whocallsme.com/Phone-Number.aspx/$US_TEST_DIGITS") } },
             async { timed("800notes (US/CA)") { checkHtml("https://800notes.com/Phone.aspx/1-212-555-0123") } },
             async { timed("DuckDuckGo web search") { checkDuckDuckGo() } },
@@ -72,6 +75,40 @@ object SourceHealth {
         val parsed = SpamScanner.parseReport(response.body, UK_TEST, "www.tellows.co.uk")
         val state = classifyHttp(response.code, formatOk = parsed?.score != null)
         return state to describe(state, response.code)
+    }
+
+    private fun checkWhoCalls(): Pair<HealthState, String> {
+        val testDigits = "12025550142"
+        val response = ScanHttp.get(
+            "https://whocalls.app/api/v1/number/$testDigits",
+            timeoutMs = 12_000,
+            headers = mapOf("Accept" to "application/json"),
+            maxBodyChars = 120_000
+        )
+        val parsed = WhoCallsApp.parse("+$testDigits", response.body)
+        val state = classifyHttp(response.code, formatOk = parsed != null)
+        return state to describe(state, response.code)
+    }
+
+    private fun checkShadyCall(): Pair<HealthState, String> {
+        val response = ScanHttp.get(
+            "https://shadycall.com/api/v1/number/$US_TEST_DIGITS",
+            timeoutMs = 12_000,
+            headers = mapOf("Accept" to "application/json"),
+            maxBodyChars = 120_000
+        )
+        val parsed = ShadyCall.parse(response.body)
+        val state = classifyHttp(response.code, formatOk = parsed != null)
+        return state to describe(state, response.code)
+    }
+
+    private suspend fun checkNanpa(): Pair<HealthState, String> {
+        val area = NanpaNumberingData.lookup("+1$US_TEST_DIGITS")
+        return if (area != null) {
+            HealthState.OK to "Answered: area code ${area.npa} (${area.location ?: "location not listed"})."
+        } else {
+            HealthState.UNREACHABLE to "No usable response (network error, timeout or file format change)."
+        }
     }
 
     /** WhoCallsMe / 800notes: a 404 simply means "no page for this number", which is normal. */

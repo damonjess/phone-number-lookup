@@ -32,7 +32,9 @@ data class EmailDomainReport(
     val mtaStsMode: String? = null,
     val caaRecords: List<String> = emptyList(),
     val caaChecked: Boolean = false,
-    val dnssec: Boolean? = null
+    val dnssec: Boolean? = null,
+    val kickboxDisposable: Boolean? = null,
+    val debounceDisposable: Boolean? = null
 )
 
 object EmailDomainScanner {
@@ -102,6 +104,12 @@ object EmailDomainScanner {
         val disifyDeferred = async {
             withTimeoutOrNull(9_000L) { DisifyChecker.check(clean) }
         }
+        val kickboxDeferred = async {
+            withTimeoutOrNull(8_000L) { KickboxOpen.check(clean) }
+        }
+        val debounceDeferred = async {
+            withTimeoutOrNull(8_000L) { DebounceDisposable.check(clean) }
+        }
         val securityDeferred = async {
             withTimeoutOrNull(20_000L) { EmailDnsSecurityInspector.inspect(domain) }
         }
@@ -113,15 +121,20 @@ object EmailDomainScanner {
         val bimiTxt = bimiDeferred.await()
         val gravatarInfo = gravatarDeferred.await()
         val disify = disifyDeferred.await()
+        val kickboxDisposable = kickboxDeferred.await()
+        val debounceDisposable = debounceDeferred.await()
         val security = securityDeferred.await()
-        val disposable = localDisposable || disify?.disposable == true
+        val disposable = localDisposable || disify?.disposable == true ||
+            kickboxDisposable == true || debounceDisposable == true
         val free = freeDomain || disify?.freeProvider == true
         val role = localRole || disify?.role == true
 
         if (mx == null && txt == null && dmarcTxt == null) {
             return@withContext EmailDomainReport(
                 domain, false, null, null, null, null,
-                disposable, free, role, null, emptyList(), "DNS lookup unavailable"
+                disposable, free, role, null, emptyList(), "DNS lookup unavailable",
+                kickboxDisposable = kickboxDisposable,
+                debounceDisposable = debounceDisposable
             )
         }
 
@@ -201,11 +214,13 @@ object EmailDomainScanner {
 
         if (disposable) {
             score -= 35
-            reasons += if (localDisposable) {
-                "Domain matches the disposable/burner email blocklist"
-            } else {
-                "Disify flagged this address as disposable/temporary (confidence ${disify?.confidence ?: 0}%)"
+            val flaggedBy = buildList {
+                if (localDisposable) add("disposable-domain blocklist")
+                if (disify?.disposable == true) add("Disify")
+                if (kickboxDisposable == true) add("Kickbox Open")
+                if (debounceDisposable == true) add("DeBounce")
             }
+            reasons += "Disposable/temporary email domain flagged by ${flaggedBy.joinToString(", ")}"
         }
         if (free) reasons += "Free/consumer mail provider domain"
         if (role) {
@@ -247,7 +262,9 @@ object EmailDomainScanner {
             mtaStsMode = security?.mtaStsMode,
             caaRecords = security?.caaRecords.orEmpty(),
             caaChecked = security?.caaChecked == true,
-            dnssec = security?.dnssec
+            dnssec = security?.dnssec,
+            kickboxDisposable = kickboxDisposable,
+            debounceDisposable = debounceDisposable
         )
     }
 

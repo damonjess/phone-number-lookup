@@ -34,8 +34,9 @@ data class SanctionsScreenReport(
 /**
  * Screens a person or entity name against the free OpenSanctions bulk files for the
  * US OFAC SDN, US OFAC Consolidated, EU Consolidated, UK Sanctions List and UN Security
- * Council lists. No API key is needed. Files are cached on disk for 7 days when a
- * Context is available. A name match is an investigative lead, not proof of identity.
+ * Council lists. It also queries the free Interpol public Red Notice endpoint.
+ * No API key is needed. Files are cached on disk for 7 days when a Context is available.
+ * A name match is an investigative lead, not proof of identity.
  */
 object SanctionsScreener {
     private data class Source(val key: String, val label: String, val url: String)
@@ -66,8 +67,22 @@ object SanctionsScreener {
                         Triple(source.label, matches, ok)
                     }
                 }.awaitAll()
+                val interpolDef = async { runCatchingCancellable { InterpolNotices.search(query) }.getOrNull() }
+                val interpol = interpolDef.await()
+                val interpolMatches = interpol?.notices.orEmpty().map { notice ->
+                    SanctionsMatch(
+                        listName = "Interpol Red Notice",
+                        entityName = notice.fullName,
+                        entityId = notice.entityId,
+                        birthDate = notice.dateOfBirth,
+                        countries = notice.nationalities,
+                        entityUrl = notice.url,
+                        sanctionSummary = "Public Interpol Red Notice. A name match is a lead, not proof of identity.",
+                        matchReason = "Interpol name search match"
+                    )
+                }
 
-                val allMatches = results.flatMap { it.second }
+                val allMatches = (results.flatMap { it.second } + interpolMatches)
                     .distinctBy { "${it.listName}|${it.entityId}|${it.entityName.lowercase()}" }
                     .sortedBy { if (it.matchReason.startsWith("Exact")) 0 else 1 }
                     .take(12)
@@ -75,8 +90,8 @@ object SanctionsScreener {
                 SanctionsScreenReport(
                     query = query,
                     matches = allMatches,
-                    listsChecked = results.filter { it.third }.map { it.first },
-                    listsFailed = results.filterNot { it.third }.map { it.first }
+                    listsChecked = results.filter { it.third }.map { it.first } + if (interpol != null) listOf("Interpol Red Notices") else emptyList(),
+                    listsFailed = results.filterNot { it.third }.map { it.first } + if (interpol == null) listOf("Interpol Red Notices") else emptyList()
                 )
             }
         }

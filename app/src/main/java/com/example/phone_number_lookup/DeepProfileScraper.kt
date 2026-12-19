@@ -541,12 +541,14 @@ object DeepProfileScraper {
             val login = user.optString("login").takeIf { it.isNotBlank() } ?: return null
             val name = user.optString("name").takeIf { it.isNotBlank() && it != "null" }
             val avatar = user.optString("avatar").takeIf { it.startsWith("http") }
+            val linked = user.optString("url").trim().takeIf { it.startsWith("http") }
             EnrichedProfileCard(
                 platform = "Crates.io (Rust)",
                 handle = login,
-                profileUrl = user.optString("url", "https://crates.io/users/$login"),
+                profileUrl = "https://crates.io/users/$login",
                 displayName = cleanHumanDisplayName(name, login, "Crates.io"),
-                avatarUrl = avatar
+                avatarUrl = avatar,
+                bio = linked?.let { "Linked account: $it" + if (user.optBoolean("github_username_matches", false)) " (GitHub username matches)" else "" }
             )
         }.getOrNull()
     }

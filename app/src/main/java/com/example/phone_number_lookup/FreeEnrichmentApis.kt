@@ -240,6 +240,56 @@ object UnavatarLookup {
     }
 }
 
+/** Kickbox Open: free, keyless disposable-domain check. GET /v1/disposable/{email} returns {"disposable":true}. */
+object KickboxOpen {
+    suspend fun check(email: String): Boolean? = withContext(Dispatchers.IO) {
+        val clean = email.trim()
+        if (clean.isBlank()) return@withContext null
+        val response = ScanHttp.get(
+            url = "https://open.kickbox.com/v1/disposable/${ScanHttp.encode(clean)}",
+            timeoutMs = 8_000,
+            headers = mapOf("Accept" to "application/json"),
+            maxBodyChars = 20_000
+        )
+        if (!response.isOk || response.body.isBlank()) return@withContext null
+        parse(response.body)
+    }
+
+    internal fun parse(body: String): Boolean? = runCatching {
+        parseDisposableFlag(JSONObject(body))
+    }.getOrNull()
+}
+
+/** DeBounce disposable check: free and keyless. GET /?email=... returns {"disposable":"true"}. */
+object DebounceDisposable {
+    suspend fun check(email: String): Boolean? = withContext(Dispatchers.IO) {
+        val clean = email.trim()
+        if (clean.isBlank()) return@withContext null
+        val response = ScanHttp.get(
+            url = "https://disposable.debounce.io/?email=${ScanHttp.encode(clean)}",
+            timeoutMs = 8_000,
+            headers = mapOf("Accept" to "application/json"),
+            maxBodyChars = 20_000
+        )
+        if (!response.isOk || response.body.isBlank()) return@withContext null
+        parse(response.body)
+    }
+
+    internal fun parse(body: String): Boolean? = runCatching {
+        parseDisposableFlag(JSONObject(body))
+    }.getOrNull()
+}
+
+private fun parseDisposableFlag(root: JSONObject): Boolean? = when (val value = root.opt("disposable")) {
+    is Boolean -> value
+    is String -> when (value.trim().lowercase()) {
+        "true", "yes", "1" -> true
+        "false", "no", "0" -> false
+        else -> null
+    }
+    else -> null
+}
+
 private fun JSONArray?.stringList(): List<String> {
     val arr = this ?: return emptyList()
     return (0 until arr.length()).mapNotNull { i ->

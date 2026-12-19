@@ -1734,6 +1734,16 @@ fun UnifiedPhoneIntelligenceDashboard(
                         blk.allocationDate?.let { AttributedRow("Block Allocated", it) }
                         blk.notes?.let { AttributedRow("Ofcom Notes", it) }
                     }
+                    report.nanpaArea?.let { n ->
+                        AttributedRow("NANPA Area Code", "${n.npa} · ${n.summaryLabel()}")
+                        n.assignmentDate?.let { AttributedRow("NANPA Assigned", it) }
+                        n.inServiceDate?.let { AttributedRow("NANPA In Service", it) }
+                        if (!n.overlay.isNullOrBlank()) AttributedRow("NANPA Overlay", n.overlay)
+                        if (!n.timeZone.isNullOrBlank() && (n.timeZone.length > 3 || n.timeZone.contains('/'))) {
+                            AttributedRow("NANPA Time Zone", n.timeZone)
+                        }
+                        if (!n.areaServed.isNullOrBlank()) AttributedRow("NANPA Area Served", n.areaServed.take(160))
+                    }
                     if (report.telecom.isPossibleVoipOrVirtual) {
                         AttributedRow("Line Risk", "VoIP / virtual forwarding range — caller may not be where the number suggests")
                     }
@@ -1836,6 +1846,106 @@ fun UnifiedPhoneIntelligenceDashboard(
                             if (c.sourceNote.isNotBlank()) {
                                 Text(
                                     text = c.sourceNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                if (report.whoCalls != null || report.shadyCall != null) {
+                    val wc = report.whoCalls
+                    val sc = report.shadyCall
+                    val hasReports = (wc?.hasReports == true) || (sc?.hasReports == true)
+                    OsintCardContainer(
+                        title = "🆓 KEYLESS CALLER REPORTS",
+                        badge = if (hasReports) "REPORTS FOUND" else "NO REPORTS",
+                        tone = if (hasReports) Tone.WARNING else Tone.NEUTRAL
+                    ) {
+                        Text(
+                            "Free sources with no key: whocalls.app and ShadyCall. Community reports and complaint counts are unverified leads, not proof of wrongdoing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        wc?.let { w ->
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "whocalls.app",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Pill(
+                                    text = "OPEN ↗",
+                                    tone = Tone.INFO,
+                                    modifier = Modifier.clickable { onOpenUrl(w.profileUrl) }
+                                )
+                            }
+                            AttributedRow("Verdict", w.verdictLabel ?: "Unknown")
+                            val typeRegion = listOfNotNull(w.numberType, w.region ?: w.country).joinToString(" · ")
+                            if (typeRegion.isNotBlank()) AttributedRow("Type / region", typeRegion)
+                            w.originalCarrier?.let { AttributedRow("Original carrier", it) }
+                            AttributedRow("Reports", "${w.reviews} review(s) · ${w.reports30d} in last 30 days")
+                            w.trustScore?.let { score ->
+                                AttributedRow("Trust score", score.toString() + (w.trustLevel?.let { " ($it)" } ?: ""))
+                            }
+                            if (w.evidenceSources.isNotEmpty()) {
+                                AttributedRow("Evidence sources", w.evidenceSources.joinToString(", ").take(160))
+                            }
+                            if (w.summary.isNotBlank()) {
+                                Text(
+                                    text = w.summary.take(260),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            w.license?.takeIf { it.isNotBlank() }?.let { license ->
+                                Text(
+                                    text = "Licence: ${license.take(180)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        sc?.let { s ->
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "ShadyCall",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                s.url?.let { url ->
+                                    Pill(
+                                        text = "OPEN ↗",
+                                        tone = Tone.INFO,
+                                        modifier = Modifier.clickable { onOpenUrl(url) }
+                                    )
+                                }
+                            }
+                            AttributedRow("Verdict", s.verdictLabel ?: "Unknown")
+                            val typeLocation = listOfNotNull(s.typeLabel, s.location, s.carrier).joinToString(" · ")
+                            if (typeLocation.isNotBlank()) AttributedRow("Type / location", typeLocation)
+                            s.score?.let { AttributedRow("ShadyCall score", it.toString()) }
+                            AttributedRow("Reports", "${s.reports} report(s) · ${s.complaints} complaint(s)")
+                            if (s.ftcComplaints > 0 || s.fccComplaints > 0) {
+                                AttributedRow("FTC / FCC complaints", "${s.ftcComplaints} / ${s.fccComplaints}")
+                            }
+                            s.topSubject?.takeIf { it.isNotBlank() }?.let { AttributedRow("Top complaint subject", it.take(120)) }
+                            if (s.callerNames.isNotEmpty()) AttributedRow("Caller names", s.callerNames.joinToString(", ").take(160))
+                            s.attribution?.takeIf { it.isNotBlank() }?.let { note ->
+                                Text(
+                                    text = note.take(220),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

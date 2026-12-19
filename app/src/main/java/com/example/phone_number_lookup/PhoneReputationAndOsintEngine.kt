@@ -125,7 +125,10 @@ data class UnifiedPhoneIntelligenceReport(
     val aiSummary: String? = fastApiResult?.aiSummary,
     val aiRiskLevel: String? = fastApiResult?.aiRiskLevel,
     val usComplaints: UsPhoneComplaintsReport? = null,
-    val ofcomLive: OfcomNumberBlock? = null
+    val ofcomLive: OfcomNumberBlock? = null,
+    val whoCalls: WhoCallsReport? = null,
+    val shadyCall: ShadyCallReport? = null,
+    val nanpaArea: NanpaAreaCode? = null
 )
 
 object PhoneReputationAndOsintEngine {
@@ -190,6 +193,19 @@ object PhoneReputationAndOsintEngine {
                 } else null
             }
 
+            // 6. Keyless caller reports (whocalls.app, ShadyCall) and NANPA area-code data (+1 numbers)
+            val whoCallsDef = async {
+                withTimeoutOrNull(12_000L) { WhoCallsApp.lookup(telecom.e164Format) }
+            }
+            val shadyCallDef = async {
+                withTimeoutOrNull(12_000L) { ShadyCall.lookup(telecom.e164Format) }
+            }
+            val nanpaDef = async {
+                if (telecom.e164Format.startsWith("+1")) {
+                    withTimeoutOrNull(15_000L) { NanpaNumberingData.lookup(telecom.e164Format) }
+                } else null
+            }
+
             val spamReport = spamDef.await()
             val reputationReports = reputationDef.await()
             val mergedReputation = buildReputationSummary(spamReport, reputationReports)
@@ -200,6 +216,9 @@ object PhoneReputationAndOsintEngine {
             val fastApi = fastApiDef.await()
             val usComplaints = complaintsDef.await()
             val ofcomLive = ofcomDef.await()
+            val whoCalls = whoCallsDef.await()
+            val shadyCall = shadyCallDef.await()
+            val nanpaArea = nanpaDef.await()
             if (ofcomLive != null) {
                 sourceHealth += SourceHealthItem(
                     sourceName = "Ofcom Numbering Data",
@@ -223,6 +242,35 @@ object PhoneReputationAndOsintEngine {
                     confidence = "Medium",
                     detail = "FTC Do Not Call: ${usComplaints.ftcTotal} • FCC unwanted calls: ${usComplaints.fccTotal}",
                     url = "https://opendata.fcc.gov/resource/vakf-fz8e.json"
+                )
+            }
+            sourceHealth += SourceHealthItem(
+                sourceName = "whocalls.app",
+                status = if (whoCalls != null) "OK" else "Unavailable",
+                confidence = "Medium",
+                detail = if (whoCalls != null) {
+                    "${whoCalls.verdictLabel ?: "Answered"} • ${whoCalls.reviews} review(s) • community data is unverified"
+                } else "whocalls.app did not answer this time",
+                url = whoCalls?.profileUrl
+            )
+            sourceHealth += SourceHealthItem(
+                sourceName = "ShadyCall",
+                status = if (shadyCall != null) "OK" else "Unavailable",
+                confidence = "Medium",
+                detail = if (shadyCall != null) {
+                    "${shadyCall.verdictLabel ?: "Answered"} • ${shadyCall.reports} report(s) • complaint counts are unverified"
+                } else "ShadyCall did not answer this time",
+                url = shadyCall?.url
+            )
+            if (telecom.e164Format.startsWith("+1")) {
+                sourceHealth += SourceHealthItem(
+                    sourceName = "NANPA Numbering Data",
+                    status = if (nanpaArea != null) "OK" else "Unavailable",
+                    confidence = "High",
+                    detail = if (nanpaArea != null) {
+                        "Area code ${nanpaArea.npa}: ${nanpaArea.summaryLabel()}"
+                    } else "Could not load the NANPA area-code file for this number",
+                    url = if (nanpaArea != null) NanpaNumberingData.SOURCE_URL else null
                 )
             }
 
@@ -437,7 +485,10 @@ object PhoneReputationAndOsintEngine {
                 aiSummary = fastApi.aiSummary,
                 aiRiskLevel = fastApi.aiRiskLevel,
                 usComplaints = usComplaints,
-                ofcomLive = ofcomLive
+                ofcomLive = ofcomLive,
+                whoCalls = whoCalls,
+                shadyCall = shadyCall,
+                nanpaArea = nanpaArea
             )
         }
     }

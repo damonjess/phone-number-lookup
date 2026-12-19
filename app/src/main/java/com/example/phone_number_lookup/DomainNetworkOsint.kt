@@ -58,6 +58,9 @@ data class DomainOsintReport(
     val networkRegistry: NetworkRegistryInfo? = null,
     val certSpotter: CertSpotterSummary? = null,
     val commonCrawl: CommonCrawlSummary? = null,
+    val ipRdap: IpRdapOwner? = null,
+    val greyNoise: GreyNoiseSummary? = null,
+    val hackerTarget: HackerTargetSummary? = null,
     val error: String? = null
 )
 
@@ -112,6 +115,15 @@ object DomainNetworkOsint {
         val commonCrawlDef = async {
             withTimeoutOrNull(32_000L) { CommonCrawlIndex.lookup(domain) }
         }
+        val ipRdapDef = async {
+            primaryIp?.let { withTimeoutOrNull(15_000L) { IanaRdap.lookup(it) } }
+        }
+        val greyNoiseDef = async {
+            primaryIp?.let { withTimeoutOrNull(10_000L) { GreyNoiseCommunity.lookup(it) } }
+        }
+        val hackerTargetDef = async {
+            withTimeoutOrNull(22_000L) { HackerTarget.lookup(domain, primaryIp) }
+        }
 
         DomainOsintReport(
             domain = domain,
@@ -131,7 +143,10 @@ object DomainNetworkOsint {
             emailSecurity = emailSecurityDef.await(),
             networkRegistry = registryDef.await(),
             certSpotter = certSpotterDef.await(),
-            commonCrawl = commonCrawlDef.await()
+            commonCrawl = commonCrawlDef.await(),
+            ipRdap = ipRdapDef.await(),
+            greyNoise = greyNoiseDef.await(),
+            hackerTarget = hackerTargetDef.await()
         )
     }
 

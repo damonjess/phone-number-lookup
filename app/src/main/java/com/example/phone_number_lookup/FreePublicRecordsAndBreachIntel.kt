@@ -115,9 +115,11 @@ object FreePublicRecordsAndBreachIntel {
 
             val postcodeFilings = postcodes.map { pc ->
                 async {
-                    withTimeoutOrNull(5_000L) { lookupUkPostcodeRegistry(pc) }
+                    val civic = withTimeoutOrNull(5_000L) { lookupUkPostcodeRegistry(pc) }
+                    val sales = withTimeoutOrNull(12_000L) { lookupLandRegistrySales(pc) }
+                    listOfNotNull(civic, sales)
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll().flatten()
 
             // 4. Algorithmic Alias Correlation across all discovered handles
             val allHandles = (listOfNotNull(username, email?.substringBefore('@')) + discoveredHandles)
@@ -442,6 +444,38 @@ object FreePublicRecordsAndBreachIntel {
                 url = "https://findthatpostcode.uk/postcodes/${ScanHttp.encode(clean)}.html"
             )
         }.getOrNull()
+    }
+
+    /**
+     * Adds HM Land Registry Price Paid Data for a UK postcode from the free, keyless linked-data
+     * SPARQL service. It shows a summary only, not individual addresses. The query returns at most
+     * the 100 most recent records, so the count and median are for those records only.
+     */
+    internal suspend fun lookupLandRegistrySales(postcode: String): PublicRecordFiling? {
+        val report = LandRegistryPricePaid.lookup(postcode) ?: return null
+        if (!report.hasData) return null
+        val latest = report.latest ?: return null
+        val prices = report.sales.map { it.price }
+        val detail = buildList {
+            add("Latest sale: £${latest.price} on ${latest.date}")
+            latest.propertyType?.let { type ->
+                add("property type: $type" + if (latest.newBuild == true) ", new build" else "")
+            }
+            latest.tenure?.takeIf { it.isNotBlank() }?.let { add("tenure: $it") }
+            report.medianPrice?.let { add("median of ${report.sales.size} recent sale(s): £$it") }
+            add("range: £${prices.minOrNull() ?: 0} to £${prices.maxOrNull() ?: 0}")
+            add("at most 100 most recent records")
+            add("Contains HM Land Registry data © Crown copyright and database right 2021. This data is licensed under the Open Government Licence v3.0.")
+        }.joinToString(" • ")
+        return PublicRecordFiling(
+            category = "Property Sales (HM Land Registry)",
+            title = "HM Land Registry sales in $postcode — ${report.sales.size} recent record(s)",
+            detail = detail,
+            addressOrLocation = postcode,
+            // Leave the date empty: a sale in the area is not tied to the subject's timeline.
+            date = null,
+            url = report.sourceUrl
+        )
     }
 
     /**

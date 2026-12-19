@@ -358,13 +358,17 @@ object PublicProfileApis {
             val user = JSONObject(response.body).optJSONObject("user") ?: return null
             val login = user.optString("login").takeIf { it.isNotBlank() } ?: return null
             val name = user.optString("name").takeIf { it.isNotBlank() && it != "null" }
+            val linkedUrl = user.optString("url").trim().takeIf { it.startsWith("http") }
+            val githubMatch = user.optBoolean("github_username_matches", false)
             val facts = buildList {
                 name?.let { add("name: $it") }
+                linkedUrl?.let { add("linked account: $it") }
+                if (githubMatch) add("GitHub username matches")
             }
             hit(
                 site = "Crates.io",
                 category = "tech",
-                url = user.optString("url", "https://crates.io/users/$login"),
+                url = "https://crates.io/users/$login",
                 handle = login,
                 evidence = facts.joinToString(" · ").ifBlank { "Profile returned by Crates.io API" },
             )
@@ -419,11 +423,14 @@ object PublicProfileApis {
             val followsDef = async {
                 fetchJsonObject("https://public.api.bsky.app/xrpc/app.bsky.graph.getFollows?actor=${ScanHttp.encode(did)}&limit=5")
             }
+            val followersDef = async {
+                fetchJsonObject("https://public.api.bsky.app/xrpc/app.bsky.graph.getFollowers?actor=${ScanHttp.encode(did)}&limit=5")
+            }
             val feedDef = async {
                 fetchJsonObject("https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=${ScanHttp.encode(did)}&limit=3")
             }
-            followsDef.await() to feedDef.await()
-        } else null to null
+            Triple(followsDef.await(), feedDef.await(), followersDef.await())
+        } else Triple(null, null, null)
 
         val facts = buildList {
             root.optString("displayName").takeIf { it.isNotBlank() }?.let { add("name: $it") }
@@ -442,6 +449,12 @@ object PublicProfileApis {
                     arr.optJSONObject(i)?.optString("handle")?.takeIf { it.isNotBlank() }?.let { "@$it" }
                 }
                 if (handles.isNotEmpty()) add("follows ${handles.joinToString(", ")}")
+            }
+            social.third?.optJSONArray("followers")?.let { arr ->
+                val handles = (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.optString("handle")?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                }
+                if (handles.isNotEmpty()) add("followers include ${handles.joinToString(", ")}")
             }
             social.second?.optJSONArray("feed")?.let { arr ->
                 for (i in 0 until arr.length()) {
