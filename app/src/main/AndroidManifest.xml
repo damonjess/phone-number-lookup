@@ -6,6 +6,8 @@
     <!-- Cronet's NetworkChangeNotifier needs these to watch connectivity changes. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Android 17 blocks local network access (the PC bridge) until this is granted. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <application
         android:allowBackup="true"

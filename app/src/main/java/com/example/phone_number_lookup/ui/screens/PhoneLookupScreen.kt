@@ -266,6 +266,7 @@ fun PhoneLookupScreen(
                     total = uiState.scanSourcesTotal,
                     label = "Scanning sources",
                     detail = "${uiState.scanSourcesDone} of ${uiState.scanSourcesTotal} sources answered.",
+                    startedAt = uiState.scanStartedAt,
                 )
                 Spacer(modifier = Modifier.height(Space.md))
             }

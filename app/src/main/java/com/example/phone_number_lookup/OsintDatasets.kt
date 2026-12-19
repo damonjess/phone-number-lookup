@@ -764,21 +764,49 @@ object OsintDatasets {
             )
         }
 
+        return classifyProbeResponse(probe, account, target, url, profileUrl, response)
+    }
+
+    /** Classifies one returned response. Positive site markers can override a shared missing HTTP code. */
+    internal fun classifyProbeResponse(
+        probe: SiteProbe,
+        account: String,
+        target: String,
+        requestUrl: String,
+        profileUrl: String,
+        response: HttpResponse
+    ): ProbeResult {
         val text = response.body
         val finalUrl = response.finalUrl
 
         val resolvedMissingStrings = probe.missingStrings.map { it.resolveMarker(account, target) }
         val resolvedMissingUrls = probe.missingUrls.map { it.resolveMarker(account, target) }
         val resolvedFoundStrings = probe.foundStrings.map { it.resolveMarker(account, target) }
+        val foundMarkerMatched = resolvedFoundStrings.any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
+        val missingMarkerMatched = resolvedMissingStrings.any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
+        val resolvedMissingUrlMatched = resolvedMissingUrls.any { it.isNotEmpty() && finalUrl.contains(it, ignoreCase = true) }
 
-        val missing = response.code in probe.missingCodes ||
-            resolvedMissingStrings.any { it.isNotEmpty() && text.contains(it, ignoreCase = true) } ||
-            resolvedMissingUrls.any { it.isNotEmpty() && finalUrl.contains(it, ignoreCase = true) }
+        val hasFoundSignals = probe.foundCodes.isNotEmpty() || resolvedFoundStrings.isNotEmpty()
+        val codeMatches = if (probe.foundCodes.isEmpty()) response.isOk else response.code in probe.foundCodes
+        val stringMatches = resolvedFoundStrings.isEmpty() || foundMarkerMatched
+        val found = codeMatches && stringMatches
+
+        if (foundMarkerMatched && missingMarkerMatched) {
+            return ProbeResult(
+                probe, ProbeVerdict.UNKNOWN, profileUrl, response.code, finalUrl,
+                "Conflicting site-specific positive and negative markers",
+                ProbeFailures.classify(response.code, text, networkError = false)
+            )
+        }
+
+        // Some services use the same HTTP code for both outcomes. Honor a definitive
+        // positive marker before treating that shared code as a missing account.
+        val missing = missingMarkerMatched || resolvedMissingUrlMatched ||
+            (response.code in probe.missingCodes && !found)
         if (missing) {
             val evidence = when {
                 response.code == 404 -> "HTTP 404 — profile not found"
-                resolvedMissingUrls.any { it.isNotEmpty() && finalUrl.contains(it, ignoreCase = true) } ->
-                    "Redirected to a missing or login page"
+                resolvedMissingUrlMatched -> "Redirected to a missing or login page"
                 else -> "Site-specific missing marker"
             }
             return ProbeResult(probe, ProbeVerdict.NOT_FOUND, profileUrl, response.code, finalUrl, evidence)
@@ -793,15 +821,9 @@ object OsintDatasets {
             )
         }
 
-        val hasFoundSignals = probe.foundCodes.isNotEmpty() || resolvedFoundStrings.isNotEmpty()
-        val codeMatches = if (probe.foundCodes.isEmpty()) response.isOk else response.code in probe.foundCodes
-        val stringMatches = resolvedFoundStrings.isEmpty() ||
-            resolvedFoundStrings.any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
-
-        val found = codeMatches && stringMatches
         val pageTitle = extractPageTitle(text)
         val isFalsePositive = response.isOk && isFalsePositiveProfilePage(probe.name, account, finalUrl, pageTitle, text)
-        val isSoftNotFound = !found && response.isOk && isSoft404Response(url, finalUrl, account, target, text, resolvedFoundStrings)
+        val isSoftNotFound = !found && response.isOk && isSoft404Response(requestUrl, finalUrl, account, target, text, resolvedFoundStrings)
 
         val verdict = when {
             isFalsePositive || isSoftNotFound -> ProbeVerdict.NOT_FOUND

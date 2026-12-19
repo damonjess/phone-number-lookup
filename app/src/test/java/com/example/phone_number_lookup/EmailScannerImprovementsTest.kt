@@ -154,6 +154,80 @@ class EmailScannerImprovementsTest {
     }
 
     @Test
+    fun curatedEmailChecksIncludeAdditionalVerifiedSignupEndpoints() {
+        val probes = CuratedEmailChecks.PROBES
+        val addedNames = setOf("Canva", "MyFitnessPal", "Wix", "Hugging Face")
+        val addedProbes = probes.filter { it.name in addedNames }
+
+        assertEquals(addedNames, addedProbes.map { it.name }.toSet())
+        assertEquals(addedNames.size, addedProbes.size)
+        assertTrue(addedProbes.all { it.source == OsintDatasets.SRC_CURATED })
+        assertEquals(addedNames.size, addedProbes.map { it.urlTemplate }.toSet().size)
+        assertTrue(addedProbes.all { it.urlTemplate.startsWith("https://") })
+        assertTrue(addedProbes.all {
+            it.foundStrings.isNotEmpty() && (it.missingStrings.isNotEmpty() || it.missingCodes.isNotEmpty())
+        })
+    }
+
+    @Test
+    fun sharedHttpCodesUseSiteMarkersForAddedEmailChecks() {
+        val fixtures = listOf(
+            Triple("Canva", "{\"B\":{\"A?\":\"A\"}}", "{\"B\":{\"A?\":\"B\",\"A\":true}}"),
+            Triple("MyFitnessPal", "{\"emailExists\":true}", "{\"emailExists\":false}"),
+            Triple("Hugging Face", "{\"error\":\"A user with this email address already exists.\"}", "{\"success\":\"This email address is available.\"}")
+        )
+        val email = "person@example.com"
+
+        fixtures.forEach { (siteName, registeredBody, availableBody) ->
+            val probe = CuratedEmailChecks.PROBES.single { it.name == siteName }
+            val registered = OsintDatasets.classifyProbeResponse(
+                probe = probe,
+                account = email,
+                target = email,
+                requestUrl = probe.urlTemplate,
+                profileUrl = probe.profileTemplate,
+                response = HttpResponse(200, registeredBody, probe.urlTemplate)
+            )
+            val available = OsintDatasets.classifyProbeResponse(
+                probe = probe,
+                account = email,
+                target = email,
+                requestUrl = probe.urlTemplate,
+                profileUrl = probe.profileTemplate,
+                response = HttpResponse(200, availableBody, probe.urlTemplate)
+            )
+
+            assertEquals("$siteName should detect a registered response", ProbeVerdict.FOUND, registered.verdict)
+            assertEquals("$siteName should detect an available response", ProbeVerdict.NOT_FOUND, available.verdict)
+        }
+    }
+
+    @Test
+    fun wixUsesResponseCodesForRegisteredAndAvailableAccounts() {
+        val probe = CuratedEmailChecks.PROBES.single { it.name == "Wix" }
+        val email = "person@example.com"
+        val registered = OsintDatasets.classifyProbeResponse(
+            probe = probe,
+            account = email,
+            target = email,
+            requestUrl = probe.urlTemplate,
+            profileUrl = probe.profileTemplate,
+            response = HttpResponse(200, "{\"accountsData\":[{\"accountId\":\"id-1\"}]}", probe.urlTemplate)
+        )
+        val available = OsintDatasets.classifyProbeResponse(
+            probe = probe,
+            account = email,
+            target = email,
+            requestUrl = probe.urlTemplate,
+            profileUrl = probe.profileTemplate,
+            response = HttpResponse(404, "Not found", probe.urlTemplate)
+        )
+
+        assertEquals(ProbeVerdict.FOUND, registered.verdict)
+        assertEquals(ProbeVerdict.NOT_FOUND, available.verdict)
+    }
+
+    @Test
     fun siteKeyCollapsesNativeAndHoleheSpellings() {
         assertEquals("twitter", EmailRegistrationScanner.siteKey("Twitter / X"))
         assertEquals("twitter", EmailRegistrationScanner.siteKey("twitter"))

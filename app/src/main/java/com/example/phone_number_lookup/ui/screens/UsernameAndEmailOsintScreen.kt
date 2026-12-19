@@ -88,6 +88,7 @@ import com.example.phone_number_lookup.ui.components.OsintToolSectionCard
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.ResultRow
 import com.example.phone_number_lookup.ui.components.ScanProgressBar
+import com.example.phone_number_lookup.ui.components.ScanTimeLeft
 import com.example.phone_number_lookup.ui.components.ScreenHeader
 import com.example.phone_number_lookup.ui.components.SearchField
 import com.example.phone_number_lookup.ui.components.SegmentedTabs
@@ -262,11 +263,13 @@ fun UsernameAndEmailOsintScreen(
         val topScanDone = when {
             uiState.subTabState == 0 && uiState.isLiveScanning && uiState.scanTotal > 0 -> uiState.scanProgress
             uiState.subTabState == 1 && uiState.isRegistrationScanning && uiState.registrationSitesTotal > 0 -> uiState.registrationChecked
+            uiState.subTabState == 2 && uiState.isNetworkScanning && uiState.networkScanTotal > 0 -> uiState.networkScanDone
             else -> null
         }
         val topScanTotal = when {
             uiState.subTabState == 0 && uiState.isLiveScanning && uiState.scanTotal > 0 -> uiState.scanTotal
             uiState.subTabState == 1 && uiState.isRegistrationScanning && uiState.registrationSitesTotal > 0 -> uiState.registrationSitesTotal
+            uiState.subTabState == 2 && uiState.isNetworkScanning && uiState.networkScanTotal > 0 -> uiState.networkScanTotal
             else -> null
         }
         if (topScanDone != null && topScanTotal != null) {
@@ -277,24 +280,30 @@ fun UsernameAndEmailOsintScreen(
                 label = when {
                     uiState.subTabState == 1 && topScanDone >= topScanTotal -> "Endpoints done · finishing email checks"
                     uiState.subTabState == 1 -> "Checking signup endpoints"
+                    uiState.subTabState == 2 && topScanDone >= topScanTotal -> "Checks done · finishing report"
+                    uiState.subTabState == 2 -> "Checking domain and network sources"
                     topScanDone >= topScanTotal -> "Site checks done · verifying results"
                     else -> "Checking public profiles"
                 },
-                detail = if (uiState.subTabState == 1) {
-                    "$topScanDone of $topScanTotal endpoints answered."
-                } else {
-                    "Scanned $topScanDone of $topScanTotal sites."
+                detail = when (uiState.subTabState) {
+                    1 -> "$topScanDone of $topScanTotal endpoints answered."
+                    2 -> "$topScanDone of $topScanTotal checks answered."
+                    else -> "Scanned $topScanDone of $topScanTotal sites."
                 },
+                startedAt = uiState.scanStartedAt,
             )
         } else if (uiState.subTabState == 0 && uiState.isLiveScanning) {
             Spacer(Modifier.height(Space.md))
             LoadingRow("Downloading site databases…")
+            ScanTimeLeft(startedAt = uiState.scanStartedAt)
         } else if (uiState.subTabState == 1 && uiState.isRegistrationScanning) {
             Spacer(Modifier.height(Space.md))
             LoadingRow("Checking signup endpoints…")
-        } else if (uiState.subTabState == 2 && uiState.isDomainScanning) {
+            ScanTimeLeft(startedAt = uiState.scanStartedAt)
+        } else if (uiState.subTabState == 2 && uiState.isNetworkScanning) {
             Spacer(Modifier.height(Space.md))
             LoadingRow("Running domain, subdomain and network checks…")
+            ScanTimeLeft(startedAt = uiState.scanStartedAt)
         }
 
         Spacer(Modifier.height(Space.xl))
@@ -406,6 +415,7 @@ fun UsernameAndEmailOsintScreen(
                                     "Checking public profiles"
                                 },
                                 detail = "Scanned ${uiState.scanProgress} of ${uiState.scanTotal} sites.",
+                                startedAt = uiState.scanStartedAt,
                             )
                             uiState.isLiveScanning -> LoadingRow("Downloading site databases…")
                             uiState.liveError != null -> Notice(uiState.liveError!!, tone = Tone.DANGER)
@@ -950,6 +960,7 @@ fun UsernameAndEmailOsintScreen(
                                     "Checking signup endpoints"
                                 },
                                 detail = "${uiState.registrationChecked} of ${uiState.registrationSitesTotal} endpoints answered.",
+                                startedAt = uiState.scanStartedAt,
                             )
                             uiState.isRegistrationScanning -> LoadingRow("Checking signup endpoints…")
                             uiState.registrationFailed -> Notice(
@@ -1402,6 +1413,17 @@ fun UsernameAndEmailOsintScreen(
                         containerColor = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         when {
+                            uiState.isNetworkScanning && uiState.networkScanTotal > 0 -> ScanProgressBar(
+                                done = uiState.networkScanDone,
+                                total = uiState.networkScanTotal,
+                                label = if (uiState.networkScanDone >= uiState.networkScanTotal) {
+                                    "Checks done · finishing report"
+                                } else {
+                                    "Querying DNS, RDAP, certificate logs, registries & website checks"
+                                },
+                                detail = "${uiState.networkScanDone} of ${uiState.networkScanTotal} checks answered.",
+                                startedAt = uiState.scanStartedAt,
+                            )
                             uiState.isNetworkScanning -> Row(
                                 modifier = Modifier.fillMaxWidth().padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically

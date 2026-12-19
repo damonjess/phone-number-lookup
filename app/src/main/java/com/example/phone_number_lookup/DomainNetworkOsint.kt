@@ -74,55 +74,68 @@ object DomainNetworkOsint {
         return d.trim('.')
     }
 
-    suspend fun scan(rawInput: String): DomainOsintReport = withContext(Dispatchers.IO) {
+    suspend fun scan(
+        rawInput: String,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): DomainOsintReport = withContext(Dispatchers.IO) {
         val domain = cleanDomain(rawInput)
         if (domain.isBlank() || '.' !in domain) {
             return@withContext DomainOsintReport(domain, error = "Enter a valid domain name (e.g. example.com)")
         }
 
-        val aDef = async { queryDns(domain, "A") }
-        val aaaaDef = async { queryDns(domain, "AAAA") }
-        val mxDef = async { queryDns(domain, "MX") }
-        val nsDef = async { queryDns(domain, "NS") }
-        val txtDef = async { queryDns(domain, "TXT") }
-        val rdapDef = async { fetchRdap(domain) }
-        val crtDef = async { fetchCrtSubdomains(domain) }
-        val waybackDef = async { IdentityEnricher.queryWaybackCdx(domain) }
+        val totalChecks = 20
+        val checksDone = java.util.concurrent.atomic.AtomicInteger(0)
+        suspend fun <T> tracked(block: suspend () -> T): T = try {
+            block()
+        } finally {
+            onProgress(checksDone.incrementAndGet(), totalChecks)
+        }
+
+        val aDef = async { tracked { queryDns(domain, "A") } }
+        val aaaaDef = async { tracked { queryDns(domain, "AAAA") } }
+        val mxDef = async { tracked { queryDns(domain, "MX") } }
+        val nsDef = async { tracked { queryDns(domain, "NS") } }
+        val txtDef = async { tracked { queryDns(domain, "TXT") } }
+        val rdapDef = async { tracked { fetchRdap(domain) } }
+        val crtDef = async { tracked { fetchCrtSubdomains(domain) } }
+        val waybackDef = async { tracked { IdentityEnricher.queryWaybackCdx(domain) } }
 
         val aRecords = aDef.await()
         val primaryIp = aRecords.firstOrNull { it.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) }
-        val shodanDef = async { primaryIp?.let { fetchShodanInternetDb(it) } }
-        val ipInfoDef = async { primaryIp?.let { fetchIpInfo(it) } }
+        val shodanDef = async { tracked { primaryIp?.let { fetchShodanInternetDb(it) } } }
+        val ipInfoDef = async { tracked { primaryIp?.let { fetchIpInfo(it) } } }
         val passiveDef = async {
-            withTimeoutOrNull(12_000L) { MnemonicPassiveDns.lookup(domain) }.orEmpty()
+            tracked { withTimeoutOrNull(12_000L) { MnemonicPassiveDns.lookup(domain) }.orEmpty() }
         }
         val passiveReverseDef = async {
-            if (primaryIp == null) emptyList()
-            else withTimeoutOrNull(12_000L) { MnemonicPassiveDns.lookup(primaryIp) }.orEmpty()
+            tracked {
+                if (primaryIp == null) emptyList()
+                else withTimeoutOrNull(12_000L) { MnemonicPassiveDns.lookup(primaryIp) }.orEmpty()
+            }
         }
         val websiteDef = async {
-            withTimeoutOrNull(25_000L) { WebsiteInspector.inspect(domain) }
+            tracked { withTimeoutOrNull(25_000L) { WebsiteInspector.inspect(domain) } }
         }
         val registryDef = async {
-            primaryIp?.let { withTimeoutOrNull(20_000L) { NetworkRegistry.inspect(it) } }
+            tracked { primaryIp?.let { withTimeoutOrNull(20_000L) { NetworkRegistry.inspect(it) } } }
         }
         val emailSecurityDef = async {
-            withTimeoutOrNull(20_000L) { EmailDnsSecurityInspector.inspect(domain) }
+            tracked { withTimeoutOrNull(20_000L) { EmailDnsSecurityInspector.inspect(domain) } }
         }
         val certSpotterDef = async {
-            withTimeoutOrNull(16_000L) { CertSpotter.lookup(domain) }
+            tracked { withTimeoutOrNull(16_000L) { CertSpotter.lookup(domain) } }
         }
         val commonCrawlDef = async {
-            withTimeoutOrNull(32_000L) { CommonCrawlIndex.lookup(domain) }
+            tracked { withTimeoutOrNull(32_000L) { CommonCrawlIndex.lookup(domain) } }
         }
         val ipRdapDef = async {
-            primaryIp?.let { withTimeoutOrNull(15_000L) { IanaRdap.lookup(it) } }
+            tracked { primaryIp?.let { withTimeoutOrNull(15_000L) { IanaRdap.lookup(it) } } }
         }
         val greyNoiseDef = async {
-            primaryIp?.let { withTimeoutOrNull(10_000L) { GreyNoiseCommunity.lookup(it) } }
+            tracked { primaryIp?.let { withTimeoutOrNull(10_000L) { GreyNoiseCommunity.lookup(it) } } }
         }
         val hackerTargetDef = async {
-            withTimeoutOrNull(22_000L) { HackerTarget.lookup(domain, primaryIp) }
+            tracked { withTimeoutOrNull(22_000L) { HackerTarget.lookup(domain, primaryIp) } }
         }
 
         DomainOsintReport(

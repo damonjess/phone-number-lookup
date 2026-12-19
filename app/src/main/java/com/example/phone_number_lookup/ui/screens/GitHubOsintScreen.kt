@@ -38,6 +38,7 @@ import com.example.phone_number_lookup.ui.components.LoadingRow
 import com.example.phone_number_lookup.ui.components.Notice
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.ResultRow
+import com.example.phone_number_lookup.ui.components.ScanTimeLeft
 import com.example.phone_number_lookup.ui.components.ScreenHeader
 import com.example.phone_number_lookup.ui.components.SearchField
 import com.example.phone_number_lookup.ui.components.SectionCard
@@ -114,6 +115,10 @@ fun GitHubOsintScreen(
 
         if (uiState.isScanning) {
             LoadingRow("Querying GitHub…")
+            ScanTimeLeft(
+                startedAt = uiState.scanStartedAt,
+                nominalTotalMs = uiState.expectedDurationMs,
+            )
             Spacer(Modifier.height(Space.lg))
         }
 

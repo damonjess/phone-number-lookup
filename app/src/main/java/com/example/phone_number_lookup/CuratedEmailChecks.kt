@@ -25,9 +25,98 @@ object CuratedEmailChecks {
         xing(),
         strava(),
         figma(),
-        codecademy()
+        codecademy(),
+        canva(),
+        myFitnessPal(),
+        wix(),
+        huggingFace()
     )
 
+    private fun canva() = SiteProbe(
+        name = "Canva",
+        category = "design",
+        source = SRC_CURATED,
+        method = "POST",
+        urlTemplate = "https://www.canva.com/_ajax/authnflow/user-authentication-methods",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://www.canva.com/",
+        headers = mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "application/json, text/plain, */*",
+            "Referer" to "https://www.canva.com/login",
+            "X-Requested-With" to "XMLHttpRequest"
+        ),
+        bodyTemplate = "{\"C\":\"Linux / Chrome\",\"A?\":\"E\",\"L\":\"{account}\"}",
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"B\":{\"A?\":\"A\""),
+        missingCodes = setOf(200),
+        missingStrings = listOf("\"B\":{\"A?\":\"B\""),
+        missingUrls = emptyList()
+    )
+
+    private fun myFitnessPal() = SiteProbe(
+        name = "MyFitnessPal",
+        category = "fitness",
+        source = SRC_CURATED,
+        method = "GET",
+        urlTemplate = "https://www.myfitnesspal.com/api/idm/user-exists?email={account}",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://www.myfitnesspal.com/",
+        headers = mapOf(
+            "Accept" to "application/json, text/plain, */*",
+            "Referer" to "https://www.myfitnesspal.com/account/create"
+        ),
+        bodyTemplate = null,
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"emailExists\":true"),
+        missingCodes = setOf(200),
+        missingStrings = listOf("\"emailExists\":false"),
+        missingUrls = emptyList()
+    )
+
+    private fun wix() = SiteProbe(
+        name = "Wix",
+        category = "design",
+        source = SRC_CURATED,
+        method = "POST",
+        urlTemplate = "https://users.wix.com/wix-users/v1/userAccountsByEmail",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://www.wix.com/",
+        headers = mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "application/json, text/plain, */*",
+            "x-wix-client-artifact-id" to "login-react-app",
+            "Origin" to "https://users.wix.com",
+            "Referer" to "https://users.wix.com/signin/signup"
+        ),
+        bodyTemplate = "{\"email\":\"{account}\"}",
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"accountsData\":[{"),
+        missingCodes = setOf(404),
+        missingStrings = emptyList(),
+        missingUrls = emptyList()
+    )
+
+    private fun huggingFace() = SiteProbe(
+        name = "Hugging Face",
+        category = "tech",
+        source = SRC_CURATED,
+        method = "POST",
+        urlTemplate = "https://huggingface.co/api/check-user-email",
+        accountMode = AccountMode.RAW,
+        profileTemplate = "https://huggingface.co/",
+        headers = mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "application/json",
+            "Referer" to "https://huggingface.co/join"
+        ),
+        bodyTemplate = "{\"email\":\"{account}\"}",
+        foundCodes = setOf(200),
+        foundStrings = listOf("already exists"),
+        missingCodes = setOf(200),
+        missingStrings = listOf("This email address is available."),
+        missingUrls = emptyList()
+    )
 
     private fun anyDo() = SiteProbe(
         name = "Any.do",

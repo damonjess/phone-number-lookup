@@ -83,6 +83,8 @@ data class UsernameAndEmailOsintUiState(
     val isEnrichingIdentity: Boolean = false,
     val networkOsintReport: DomainOsintReport? = null,
     val isNetworkScanning: Boolean = false,
+    val networkScanDone: Int = 0,
+    val networkScanTotal: Int = 0,
     val googleMetadata: GoogleMetadataReport? = null,
     val isGoogleMetadataScanning: Boolean = false,
     val attributionReport: EmailAttributionReport? = null,
@@ -345,6 +347,8 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 isEnrichingIdentity = false,
                 networkOsintReport = null,
                 isNetworkScanning = false,
+                networkScanDone = 0,
+                networkScanTotal = 0,
                 googleMetadata = null,
                 isGoogleMetadataScanning = false,
                 attributionReport = null,
@@ -1094,12 +1098,28 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
     }
 
     private fun runDomainNetworkScan(target: String, token: Int) {
-        _uiState.update { it.copy(isNetworkScanning = true) }
+        _uiState.update {
+            it.copy(
+                isNetworkScanning = true,
+                networkScanDone = 0,
+                networkScanTotal = 0,
+            )
+        }
         scans.start(token) { active ->
-            val report = DomainNetworkOsint.scan(target)
+            val report = DomainNetworkOsint.scan(target) { done, total ->
+                if (scans.isCurrent(active)) {
+                    _uiState.update {
+                        it.copy(networkScanDone = done, networkScanTotal = total)
+                    }
+                }
+            }
             if (scans.isCurrent(active)) {
                 _uiState.update {
-                    it.copy(networkOsintReport = report, isNetworkScanning = false)
+                    it.copy(
+                        networkOsintReport = report,
+                        networkScanDone = it.networkScanTotal,
+                        isNetworkScanning = false,
+                    )
                 }
             }
         }

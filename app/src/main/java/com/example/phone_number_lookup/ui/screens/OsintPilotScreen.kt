@@ -127,6 +127,7 @@ fun OsintPilotScreen(
                 progressDone = uiState.report?.progressDone ?: 0,
                 progressTotal = uiState.report?.progressTotal ?: 0,
                 progressLabel = uiState.report?.progressLabel,
+                startedAt = uiState.report?.startedAt ?: 0L,
                 onInputChange = viewModel::onTargetInputChanged,
                 onTypeSelect = viewModel::onTargetTypeSelected,
                 onLocationChange = viewModel::onLocationHintChanged,
@@ -357,6 +358,7 @@ private fun PilotTargetInputCard(
     progressDone: Int,
     progressTotal: Int,
     progressLabel: String?,
+    startedAt: Long,
     onInputChange: (String) -> Unit,
     onTypeSelect: (PilotTargetType) -> Unit,
     onLocationChange: (String) -> Unit,
@@ -475,7 +477,8 @@ private fun PilotTargetInputCard(
                 done = progressDone,
                 total = progressTotal,
                 label = progressLabel ?: "Starting sources",
-                detail = "The bar follows the checks that answered."
+                detail = "The bar follows the checks that answered.",
+                startedAt = startedAt,
             )
             Spacer(Modifier.height(12.dp))
         }

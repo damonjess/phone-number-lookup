@@ -18,6 +18,8 @@ data class GitHubOsintUiState(
     val commits: List<GitHubCommitMatch> = emptyList(),
     val profile: GitHubUserResult? = null,
     val isScanning: Boolean = false,
+    val scanStartedAt: Long = 0L,
+    val expectedDurationMs: Long = 0L,
     val error: String? = null,
 )
 
@@ -39,6 +41,8 @@ class GitHubOsintViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 isScanning = true,
+                scanStartedAt = System.currentTimeMillis(),
+                expectedDurationMs = 5_000L,
                 error = null,
                 profile = null,
                 users = emptyList(),
@@ -69,6 +73,8 @@ class GitHubOsintViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 isScanning = true,
+                scanStartedAt = System.currentTimeMillis(),
+                expectedDurationMs = 5_000L,
                 error = null,
                 profile = null,
                 users = emptyList(),
@@ -99,6 +105,8 @@ class GitHubOsintViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 isScanning = true,
+                scanStartedAt = System.currentTimeMillis(),
+                expectedDurationMs = 5_000L,
                 error = null,
                 profile = null,
                 users = emptyList(),
@@ -123,12 +131,19 @@ class GitHubOsintViewModel : ViewModel() {
     }
 
     fun loadProfile(user: GitHubUserResult) {
-        _uiState.update { it.copy(error = null) }
+        _uiState.update {
+            it.copy(
+                error = null,
+                isScanning = true,
+                scanStartedAt = System.currentTimeMillis(),
+                expectedDurationMs = 12_000L,
+            )
+        }
         val token = scans.supersede()
         scans.start(token) { active ->
             val profile = GitHubOsint.getUser(user.login) ?: user
             if (scans.isCurrent(active)) {
-                _uiState.update { it.copy(profile = profile) }
+                _uiState.update { it.copy(profile = profile, isScanning = false) }
             }
         }
     }

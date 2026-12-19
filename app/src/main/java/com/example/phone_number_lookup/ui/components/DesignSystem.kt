@@ -32,6 +32,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +50,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.phone_number_lookup.estimateScanRemainingMillis
+import com.example.phone_number_lookup.formatScanTimeLeft
+import kotlinx.coroutines.delay
 
 /** One spacing scale, so paddings stop being invented per screen. */
 object Space {
@@ -302,6 +310,36 @@ fun LoadingRow(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
+ * Time left for a running scan. It ticks once a second and updates with the real progress.
+ * Pass [nominalTotalMs] only for a scan that has no step count, as a rough guide.
+ */
+@Composable
+fun ScanTimeLeft(
+    startedAt: Long,
+    done: Int = 0,
+    total: Int = 0,
+    modifier: Modifier = Modifier,
+    nominalTotalMs: Long? = null,
+) {
+    if (startedAt <= 0L) return
+    var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAt) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(500L)
+        }
+    }
+    val remaining = estimateScanRemainingMillis(startedAt, done, total, now, nominalTotalMs)
+    Text(
+        text = formatScanTimeLeft(remaining, finished = total > 0 && done >= total),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier,
+    )
+}
+
+/**
  * The shared scan progress bar. It shows only the fraction that really finished, so the
  * percentage never claims more than the scan has done.
  */
@@ -312,6 +350,7 @@ fun ScanProgressBar(
     label: String,
     modifier: Modifier = Modifier,
     detail: String? = null,
+    startedAt: Long? = null,
 ) {
     val safeTotal = total.coerceAtLeast(0)
     val safeDone = if (safeTotal > 0) done.coerceIn(0, safeTotal) else 0
@@ -338,6 +377,10 @@ fun ScanProgressBar(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
             )
+        }
+        if (startedAt != null && startedAt > 0L) {
+            Spacer(Modifier.height(2.dp))
+            ScanTimeLeft(startedAt = startedAt, done = safeDone, total = safeTotal)
         }
         Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(
