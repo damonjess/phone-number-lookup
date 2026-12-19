@@ -34,6 +34,13 @@ class HitVerifierTest {
     }
 
     @Test
+    fun controlOutcomeRequiresADefinitiveAnswer() {
+        assertEquals(HitVerifier.ControlOutcome.PASSED, HitVerifier.controlOutcome(ProbeVerdict.NOT_FOUND))
+        assertEquals(HitVerifier.ControlOutcome.DISCARDED, HitVerifier.controlOutcome(ProbeVerdict.FOUND))
+        assertEquals(HitVerifier.ControlOutcome.INCONCLUSIVE, HitVerifier.controlOutcome(ProbeVerdict.UNKNOWN))
+    }
+
+    @Test
     fun emptyInputIsFine() = runBlocking {
         val (kept, dropped) = HitVerifier.splitByControl(emptyList<String>(), 4) { true }
         assertTrue(kept.isEmpty() && dropped.isEmpty())

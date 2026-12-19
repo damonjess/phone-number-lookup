@@ -67,6 +67,18 @@ DEAD_OR_BLOCKED_DOMAINS = (
     "lushstories.com",
     "parler.com",
     "taringa.net",
+    # Adult sites behind bot walls or soft-404 homepages.
+    "bongacams.com",
+    "chaturbate.com",
+    "pornhub.com",
+    "xvideos.com",
+    "xnxx.com",
+    "redtube.com",
+    "babeshows.co.uk",
+)
+
+ADULT_RESULT_MARKERS = (
+    "bongacams", "chaturbate", "pornhub", "xvideos", "xnxx", "redtube", "babeshows"
 )
 
 
@@ -151,7 +163,8 @@ def run_sherlock_python(username, max_sites=150):
         sites = {
             site.name: site.information
             for site in sites_obj
-            if not _is_dead_site(site.name, site.information.get("urlProbe") or site.information.get("url") or "")
+            if not site.information.get("isNSFW")
+            and not _is_dead_site(site.name, site.information.get("urlProbe") or site.information.get("url") or "")
         }
         if max_sites and int(max_sites) > 0:
             sites = dict(list(sites.items())[:int(max_sites)])
@@ -376,6 +389,8 @@ def run_holehe_email(target, max_concurrent=8):
                 continue
             name = str(item.get("name") or item.get("domain") or "Unknown")
             domain = str(item.get("domain") or "")
+            if any(marker in (name + " " + domain).lower() for marker in ADULT_RESULT_MARKERS):
+                continue
 
             extras = []
             recovery_email = item.get("emailrecovery")
@@ -418,7 +433,7 @@ def run_tookie_python(username, max_sites=150):
         from modules.modules import load_sites, load_user_agents, scan_site
         sites = [
             e for e in load_sites()
-            if not _is_dead_site("", e.get("site", ""))
+            if str(e.get("nsfw", "")).lower() != "true" and not _is_dead_site("", e.get("site", ""))
         ]
         if max_sites and int(max_sites) > 0:
             sites = sites[:int(max_sites)]

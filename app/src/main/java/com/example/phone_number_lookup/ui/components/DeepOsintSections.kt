@@ -1919,7 +1919,7 @@ fun UnifiedPhoneIntelligenceDashboard(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         Pill(
-                                            text = if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED",
+                                            text = app.statusLabel,
                                             tone = if (app.verifiedPresence) Tone.ACCENT else Tone.NEUTRAL
                                         )
                                     }
@@ -2011,7 +2011,7 @@ fun UnifiedPhoneIntelligenceDashboard(
                                 Text(app.platform, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                 Text(text = app.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Pill(text = "VERIFY ↗", tone = Tone.INFO)
+                            Pill(text = if (app.linkOnly) "CHAT LINK ↗" else "VERIFY ↗", tone = Tone.INFO)
                         }
                     }
 

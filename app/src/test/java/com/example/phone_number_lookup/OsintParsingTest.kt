@@ -348,6 +348,83 @@ class OsintParsingTest {
     }
 
     @Test
+    fun socialAnalyzerSkipsWeakMarkersAndReadsMissingDetections() {
+        val json = """
+        {
+          "websites_entries": [
+            {
+              "url": "https://www.chess.com/member/{username}",
+              "type": "Games",
+              "nsfw": "false",
+              "detections": [
+                {"string": "username", "return": true},
+                {"string": "og:title", "return": true},
+                {"string": "Somebody made a wrong move", "return": false}
+              ]
+            },
+            {
+              "url": "https://www.chaturbate.com/{username}",
+              "type": "Adult",
+              "nsfw": "true",
+              "detections": [
+                {"string": "profile_", "return": true},
+                {"string": "/{username}", "return": true}
+              ]
+            },
+            {
+              "url": "https://bongacams.com/{username}",
+              "type": "Adult",
+              "nsfw": "true",
+              "detections": [
+                {"string": "last_login", "return": true}
+              ]
+            },
+            {
+              "url": "https://strong.example/{username}",
+              "type": "social",
+              "nsfw": "false",
+              "detections": [
+                {"string": "Member since {username}", "return": true},
+                {"string": "User does not exist", "return": false}
+              ]
+            },
+            {
+              "url": "https://adult-strong.example/{username}",
+              "type": "Adult",
+              "nsfw": "true",
+              "detections": [
+                {"string": "Live room model {username}", "return": true}
+              ]
+            }
+          ]
+        }
+        """.trimIndent()
+
+        val sites = OsintDatasets.parseSocialAnalyzer(json)
+
+        assertEquals(2, sites.size)
+        assertTrue(sites.none { it.name.contains("chess", true) })
+        assertTrue(sites.none { it.name.contains("chaturbate", true) })
+        assertTrue(sites.none { it.name.contains("bongacams", true) })
+        val strong = sites.first { it.name.contains("strong.example") }
+        assertEquals(listOf("Member since {account}"), strong.foundStrings)
+        assertEquals(listOf("User does not exist"), strong.missingStrings)
+        val adult = sites.first { it.name.contains("adult-strong.example") }
+        assertEquals("nsfw", adult.category)
+    }
+
+    @Test
+    fun adultCategoriesAndBlockedSitesAreExcluded() {
+        assertTrue(OsintDatasets.isAdultCategory("Adult"))
+        assertTrue(OsintDatasets.isAdultCategory("nsfw"))
+        assertFalse(OsintDatasets.isAdultCategory("social"))
+        assertTrue(OsintDatasets.isBlockedOrAdultSite("ChaturBate", "https://chaturbate.com/blue"))
+        assertTrue(OsintDatasets.isBlockedOrAdultSite("BongaCams", "https://bongacams.com/blue"))
+        assertFalse(OsintDatasets.isBlockedOrAdultSite("GitHub", "https://github.com/blue"))
+        assertFalse(OsintDatasets.isBlockedOrAdultSite("Chess", "https://www.chess.com/member/blue", "games"))
+    }
+
+    @Test
     fun blackbirdEmail_readsMethodHeadersAndInputOperation() {
         val json = """
         {
@@ -635,7 +712,11 @@ class OsintParsingTest {
         assertTrue(OsintDatasets.isDeadUpstreamProbe("https://blip.fm/{account}"))
         assertTrue(OsintDatasets.isDeadUpstreamProbe("https://sub.gab.com/{account}"))
         assertTrue(OsintDatasets.isDeadUpstreamProbe("https://ello.co/{account}"))
+        assertTrue(OsintDatasets.isDeadUpstreamProbe("https://bongacams.com/{account}"))
+        assertTrue(OsintDatasets.isDeadUpstreamProbe("https://chaturbate.com/{account}"))
+        assertTrue(OsintDatasets.isDeadUpstreamProbe("https://www.pornhub.com/{account}"))
         assertFalse(OsintDatasets.isDeadUpstreamProbe("https://github.com/{account}"))
         assertFalse(OsintDatasets.isDeadUpstreamProbe("https://twitter.com/{account}"))
+        assertFalse(OsintDatasets.isDeadUpstreamProbe("https://www.chess.com/member/{account}"))
     }
 }

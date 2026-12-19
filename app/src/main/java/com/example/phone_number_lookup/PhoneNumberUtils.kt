@@ -506,6 +506,14 @@ object PhoneNumberUtils {
         }
     }
 
+    /** National significant digits without country or trunk prefix, e.g. 7795504158 for +447795504158. */
+    fun getNationalDigits(normalized: String): String? = try {
+        val parsed = util.parse(normalized, if (normalized.startsWith("+")) null else "GB")
+        util.getNationalSignificantNumber(parsed).takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+
     fun getFormattedFormats(normalized: String, localNumber: String): NumberFormats {
         return try {
             val parsed = util.parse(normalized, null)

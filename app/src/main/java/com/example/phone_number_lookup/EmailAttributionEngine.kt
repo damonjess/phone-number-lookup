@@ -120,7 +120,7 @@ object EmailAttributionEngine {
         val hudsonDef = async { lookupHudsonRockProfile(clean) }
         val keybaseDef = async { lookupKeybase("email=${ScanHttp.encode(clean)}") }
         val openPgpDef = async { lookupOpenPgpKeysByEmail(clean) }
-        val pgpKeysDef = async { IdentityEnricher.fetchPgpKeys(clean) }
+        val pgpKeysDef = async { IdentityEnricher.fetchEmailPgpKeys(clean) }
         val protonPksDef = async { lookupProtonMailKeyCreation(clean) }
         val npmEmailDef = async { lookupNpmByEmail(clean) }
         val webSearchDef = async {
@@ -190,7 +190,7 @@ object EmailAttributionEngine {
             timeline += TimelineEvent("Public Key Verified", "OpenPGP Key Found", "OpenPGP Keyserver")
         }
         runCatching { pgpKeysDef.await() }.getOrNull()?.forEach { record ->
-            record.createdDate?.let { timeline += TimelineEvent(it, "PGP Key Created", "Ubuntu OpenPGP") }
+            record.createdDate?.let { timeline += TimelineEvent(it, "PGP Key Created", record.source) }
             record.uids.forEach { uid ->
                 extractNameFromPgpUid(uid)?.let { name ->
                     sanitizePersonName(name)?.let { names += AttributedValue(it, "OpenPGP Key") }

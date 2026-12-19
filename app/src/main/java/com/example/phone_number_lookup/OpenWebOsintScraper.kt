@@ -115,6 +115,22 @@ object OpenWebOsintScraper {
     }
 
     /**
+     * True when the text or URL contains the target number in a common format.
+     * Search engines often return unrelated pages for phone queries; this rejects them.
+     */
+    internal fun matchesPhoneNumber(text: String, e164: String, localFormat: String = ""): Boolean {
+        val e164Digits = e164.filter { it.isDigit() }
+        val nationalDigits = PhoneNumberUtils.getNationalDigits(e164)
+        val localDigits = localFormat.filter { it.isDigit() }.let { if (it.startsWith("0")) it.drop(1) else it }
+        val variants = listOfNotNull(e164Digits, nationalDigits, localDigits)
+            .filter { it.length >= 7 }
+            .distinct()
+        if (variants.isEmpty()) return false
+        val collapsed = text.replace(Regex("""[\s().+-]+"""), "")
+        return variants.any { collapsed.contains(it) }
+    }
+
+    /**
      * Runs parallel public scrapes across Google Search, DuckDuckGo, Brave Search, Bing,
      * Reddit JSON, HackerNews Algolia, and GitHub Issues/Commits, then mines the text for entities.
      */
@@ -178,10 +194,20 @@ object OpenWebOsintScraper {
                 .filterNot { isLikelySpamOrNoise(it.title, it.snippet, it.url) }
                 .distinctBy { it.url.lowercase().trimEnd('/') }
 
-            val allItems = if (effectiveHandle.isNullOrBlank()) {
+            // Phone searches: drop search-engine noise that does not mention the number.
+            val phoneTarget = targetPhoneE164?.takeIf { it.isNotBlank() }
+            val scopedItems = if (phoneTarget == null) {
                 rawItems
             } else {
                 rawItems.filter { item ->
+                    matchesPhoneNumber("${item.title} ${item.snippet} ${item.url}", phoneTarget)
+                }
+            }
+
+            val allItems = if (effectiveHandle.isNullOrBlank()) {
+                scopedItems
+            } else {
+                scopedItems.filter { item ->
                     containsExactHandleToken("${item.title} ${item.snippet} ${item.url}", effectiveHandle)
                 }
             }

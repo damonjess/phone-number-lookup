@@ -186,7 +186,7 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
                 heading = "Messaging & Telegram Intelligence (FastAPI Bridge)",
                 lines = rep.messagingApps.map { app ->
                     val profile = app.displayName?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
-                    "${app.platform} [${if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED"}]: ${app.status}$profile (${app.checkUrl})"
+                    "${app.platform} [${app.statusLabel}]: ${app.status}$profile (${app.checkUrl})"
                 }
             )
         }

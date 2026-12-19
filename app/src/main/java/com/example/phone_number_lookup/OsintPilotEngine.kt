@@ -1,6 +1,7 @@
 package com.example.phone_number_lookup
 
 import android.content.Context
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -793,6 +794,16 @@ object OsintPilotEngine {
         val handleUsernameHits = handleScanDef.await()
         progress.complete(4, "Profile sites answered")
 
+        // Public name registries run once a plausible real name is known.
+        val earlyRegistryName = attribution?.namesFound
+            ?.map { it.value }
+            ?.firstOrNull {
+                OsintProfileValidator.isPlausibleRealPersonName(it, localPart, allowHandleSpelling = true)
+            }
+        var registriesDef: Deferred<RegistrySearchReport?>? = if (earlyRegistryName != null) {
+            async { searchNameRegistries(earlyRegistryName) }
+        } else null
+
         // 8. Run DeepProfileScraper across the handle + discovered usernames + confirmed handle hits!
         val allHandlesToEnrich = buildList {
             if (localPart.length >= 4) add(localPart)
@@ -940,6 +951,7 @@ object OsintPilotEngine {
         progress.complete(3, "Registration sites answered")
         registrations.forEach { hit ->
             val cleanUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)
+            if (OsintDatasets.isBlockedOrAdultSite(hit.site, cleanUrl)) return@forEach
             val isConfirmed = hit.verificationStatus == "Registered response"
             accounts += PhoneAccountHit(
                 platform = hit.site,
@@ -966,7 +978,9 @@ object OsintPilotEngine {
         val validatedHandleHits = handleUsernameHits.filter { hit ->
             val cleanUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)
             val handle = hit.queriedName.ifBlank { localPart }
+            hit.verificationStatus == "Matched" &&
             OsintProfileValidator.hasValidProfilePath(cleanUrl) &&
+            !OsintDatasets.isBlockedOrAdultSite(hit.site, cleanUrl, hit.category) &&
             OsintProfileValidator.isValidPlatformUsername(hit.site, handle, cleanUrl) &&
             !OsintProfileValidator.isBoilerplateOrMismatchedDossier(
                 siteOrTitle = hit.site,
@@ -1114,12 +1128,16 @@ object OsintPilotEngine {
                 findings += SourcedFinding(category = "Registration", claim = "Verified ${proof.service} handle: @${proof.handle}", sourceName = "Keybase Proofs", sourceUrl = proof.proofUrl, confidence = ConfidenceLevel.HIGH)
             }
             en.pgpRecords.forEach { pgp ->
-                publicRecords += AttributedValue("PGP Key ${pgp.keyId} (${pgp.uids.joinToString(", ")})", "OpenPGP Keyserver")
+                publicRecords += AttributedValue("PGP Key ${pgp.keyId} (${pgp.uids.joinToString(", ")})", pgp.source)
                 findings += SourcedFinding(
                     category = "Public Record",
-                    claim = "PGP Public Key ID: ${pgp.keyId} • UIDs: ${pgp.uids.joinToString(", ")}",
-                    sourceName = "Ubuntu PGP Keyserver",
-                    sourceUrl = "https://keyserver.ubuntu.com/pks/lookup?search=$cleanEmail&op=index",
+                    claim = "PGP Public Key ID: ${pgp.keyId} (${pgp.source}) • UIDs: ${pgp.uids.joinToString(", ")}",
+                    sourceName = pgp.source,
+                    sourceUrl = when {
+                        pgp.source.contains("keys.openpgp.org", ignoreCase = true) -> "https://keys.openpgp.org/"
+                        pgp.source.startsWith("WKD", ignoreCase = true) -> null
+                        else -> "https://keyserver.ubuntu.com/pks/lookup?search=$cleanEmail&op=index"
+                    },
                     confidence = ConfidenceLevel.HIGH
                 )
             }
@@ -1149,7 +1167,19 @@ object OsintPilotEngine {
         val emailDomain = emailDomainDef.await()
         progress.complete(5, "Email domain checks answered")
         emailDomain?.let { ed ->
-            val summary = "Mail Provider: ${ed.mxProvider ?: domain} • Quality Score: ${ed.qualityScore ?: "N/A"}/100 • SPF: ${ed.spf} • DMARC: ${ed.dmarc}"
+            val dnsBits = buildList {
+                add("SPF: ${ed.spf}")
+                add("DMARC: ${ed.dmarc}")
+                if (ed.dkimChecked || ed.dkimSelectors.isNotEmpty()) {
+                    add("DKIM: " + if (ed.dkimSelectors.isEmpty()) "none found" else ed.dkimSelectors.joinToString(","))
+                } else {
+                    add("DKIM: unknown")
+                }
+                ed.mtaSts?.let { add("MTA-STS: " + (if (it) (ed.mtaStsMode ?: "present") else "missing")) }
+                if (ed.caaChecked) add("CAA: ${ed.caaRecords.size}") else add("CAA: unknown")
+                ed.dnssec?.let { add("DNSSEC: $it") }
+            }
+            val summary = "Mail Provider: ${ed.mxProvider ?: domain} • Quality Score: ${ed.qualityScore ?: "N/A"}/100 • ${dnsBits.joinToString(" • ")}"
             publicRecords += AttributedValue(summary, "Email DNS Security")
             ed.reasons.forEach { r ->
                 findings += SourcedFinding(category = "Telemetry", claim = r, sourceName = "Email Domain Scanner", confidence = ConfidenceLevel.HIGH)
@@ -1238,6 +1268,66 @@ object OsintPilotEngine {
                     }
                 }
             }
+            dom.networkRegistry?.takeIf { it.hasData }?.let { reg ->
+                val bits = buildList {
+                    reg.asnNumber?.let { asn -> add("AS$asn" + (reg.holder?.let { " ($it)" } ?: "")) }
+                    reg.prefix?.let { add("prefix $it") }
+                    reg.peeringName?.let { name ->
+                        val extras = listOfNotNull(
+                            reg.peeringOrgId?.let { "org $it" },
+                            reg.peeringType,
+                            reg.peeringTraffic,
+                            reg.peeringIxCount?.let { "$it IX" },
+                            reg.peeringFacCount?.let { "$it facilities" },
+                            reg.peeringPolicy?.let { "policy $it" }
+                        ).joinToString(" · ")
+                        add("PeeringDB: $name" + (if (extras.isNotBlank()) " ($extras)" else ""))
+                    }
+                }
+                if (bits.isNotEmpty()) {
+                    val detail = "Network registry: ${bits.joinToString(" · ")}"
+                    publicRecords += AttributedValue(detail, "RIPEstat / PeeringDB")
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = detail,
+                        sourceName = "RIPEstat / PeeringDB",
+                        sourceUrl = reg.peeringWebsite ?: "https://stat.ripe.net/",
+                        confidence = ConfidenceLevel.HIGH
+                    )
+                }
+            }
+            dom.certSpotter?.takeIf { it.hasData }?.let { cs ->
+                val issuers = cs.certs.mapNotNull { it.issuer }.distinct()
+                val detail = "Cert Spotter: ${cs.certs.size} certificate(s), ${cs.subdomains.size} subdomain(s)" +
+                    (if (issuers.isNotEmpty()) " · issuers: ${issuers.take(4).joinToString(", ")}" else "")
+                publicRecords += AttributedValue(detail, "Cert Spotter")
+                findings += SourcedFinding(
+                    category = "Telemetry",
+                    claim = detail,
+                    sourceName = "Cert Spotter",
+                    sourceUrl = "https://api.certspotter.com/",
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+                cs.subdomains.take(6).forEach { sub ->
+                    findings += SourcedFinding(
+                        category = "Telemetry",
+                        claim = "Cert Spotter subdomain: $sub",
+                        sourceName = "Cert Spotter",
+                        confidence = ConfidenceLevel.MEDIUM
+                    )
+                }
+            }
+            dom.commonCrawl?.takeIf { it.hasData }?.let { cc ->
+                val detail = "Common Crawl ${cc.indexId}: ${cc.captures.size} indexed URL(s)"
+                publicRecords += AttributedValue(detail, "Common Crawl")
+                findings += SourcedFinding(
+                    category = "Public Record",
+                    claim = detail + cc.captures.firstOrNull()?.let { " · e.g. ${it.url}" }.orEmpty(),
+                    sourceName = "Common Crawl",
+                    sourceUrl = cc.indexUrl,
+                    confidence = ConfidenceLevel.MEDIUM
+                )
+            }
         }
 
         // Process Gravatar Photo
@@ -1261,6 +1351,17 @@ object OsintPilotEngine {
                 confidence = if (hit.authorMatch.equals(cleanEmail, ignoreCase = true)) ConfidenceLevel.HIGH else ConfidenceLevel.MEDIUM
             )
         }
+
+        val finalRegistryName = buildList {
+            addAll(attribution?.namesFound.orEmpty().map { it.value })
+            attribution?.googleMetadata?.fullName?.let { add(it) }
+            addAll(names.map { it.value })
+        }.distinctBy { it.lowercase() }
+            .firstOrNull {
+                OsintProfileValidator.isPlausibleRealPersonName(it, localPart, allowHandleSpelling = true)
+            }
+        val emailRegistries = registriesDef?.await() ?: finalRegistryName?.let { searchNameRegistries(it) }
+        appendNameRegistryFindings(emailRegistries, publicRecords, findings)
 
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupNames = names.distinctBy { it.value.lowercase() }
@@ -1359,6 +1460,11 @@ object OsintPilotEngine {
         }
 
         val confirmedHits = userScanDef.await()
+        // Only hits with a definitive control check become accounts and high-confidence findings.
+        val matchedHits = confirmedHits.filter {
+            it.verificationStatus == "Matched" &&
+                !OsintDatasets.isBlockedOrAdultSite(it.site, it.profileUrl, it.category)
+        }
         progress.complete(1, "Profile sites answered")
 
         // 1. Identity & Keybase / PGP / Wayback + unavatar profile photos + Hudson Rock stealer logs
@@ -1367,14 +1473,14 @@ object OsintPilotEngine {
                 IdentityEnricher.enrich(
                     clean,
                     isEmail = false,
-                    knownSites = confirmedHits.map { it.site }.distinct()
+                    knownSites = matchedHits.map { it.site }.distinct()
                 )
             }.getOrNull()
         }
 
         // 4. Deep Profile Dossiers across 24+ APIs and OpenGraph HTML
         val dossiersDef = async {
-            runCatchingCancellable { DeepProfileScraper.scanUsernameDossierWithFallback(clean, confirmedHits) }.getOrDefault(emptyList())
+            runCatchingCancellable { DeepProfileScraper.scanUsernameDossierWithFallback(clean, matchedHits) }.getOrDefault(emptyList())
         }
 
         val enrichment = enrichDef.await()
@@ -1429,7 +1535,7 @@ object OsintPilotEngine {
             }
         }
 
-        val validatedConfirmedHits = confirmedHits.filter { hit ->
+        val validatedConfirmedHits = matchedHits.filter { hit ->
             val cleanUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)
             OsintProfileValidator.hasValidProfilePath(cleanUrl) &&
             OsintProfileValidator.isValidPlatformUsername(hit.site, clean, cleanUrl)
@@ -1542,6 +1648,13 @@ object OsintPilotEngine {
             .map { it.value }
             .firstOrNull { OsintProfileValidator.isPlausibleRealPersonName(it, clean) }
 
+        val registriesDef = async {
+            if (verifiedPersonName == null) null
+            else withTimeoutOrNull(30_000L) {
+                runCatchingCancellable { NameRegistries.search(verifiedPersonName) }.getOrNull()
+            }
+        }
+
         val deepRecordsDef = async {
             runCatchingCancellable {
                 FreePublicRecordsAndBreachIntel.enrichTarget(
@@ -1636,6 +1749,9 @@ object OsintPilotEngine {
         }
         progress.complete(6, "Linked email breach checks answered")
 
+        val usernameRegistries = registriesDef.await()
+        appendNameRegistryFindings(usernameRegistries, publicRecords, findings)
+
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }
         val dedupPhotos = photos.distinctBy { it.url }
@@ -1690,7 +1806,7 @@ object OsintPilotEngine {
         context.locationHint?.let { locations += AttributedValue(it, "User Context Hint") }
         context.knownAliases.forEach { aliases += AttributedValue("@$it", "User Context Hint") }
 
-        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 5, initialLabel = "Checking name sources")
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 6, initialLabel = "Checking name sources")
 
         val query = "\"$name\" ${context.locationHint.orEmpty()}".trim()
         val webDef = async {
@@ -1709,6 +1825,11 @@ object OsintPilotEngine {
         val sanctionsDef = async {
             withTimeoutOrNull(60_000L) {
                 runCatchingCancellable { SanctionsScreener.screen(name, context.appContext) }.getOrNull()
+            }
+        }
+        val registriesDef = async {
+            withTimeoutOrNull(30_000L) {
+                runCatchingCancellable { NameRegistries.search(name) }.getOrNull()
             }
         }
 
@@ -1834,6 +1955,10 @@ object OsintPilotEngine {
             }
         }
 
+        val registries = registriesDef.await()
+        progress.complete(5, "Public registries answered")
+        appendNameRegistryFindings(registries, publicRecords, findings)
+
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }
         val dedupLocations = locations.distinctBy { it.value.lowercase() }
@@ -1842,7 +1967,7 @@ object OsintPilotEngine {
             PilotAgentStatus("agent_id", "Identity Resolution Agent", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size),
             PilotAgentStatus("agent_footprint", "Digital Footprint Agent", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
             PilotAgentStatus("agent_breach", "Breach Intelligence Agent", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
-            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried UK Companies House, Official Gazette, Case Law & GLEIF", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
+            PilotAgentStatus("agent_records", "Public Records Agent", "What do the public records say?", "Queried Companies House, Gazette, Case Law, GLEIF, SEC EDGAR, NPPES, Wikidata, ICIJ Offshore Leaks & sanctions", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
             PilotAgentStatus("agent_telecom", "Telecom & Telemetry Agent", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size + discoveredPhones.size),
             PilotAgentStatus("agent_media", "Media & Visual Agent", "What do they look like?", "Recovered ${photos.size} profile avatars", countBadge = "${photos.size} photos", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = photos.size)
         )
@@ -1914,6 +2039,7 @@ object OsintPilotEngine {
     private fun deduplicateAccounts(accounts: List<PhoneAccountHit>): List<PhoneAccountHit> {
         val validatedAccounts = accounts.filter { hit ->
             val inlineHandle = hit.platform.substringAfter("(@", "").substringBefore(")", "").ifBlank { null }
+            !OsintDatasets.isBlockedOrAdultSite(hit.platform.substringBefore(" (@"), hit.url.orEmpty()) &&
             OsintProfileValidator.hasValidProfilePath(hit.url) &&
             OsintProfileValidator.isValidPlatformUsername(
                 siteOrTitle = hit.platform,
@@ -1993,7 +2119,8 @@ object OsintPilotEngine {
                 platform = "Telegram",
                 status = "No account linked to this number (MTProto contact check)",
                 checkUrl = phoneLink,
-                verifiedPresence = false
+                verifiedPresence = false,
+                absentConfirmed = true
             )
             if (existingTgIndex >= 0) messaging[existingTgIndex] = notLinked else messaging += notLinked
             findings += SourcedFinding(
@@ -2039,6 +2166,7 @@ object OsintPilotEngine {
                 bioOrStatus = fastApi.tgBio,
                 checkUrl = deepLink,
                 verifiedPresence = true,
+                linkOnly = false,
                 avatarBase64 = fastApi.tgPhotoBase64
             )
             if (existingTgIndex >= 0) messaging[existingTgIndex] = verifiedTg else messaging += verifiedTg
@@ -2101,9 +2229,10 @@ object OsintPilotEngine {
             if (messaging.none { it.platform.equals("Signal", ignoreCase = true) }) {
                 messaging += MessagingAppLinkage(
                     platform = "Signal",
-                    status = "Direct Chat Scheme Ready",
+                    status = "Chat link only — Signal presence is not checked",
                     checkUrl = link,
-                    verifiedPresence = false
+                    verifiedPresence = false,
+                    linkOnly = true
                 )
             }
         }
@@ -2111,11 +2240,90 @@ object OsintPilotEngine {
             if (messaging.none { it.platform.equals("Viber", ignoreCase = true) }) {
                 messaging += MessagingAppLinkage(
                     platform = "Viber",
-                    status = "Direct Chat Scheme Ready",
+                    status = "Chat link only — Viber presence is not checked",
                     checkUrl = link,
-                    verifiedPresence = false
+                    verifiedPresence = false,
+                    linkOnly = true
                 )
             }
+        }
+    }
+
+    private suspend fun searchNameRegistries(name: String): RegistrySearchReport? =
+        withTimeoutOrNull(30_000L) {
+            runCatchingCancellable { NameRegistries.search(name) }.getOrNull()
+        }
+
+    /** Adds Offshore Leaks, SEC EDGAR, NPPES and Wikidata results to a Pilot report. */
+    private fun appendNameRegistryFindings(
+        report: RegistrySearchReport?,
+        publicRecords: MutableList<AttributedValue>,
+        findings: MutableList<SourcedFinding>
+    ) {
+        if (report == null) return
+        report.offshoreLeaks.forEach { hit ->
+            val desc = if (hit.description.isNotBlank()) " — ${hit.description.take(160)}" else ""
+            val detail = "Offshore Leaks (${hit.recordType}): ${hit.name}$desc"
+            publicRecords += AttributedValue(detail, "ICIJ Offshore Leaks")
+            findings += SourcedFinding(
+                category = "Public Record",
+                claim = detail,
+                sourceName = "ICIJ Offshore Leaks",
+                sourceUrl = hit.url,
+                confidence = if (hit.match) ConfidenceLevel.HIGH else ConfidenceLevel.MEDIUM
+            )
+        }
+        report.secEdgar.forEach { hit ->
+            val date = hit.filingDate?.let { ", $it" }.orEmpty()
+            val desc = if (hit.description.isNotBlank()) " — ${hit.description.take(100)}" else ""
+            val detail = "SEC EDGAR filing (Form ${hit.form}$date): ${hit.parties.take(2).joinToString(" / ")}$desc"
+            publicRecords += AttributedValue(detail, "SEC EDGAR")
+            findings += SourcedFinding(
+                category = "Public Record",
+                claim = detail,
+                sourceName = "SEC EDGAR full-text search",
+                sourceUrl = hit.url,
+                confidence = ConfidenceLevel.MEDIUM
+            )
+        }
+        report.nppes.forEach { hit ->
+            val parts = buildList {
+                add("NPPES NPI ${hit.npi}: ${hit.displayName}")
+                hit.specialty?.let { add(it) }
+                hit.location?.let { add(it) }
+                hit.phone?.let { add("tel $it") }
+                hit.enumerationDate?.let { add("enumerated $it") }
+                if (hit.status.isNotBlank()) add("status ${hit.status}")
+            }
+            val detail = parts.joinToString(" • ")
+            publicRecords += AttributedValue(detail, "NPPES NPI Registry")
+            findings += SourcedFinding(
+                category = "Public Record",
+                claim = detail,
+                sourceName = "NPPES NPI Registry",
+                sourceUrl = hit.url,
+                confidence = ConfidenceLevel.MEDIUM
+            )
+        }
+        report.wikidata.forEach { hit ->
+            val desc = if (hit.description.isNotBlank()) " — ${hit.description.take(140)}" else ""
+            val detail = "Wikidata ${hit.id}: ${hit.label}$desc"
+            publicRecords += AttributedValue(detail, "Wikidata")
+            findings += SourcedFinding(
+                category = "Public Record",
+                claim = detail,
+                sourceName = "Wikidata entity search",
+                sourceUrl = hit.url,
+                confidence = ConfidenceLevel.MEDIUM
+            )
+        }
+        if (report.checkedCount > 0) {
+            findings += SourcedFinding(
+                category = "Public Record",
+                claim = "Public registries for \"${report.name}\": ${report.offshoreLeaks.size} Offshore Leaks hit(s), ${report.secEdgar.size} SEC filing(s), ${report.nppes.size} NPI record(s), ${report.wikidata.size} Wikidata entit(ies). A name match is a lead, not proof of identity.",
+                sourceName = "Public registries",
+                confidence = ConfidenceLevel.MEDIUM
+            )
         }
     }
 
@@ -2143,7 +2351,7 @@ object OsintPilotEngine {
         if (messaging.isNotEmpty()) {
             appendLine("## Messaging & Telegram Intelligence (FastAPI Bridge)")
             messaging.forEach { app ->
-                appendLine("- **${app.platform}** [${if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED"}]: ${app.status}")
+                appendLine("- **${app.platform}** [${app.statusLabel}]: ${app.status}")
                 app.displayName?.takeIf { it.isNotBlank() }?.let { appendLine("  - Profile: $it") }
                 app.bioOrStatus?.takeIf { it.isNotBlank() }?.let { appendLine("  - Bio: $it") }
                 appendLine("  - Link: ${app.checkUrl}")
@@ -2179,7 +2387,8 @@ object OsintProfileValidator {
         "the link you followed may be broken",
         "error 404",
         "sorry, the page you were looking for doesn't exist",
-        "try going to duolingo.com"
+        "try going to duolingo.com",
+        "free adult live webcams"
     )
 
     fun canonicalPlatformKey(siteOrTitle: String, url: String?): String {
@@ -2227,7 +2436,11 @@ object OsintProfileValidator {
         "vip", "pro", "bot", "dev", "admin", "user", "anon", "crypto", "nft"
     )
 
-    fun isPlausibleRealPersonName(candidate: String, targetUsername: String): Boolean {
+    fun isPlausibleRealPersonName(
+        candidate: String,
+        targetUsername: String,
+        allowHandleSpelling: Boolean = false
+    ): Boolean {
         val trimmed = candidate.trim()
         if (' ' !in trimmed) return false
         if (trimmed.any { it.isDigit() || it in listOf(':', '|', '(', ')', '[', ']', '@', '_', '/', '-', '.') }) return false
@@ -2244,7 +2457,7 @@ object OsintProfileValidator {
         // Reject if the spaced name simply spells the username
         val collapsedName = trimmed.lowercase().filter { it.isLetter() }
         val handleLetters = targetUsername.lowercase().filter { it.isLetter() }
-        if (collapsedName == handleLetters || handleLetters.startsWith(collapsedName)) {
+        if (!allowHandleSpelling && (collapsedName == handleLetters || handleLetters.startsWith(collapsedName))) {
             return false
         }
         return true

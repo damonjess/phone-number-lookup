@@ -54,6 +54,10 @@ data class DomainOsintReport(
     val passiveDns: List<PassiveDnsRecord> = emptyList(),
     val passiveDnsReverse: List<PassiveDnsRecord> = emptyList(),
     val websiteChecks: WebsiteChecksReport? = null,
+    val emailSecurity: EmailDnsSecurity? = null,
+    val networkRegistry: NetworkRegistryInfo? = null,
+    val certSpotter: CertSpotterSummary? = null,
+    val commonCrawl: CommonCrawlSummary? = null,
     val error: String? = null
 )
 
@@ -96,6 +100,18 @@ object DomainNetworkOsint {
         val websiteDef = async {
             withTimeoutOrNull(25_000L) { WebsiteInspector.inspect(domain) }
         }
+        val registryDef = async {
+            primaryIp?.let { withTimeoutOrNull(20_000L) { NetworkRegistry.inspect(it) } }
+        }
+        val emailSecurityDef = async {
+            withTimeoutOrNull(20_000L) { EmailDnsSecurityInspector.inspect(domain) }
+        }
+        val certSpotterDef = async {
+            withTimeoutOrNull(16_000L) { CertSpotter.lookup(domain) }
+        }
+        val commonCrawlDef = async {
+            withTimeoutOrNull(32_000L) { CommonCrawlIndex.lookup(domain) }
+        }
 
         DomainOsintReport(
             domain = domain,
@@ -111,7 +127,11 @@ object DomainNetworkOsint {
             wayback = waybackDef.await(),
             passiveDns = passiveDef.await(),
             passiveDnsReverse = passiveReverseDef.await(),
-            websiteChecks = websiteDef.await()
+            websiteChecks = websiteDef.await(),
+            emailSecurity = emailSecurityDef.await(),
+            networkRegistry = registryDef.await(),
+            certSpotter = certSpotterDef.await(),
+            commonCrawl = commonCrawlDef.await()
         )
     }
 
@@ -258,7 +278,7 @@ object DomainNetworkOsint {
                 val nameValue = obj.optString("name_value")
                 for (line in nameValue.lineSequence()) {
                     val clean = line.trim().lowercase().removePrefix("*.")
-                    if (clean.endsWith(domain) && clean != domain && !clean.contains(' ')) {
+                    if (clean.endsWith(".$domain") && clean != domain && !clean.contains(' ')) {
                         subs += clean
                     }
                 }

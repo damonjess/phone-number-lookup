@@ -33,6 +33,15 @@ object HitVerifier {
         repeat(length - 1) { append(ALPHABET[random.nextInt(ALPHABET.length)]) }
     }
 
+    enum class ControlOutcome { PASSED, DISCARDED, INCONCLUSIVE }
+
+    /** Only a definitive "not found" for the control name confirms a hit. */
+    fun controlOutcome(controlVerdict: ProbeVerdict): ControlOutcome = when (controlVerdict) {
+        ProbeVerdict.NOT_FOUND -> ControlOutcome.PASSED
+        ProbeVerdict.FOUND -> ControlOutcome.DISCARDED
+        ProbeVerdict.UNKNOWN -> ControlOutcome.INCONCLUSIVE
+    }
+
     /**
      * @param controlSaysFound runs the control check for one hit and returns true when the site
      *        also reports "found" for a made-up account.

@@ -176,7 +176,8 @@ object UsernameScanner {
         val firstPass = sites.map { site ->
             async {
                 if (!isValidSiteUsername(site.name, name) ||
-                    OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate)
+                    OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate) ||
+                    OsintDatasets.isAdultCategory(site.category)
                 ) {
                     onEach()
                     return@async ProbeResult(
@@ -266,14 +267,30 @@ object UsernameScanner {
             }
 
         val found = results.filter { it.verdict == ProbeVerdict.FOUND }
-        val (kept, dropped) = HitVerifier.splitByControl(found, concurrency) { hit ->
-            OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
-                .verdict == ProbeVerdict.FOUND
+        val controlResults = coroutineScope {
+            val controlSemaphore = Semaphore(concurrency.coerceAtLeast(1))
+            found.map { hit ->
+                async {
+                    controlSemaphore.withPermit {
+                        OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
+                    }
+                }
+            }.awaitAll()
+        }
+        val kept = ArrayList<UsernameHit>()
+        val dropped = ArrayList<String>()
+        found.forEachIndexed { index, hit ->
+            when (HitVerifier.controlOutcome(controlResults[index].verdict)) {
+                HitVerifier.ControlOutcome.DISCARDED -> dropped += hit.site.name
+                HitVerifier.ControlOutcome.PASSED -> kept += toHit(hit, name)
+                // A control that could not answer must not turn a hit into a confirmed match.
+                HitVerifier.ControlOutcome.INCONCLUSIVE -> kept += toHit(hit, name, controlInconclusive = true)
+            }
         }
 
         SiteScan(
-            hits = kept.map { toHit(it, name) },
-            discarded = dropped.map { it.site.name },
+            hits = kept,
+            discarded = dropped,
             issues = issues,
             answeredSites = answeredSites,
             answeredKeys = answeredKeys
@@ -401,17 +418,22 @@ object UsernameScanner {
             )
         }
 
-    private fun toHit(result: ProbeResult, name: String) = UsernameHit(
+    private fun toHit(
+        result: ProbeResult,
+        name: String,
+        controlInconclusive: Boolean = false
+    ) = UsernameHit(
         site = result.site.name,
         category = result.site.category,
         source = result.site.source,
         profileUrl = result.profileUrl,
         statusCode = result.statusCode,
         finalUrl = result.finalUrl,
-        evidence = result.evidence + " • control check passed",
-        confidence = confidenceFor(result),
-        // The UI counts hits by this exact string, so it must stay "Matched".
-        verificationStatus = statusFor(result),
+        evidence = result.evidence +
+            if (controlInconclusive) " • control check inconclusive" else " • control check passed",
+        confidence = if (controlInconclusive) "Uncertain" else confidenceFor(result),
+        // The UI counts hits by this exact string, so only definitive control passes qualify.
+        verificationStatus = if (controlInconclusive) "Unavailable / uncertain" else statusFor(result),
         queriedName = name
     )
 
@@ -441,18 +463,20 @@ object UsernameScanner {
                 newIssues += issue
                 continue
             }
-            if (!isValidSiteUsername(probe.name, username)) {
+            if (!isValidSiteUsername(probe.name, username) ||
+                OsintDatasets.isDeadOrBlockedSite(probe.name, probe.urlTemplate, probe.profileTemplate) ||
+                OsintDatasets.isAdultCategory(probe.category)
+            ) {
                 continue
             }
             val result = OsintDatasets.evaluate(probe, username, timeoutMs = 12_000)
             when (result.verdict) {
                 ProbeVerdict.FOUND -> {
-                    val controlHit = OsintDatasets.evaluate(probe, HitVerifier.randomUsername(), timeoutMs = 10_000)
-                        .verdict == ProbeVerdict.FOUND
-                    if (controlHit) {
-                        discarded += result.site.name
-                    } else {
-                        hits += toHit(result, username)
+                    val controlVerdict = OsintDatasets.evaluate(probe, HitVerifier.randomUsername(), timeoutMs = 10_000).verdict
+                    when (HitVerifier.controlOutcome(controlVerdict)) {
+                        HitVerifier.ControlOutcome.DISCARDED -> discarded += result.site.name
+                        HitVerifier.ControlOutcome.PASSED -> hits += toHit(result, username)
+                        HitVerifier.ControlOutcome.INCONCLUSIVE -> hits += toHit(result, username, controlInconclusive = true)
                     }
                 }
                 ProbeVerdict.UNKNOWN -> {

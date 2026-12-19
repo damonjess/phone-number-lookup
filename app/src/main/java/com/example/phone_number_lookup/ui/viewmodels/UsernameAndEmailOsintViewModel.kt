@@ -24,7 +24,9 @@ import com.example.phone_number_lookup.IdentityEnrichment
 import com.example.phone_number_lookup.IdentityEnrichmentReport
 import com.example.phone_number_lookup.OpenWebOsintScraper
 import com.example.phone_number_lookup.OsintDatasets
+import com.example.phone_number_lookup.PasswordBreachChecker
 import com.example.phone_number_lookup.PublicProfileApis
+import com.example.phone_number_lookup.PwnedPasswordResult
 import com.example.phone_number_lookup.PythonOsintBridge
 import com.example.phone_number_lookup.PythonToolMode
 import com.example.phone_number_lookup.RegistrationHit
@@ -90,6 +92,8 @@ data class UsernameAndEmailOsintUiState(
     val googleCommentReport: GoogleCommentReport? = null,
     val isCommentScanning: Boolean = false,
     val unifiedEmailReport: UnifiedEmailOsintReport? = null,
+    val passwordResult: PwnedPasswordResult? = null,
+    val isCheckingPassword: Boolean = false,
 ) {
     val enrichment: IdentityEnrichmentReport? get() = identityEnrichment
     val isEnriching: Boolean get() = isEnrichingIdentity
@@ -257,6 +261,32 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
     fun onScanDepthChanged(depth: Int) {
         _uiState.update { it.copy(scanDepth = depth) }
+    }
+
+    /** Checks one password with HIBP Pwned Passwords; the password itself is never stored. */
+    fun checkPassword(password: String) {
+        if (password.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    passwordResult = PwnedPasswordResult(message = "Enter a password to check."),
+                    isCheckingPassword = false
+                )
+            }
+            return
+        }
+        if (_uiState.value.isCheckingPassword) return
+        val token = scans.supersede()
+        _uiState.update { it.copy(isCheckingPassword = true, passwordResult = null) }
+        scans.start(token) { active ->
+            val result = try {
+                PasswordBreachChecker.check(password)
+            } catch (e: Exception) {
+                PwnedPasswordResult(message = "Password check failed: ${e.message ?: "unknown error"}")
+            }
+            if (scans.isCurrent(active) && _uiState.value.subTabState == 3) {
+                _uiState.update { it.copy(passwordResult = result, isCheckingPassword = false) }
+            }
+        }
     }
 
     fun runScan() {

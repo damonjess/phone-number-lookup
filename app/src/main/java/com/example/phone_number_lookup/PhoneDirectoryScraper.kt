@@ -140,14 +140,18 @@ object PhoneDirectoryScraper {
             val webReport = webDef.await()
             val osmMatches = (osmDef.await() + webReport.businessMatches).distinctBy { it.value.lowercase() }
 
-            // Filter out generic prefix-only SEO pages (like sync.me/?prefix=7795 or scannero.com homepages)
+            // Drop generic prefix SEO pages and search results that do not mention this number.
             val verifiedWebResults = webReport.results.filter { item ->
                 val urlLower = item.url.lowercase()
                 val isPrefixSpam = urlLower.contains("prefix=") ||
                     urlLower.contains("scannero.") ||
                     urlLower.contains("whoiscallingyou.co.uk") ||
                     urlLower.contains("whoiscallingme.uk")
-                !isPrefixSpam
+                !isPrefixSpam && OpenWebOsintScraper.matchesPhoneNumber(
+                    "${item.title} ${item.snippet} ${item.url}",
+                    e164,
+                    rawLocal
+                )
             }
 
             // Only crawl pages that are NOT generic caller-ID lookup sites

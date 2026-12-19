@@ -805,7 +805,7 @@ fun EmailIntelBaseReport(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "MX, SPF, DMARC configuration and quality indicators",
+                                text = "MX, SPF, DMARC, DKIM, MTA-STS, CAA and DNSSEC checks",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 softWrap = true,
@@ -829,6 +829,38 @@ fun EmailIntelBaseReport(
                             IntelBaseDetailRow("Domain Quality Score", "${domain.qualityScore ?: 50} / 100")
                             IntelBaseDetailRow("SPF Record", if (domain.spf == true) "Configured" else "Missing")
                             IntelBaseDetailRow("DMARC Record", if (domain.dmarc == true) "Configured" else "Missing")
+                            IntelBaseDetailRow(
+                                "DKIM Selectors",
+                                when {
+                                    domain.dkimSelectors.isNotEmpty() -> domain.dkimSelectors.joinToString(", ")
+                                    domain.dkimChecked -> "None found in common selectors"
+                                    else -> "Unknown"
+                                }
+                            )
+                            IntelBaseDetailRow(
+                                "MTA-STS",
+                                when (domain.mtaSts) {
+                                    true -> "Configured" + (domain.mtaStsMode?.let { " (mode: $it)" } ?: "")
+                                    false -> "Missing"
+                                    null -> "Unknown"
+                                }
+                            )
+                            IntelBaseDetailRow(
+                                "CAA",
+                                when {
+                                    domain.caaRecords.isNotEmpty() -> domain.caaRecords.joinToString("; ").take(140)
+                                    domain.caaChecked -> "None"
+                                    else -> "Unknown"
+                                }
+                            )
+                            IntelBaseDetailRow(
+                                "DNSSEC",
+                                when (domain.dnssec) {
+                                    true -> "DS/DNSKEY found"
+                                    false -> "No DS/DNSKEY found"
+                                    null -> "Unknown"
+                                }
+                            )
                             if (domain.disposable) {
                                 Text(
                                     text = "⚠️ Warning: Disposable or temporary email provider.",

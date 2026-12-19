@@ -63,8 +63,20 @@ data class MessagingAppLinkage(
     val bioOrStatus: String? = null,
     val checkUrl: String,
     val verifiedPresence: Boolean,
-    val avatarBase64: String? = null
-)
+    val avatarBase64: String? = null,
+    /** True for a chat link that was not checked for presence. It is not an account finding. */
+    val linkOnly: Boolean = false,
+    /** True when a real check found no linked account for this number. */
+    val absentConfirmed: Boolean = false
+) {
+    val statusLabel: String
+        get() = when {
+            verifiedPresence -> "VERIFIED"
+            linkOnly -> "CHAT LINK"
+            absentConfirmed -> "NOT LINKED"
+            else -> "NOT VERIFIED"
+        }
+}
 
 data class SourceHealthItem(
     val sourceName: String,
@@ -153,14 +165,15 @@ object PhoneReputationAndOsintEngine {
                 withTimeoutOrNull(8_000L) { searchCompaniesHouseForPhone(telecom, sourceHealth) }.orEmpty()
             }
 
-            // 3. Messaging App Probes (WhatsApp, Telegram, Gravatar & Skype)
+            // 3. Messaging App Probes (WhatsApp, Telegram & Gravatar; Skype is a chat link only)
             val messagingDef = async {
                 withTimeoutOrNull(12_000L) { probeMessagingPlatforms(telecom, sourceHealth) }.orEmpty()
             }
 
-            // 4. Local FastAPI workstation bridge (Telegram MTProto + Truecaller, over LAN/Tailscale)
+            // 4. Local FastAPI workstation bridge (Telegram MTProto + Truecaller, HLR, AI)
             val fastApiDef = async {
-                withTimeoutOrNull(6_000L) {
+                // The bridge itself allows 15s for Telegram, Truecaller and HLR work.
+                withTimeoutOrNull(20_000L) {
                     LocalFastApiPhoneBridge.queryWorkstation(telecom.e164Format, telecom.countryCode)
                 } ?: FastApiPhoneResult(serverReachable = false)
             }
@@ -335,6 +348,7 @@ object PhoneReputationAndOsintEngine {
                     bioOrStatus = fastApi.tgBio ?: tgAppToUpdate.bioOrStatus,
                     checkUrl = telegramDeepLink,
                     verifiedPresence = true,
+                    linkOnly = false,
                     avatarBase64 = fastApi.tgPhotoBase64
                 )
 
@@ -350,9 +364,10 @@ object PhoneReputationAndOsintEngine {
                     finalMessagingApps.add(
                         MessagingAppLinkage(
                             platform = "Signal",
-                            status = "Direct Chat Scheme Ready",
+                            status = "Chat link only — Signal presence is not checked",
                             checkUrl = link,
-                            verifiedPresence = false
+                            verifiedPresence = false,
+                            linkOnly = true
                         )
                     )
                 }
@@ -362,9 +377,10 @@ object PhoneReputationAndOsintEngine {
                     finalMessagingApps.add(
                         MessagingAppLinkage(
                             platform = "Viber",
-                            status = "Direct Chat Scheme Ready",
+                            status = "Chat link only — Viber presence is not checked",
                             checkUrl = link,
-                            verifiedPresence = false
+                            verifiedPresence = false,
+                            linkOnly = true
                         )
                     )
                 }
@@ -529,18 +545,17 @@ object PhoneReputationAndOsintEngine {
         val dork = "\"$numberQuery\" (contact OR phone OR tel OR mobile OR founder OR director)"
 
         val rawHits = MultiEngineSearch.searchAll(listOf(dork))
-        val targetDigits = telecom.compactNational.removePrefix("0")
 
-        // STRICT PROXIMITY VALIDATION: Discards Screwfix, Gov.uk surveys, and generic index spam
+        // Keep only pages that really contain this number, and drop known index spam.
         val verifiedHits = rawHits.filter { item ->
-            val blob = "${item.title} ${item.snippet}".lowercase()
-            val blobDigits = blob.replace(Regex("[^0-9]"), "")
-            val hasNumber = targetDigits.length >= 7 && blobDigits.contains(targetDigits)
             val isSpamDomain = item.url.contains("screwfix.com") ||
                 item.url.contains("gov.uk/government/statistics") ||
                 item.url.contains("cesurvey.dcms.gov.uk")
-
-            hasNumber && !isSpamDomain
+            !isSpamDomain && OpenWebOsintScraper.matchesPhoneNumber(
+                "${item.title} ${item.snippet} ${item.url}",
+                telecom.e164Format,
+                telecom.compactNational
+            )
         }.distinctBy { it.url.lowercase().trimEnd('/') }
 
         health += SourceHealthItem(
@@ -597,27 +612,29 @@ object PhoneReputationAndOsintEngine {
             sourceName = "Messaging Probes",
             status = if (hasResults) "Results" else "Checked",
             confidence = "High",
-            detail = "WhatsApp, Telegram, Gravatar & Skype evaluated"
+            detail = "WhatsApp, Telegram & Gravatar evaluated; Skype is a chat link only"
         )
 
         buildList {
             add(
                 MessagingAppLinkage(
                     platform = "WhatsApp",
-                    status = if (waTitle != null) "Active Profile Name" else "Direct Chat Endpoint Ready",
+                    status = if (waTitle != null) "Active Profile Name" else "Chat link only — WhatsApp presence is not confirmed",
                     displayName = waTitle,
                     checkUrl = "https://wa.me/$cleanDigits",
-                    verifiedPresence = waTitle != null
+                    verifiedPresence = waTitle != null,
+                    linkOnly = waTitle == null
                 )
             )
             add(
                 MessagingAppLinkage(
                     platform = "Telegram",
-                    status = if (tgHasProfile) "Public Telegram Profile Found" else "Phone Lookup Endpoint Ready",
+                    status = if (tgHasProfile) "Public Telegram Profile Found" else "Chat link only — Telegram presence is not checked",
                     displayName = tgName,
                     bioOrStatus = tgBio,
                     checkUrl = tgUrl,
-                    verifiedPresence = tgHasProfile
+                    verifiedPresence = tgHasProfile,
+                    linkOnly = !tgHasProfile
                 )
             )
             if (gravatarMatch != null) {
@@ -666,9 +683,10 @@ object PhoneReputationAndOsintEngine {
 
         return MessagingAppLinkage(
             platform = "Skype",
-            status = "Direct Chat Scheme Ready",
+            status = "Chat link only — Skype presence is not checked",
             checkUrl = skypeDeepLink,
-            verifiedPresence = false
+            verifiedPresence = false,
+            linkOnly = true
         )
     }
 

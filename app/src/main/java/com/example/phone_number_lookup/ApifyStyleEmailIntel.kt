@@ -313,6 +313,11 @@ object ApifyStyleEmailIntel {
                     put("is_free_provider", dom.freeProvider)
                     put("is_role_account", dom.roleAddress)
                     put("quality_score", dom.qualityScore)
+                    put("dkim_selectors", JSONArray(dom.dkimSelectors))
+                    put("mta_sts", dom.mtaSts ?: JSONObject.NULL)
+                    put("mta_sts_mode", dom.mtaStsMode ?: JSONObject.NULL)
+                    put("caa_records", JSONArray(dom.caaRecords))
+                    put("dnssec", dom.dnssec ?: JSONObject.NULL)
                 }
             )
         }

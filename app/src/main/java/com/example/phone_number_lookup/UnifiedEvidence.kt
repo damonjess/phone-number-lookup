@@ -78,7 +78,7 @@ object UnifiedEvidenceBuilder {
         }.toMutableList()
         identity?.keybaseDisplayName?.let { items += item(EvidenceKind.NAME, it, it, "Keybase", EvidenceConfidence.MODERATE, "Public identity metadata") }
         identity?.keybaseProofs.orEmpty().forEach { proof -> items += item(EvidenceKind.LINK, "${proof.service} proof", proof.handle, "Keybase", EvidenceConfidence.HIGH, "Published identity proof link", proof.proofUrl) }
-        identity?.pgpRecords.orEmpty().forEach { pgp -> items += item(EvidenceKind.LINK, "OpenPGP key ${pgp.keyId}", pgp.uids.joinToString(", "), "OpenPGP", EvidenceConfidence.MODERATE, pgp.createdDate ?: "Public key record") }
+        identity?.pgpRecords.orEmpty().forEach { pgp -> items += item(EvidenceKind.LINK, "OpenPGP key ${pgp.keyId}", pgp.uids.joinToString(", "), pgp.source, EvidenceConfidence.MODERATE, listOfNotNull(pgp.createdDate?.let { "created $it" }, pgp.source).joinToString(" · ")) }
         identity?.waybackSnapshots.orEmpty().forEach { wb -> items += item(EvidenceKind.ACTIVITY, "Archive snapshots", "${wb.snapshotCount} captures", "Internet Archive", EvidenceConfidence.MODERATE, "${wb.firstSeen ?: "?"} to ${wb.lastSeen ?: "?"}", wb.latestArchiveUrl) }
         identity?.avatarUrls.orEmpty().forEach { avatar -> items += item(EvidenceKind.AVATAR, "Profile photo", avatar.value, "unavatar.io", EvidenceConfidence.MODERATE, "Public profile image (${avatar.source})", avatar.value) }
         identity?.hudsonRockHits.orEmpty().forEach { hit ->
@@ -152,7 +152,7 @@ object UnifiedEvidenceBuilder {
         attribution?.profileLinks.orEmpty().forEach { link -> items += item(EvidenceKind.LINK, link.platform, link.handle, link.platform, EvidenceConfidence.MODERATE, "Public profile link", link.url) }
         identity?.keybaseDisplayName?.let { items += item(EvidenceKind.NAME, it, it, "Keybase", EvidenceConfidence.MODERATE, "Public identity metadata") }
         identity?.keybaseProofs.orEmpty().forEach { proof -> items += item(EvidenceKind.LINK, "${proof.service} proof", proof.handle, "Keybase", EvidenceConfidence.HIGH, "Published identity proof link", proof.proofUrl) }
-        identity?.pgpRecords.orEmpty().forEach { pgp -> items += item(EvidenceKind.LINK, "OpenPGP key ${pgp.keyId}", pgp.uids.joinToString(", "), "OpenPGP", EvidenceConfidence.MODERATE, pgp.createdDate ?: "Public key record") }
+        identity?.pgpRecords.orEmpty().forEach { pgp -> items += item(EvidenceKind.LINK, "OpenPGP key ${pgp.keyId}", pgp.uids.joinToString(", "), pgp.source, EvidenceConfidence.MODERATE, listOfNotNull(pgp.createdDate?.let { "created $it" }, pgp.source).joinToString(" · ")) }
         identity?.waybackSnapshots.orEmpty().forEach { wb -> items += item(EvidenceKind.ACTIVITY, "Archive snapshots", "${wb.snapshotCount} captures", "Internet Archive", EvidenceConfidence.MODERATE, "${wb.firstSeen ?: "?"} to ${wb.lastSeen ?: "?"}", wb.latestArchiveUrl) }
         identity?.avatarUrls.orEmpty().forEach { avatar -> items += item(EvidenceKind.AVATAR, "Profile photo", avatar.value, "unavatar.io", EvidenceConfidence.MODERATE, "Public profile image (${avatar.source})", avatar.value) }
         breach?.orelys?.breaches.orEmpty().forEach { b ->
@@ -166,6 +166,46 @@ object UnifiedEvidenceBuilder {
             report.mxProvider?.let { items += item(EvidenceKind.DOMAIN, "Mail provider", it, "Email-domain DNS", EvidenceConfidence.HIGH, "Inferred from returned MX records") }
             if (report.spf != null) items += item(EvidenceKind.DOMAIN, "SPF", report.spf.toString(), "Email-domain DNS", EvidenceConfidence.HIGH, "DNS TXT check")
             if (report.dmarc != null) items += item(EvidenceKind.DOMAIN, "DMARC", report.dmarc.toString(), "Email-domain DNS", EvidenceConfidence.HIGH, "DNS TXT check")
+            if (report.dkimChecked || report.dkimSelectors.isNotEmpty()) {
+                items += item(
+                    EvidenceKind.DOMAIN,
+                    "DKIM",
+                    if (report.dkimSelectors.isEmpty()) "None found in common selectors" else report.dkimSelectors.joinToString(", "),
+                    "Email-domain DNS",
+                    EvidenceConfidence.HIGH,
+                    "TXT records at selector._domainkey.${report.domain}"
+                )
+            }
+            report.mtaSts?.let { present ->
+                items += item(
+                    EvidenceKind.DOMAIN,
+                    "MTA-STS",
+                    if (present) (report.mtaStsMode ?: "Present") else "Missing",
+                    "Email-domain DNS",
+                    EvidenceConfidence.HIGH,
+                    "TXT record at _mta-sts.${report.domain} and policy file"
+                )
+            }
+            if (report.caaRecords.isNotEmpty() || report.caaChecked) {
+                items += item(
+                    EvidenceKind.DOMAIN,
+                    "CAA",
+                    if (report.caaRecords.isEmpty()) "None" else report.caaRecords.joinToString("; ").take(160),
+                    "Email-domain DNS",
+                    EvidenceConfidence.HIGH,
+                    "Certificate Authority Authorization records"
+                )
+            }
+            report.dnssec?.let { signed ->
+                items += item(
+                    EvidenceKind.DOMAIN,
+                    "DNSSEC",
+                    if (signed) "DS/DNSKEY found" else "No DS/DNSKEY found",
+                    "Email-domain DNS",
+                    EvidenceConfidence.HIGH,
+                    "DNSSEC delegation check for ${report.domain}"
+                )
+            }
             if (report.disifyChecked) {
                 val detail = "disposable=${report.disifyDisposable} · dns=${report.disifyDns} · role=${report.disifyRole} · free=${report.disifyFree} · confidence=${report.disifyConfidence ?: 0}%" +
                     (if (report.disifySignals.isNotEmpty()) " · signals: ${report.disifySignals.joinToString(", ")}" else "")
@@ -181,7 +221,7 @@ object UnifiedEvidenceBuilder {
         )
         if (registrationIssues.isNotEmpty()) sources += UnifiedSourceStatus("Email endpoints with issues", EvidenceSourceState.PARTIAL, "${registrationIssues.size} endpoint(s) need retry or manual review.", registrationIssues.size)
         sources += UnifiedSourceStatus("Breach lookup", when { isBreachScanning -> EvidenceSourceState.CHECKING; breach == null -> EvidenceSourceState.NOT_CHECKED; breach.error != null -> EvidenceSourceState.ERROR; breach.breached -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.NO_RESULTS }, when { isBreachScanning -> "Checking breach sources."; breach == null -> "Not checked."; breach.error != null -> breach.error; breach.breached -> "${breach.breachNames.size} record(s) returned."; else -> "No records returned by the queried sources; this is not proof that no breach exists." }, breach?.breachNames?.size)
-        sources += UnifiedSourceStatus("Email domain signals", when { isDomainScanning -> EvidenceSourceState.CHECKING; domain == null -> EvidenceSourceState.NOT_CHECKED; domain.error != null -> EvidenceSourceState.PARTIAL; else -> EvidenceSourceState.RESULTS }, when { isDomainScanning -> "Checking mail/DNS signals."; domain == null -> "Not checked."; domain.error != null -> "Partial or unavailable: ${domain.error}"; else -> "Mail routing, authentication and reputation signals checked." })
+        sources += UnifiedSourceStatus("Email domain signals", when { isDomainScanning -> EvidenceSourceState.CHECKING; domain == null -> EvidenceSourceState.NOT_CHECKED; domain.error != null -> EvidenceSourceState.PARTIAL; else -> EvidenceSourceState.RESULTS }, when { isDomainScanning -> "Checking mail/DNS signals."; domain == null -> "Not checked."; domain.error != null -> "Partial or unavailable: ${domain.error}"; else -> "Mail routing, SPF, DMARC, DKIM, MTA-STS, CAA and DNSSEC checked." })
         if (domain?.disifyChecked == true) {
             sources += UnifiedSourceStatus("Disify email validation", EvidenceSourceState.RESULTS, "Disposable=${domain.disifyDisposable} · DNS=${domain.disifyDns} · Role=${domain.disifyRole} · Free=${domain.disifyFree} · confidence ${domain.disifyConfidence ?: 0}%")
         }
@@ -239,6 +279,20 @@ object UnifiedEvidenceBuilder {
             data.mxRecords.forEach { items += item(EvidenceKind.DOMAIN, "MX record", it, "Cloudflare DNS", EvidenceConfidence.HIGH, "DNS response") }
             data.nsRecords.forEach { items += item(EvidenceKind.DOMAIN, "Nameserver", it, "Cloudflare DNS", EvidenceConfidence.HIGH, "DNS response") }
             data.txtRecords.take(12).forEach { record -> items += item(EvidenceKind.DOMAIN, if ("spf" in record.lowercase()) "SPF TXT" else if ("dmarc" in record.lowercase()) "DMARC TXT" else "TXT record", record, "Cloudflare DNS", EvidenceConfidence.HIGH, "DNS TXT response") }
+            data.emailSecurity?.let { sec ->
+                if (sec.dkimSelectors.isNotEmpty()) {
+                    items += item(EvidenceKind.DOMAIN, "DKIM selectors", sec.dkimSelectors.joinToString(", "), "Email-domain DNS", EvidenceConfidence.HIGH, "TXT records at selector._domainkey.${data.domain}")
+                }
+                sec.mtaSts?.let { present ->
+                    items += item(EvidenceKind.DOMAIN, "MTA-STS", if (present) (sec.mtaStsMode ?: "Present") else "Missing", "Email-domain DNS", EvidenceConfidence.HIGH, "TXT record at _mta-sts.${data.domain} and policy file")
+                }
+                if (sec.caaRecords.isNotEmpty() || sec.caaChecked) {
+                    items += item(EvidenceKind.DOMAIN, "CAA", if (sec.caaRecords.isEmpty()) "None" else sec.caaRecords.joinToString("; ").take(160), "Email-domain DNS", EvidenceConfidence.HIGH, "Certificate Authority Authorization records")
+                }
+                sec.dnssec?.let { signed ->
+                    items += item(EvidenceKind.DOMAIN, "DNSSEC", if (signed) "DS/DNSKEY found" else "No DS/DNSKEY found", "Email-domain DNS", EvidenceConfidence.HIGH, "DNSSEC delegation check for ${data.domain}")
+                }
+            }
             data.rdap?.let { rdap ->
                 rdap.registrar?.let { items += item(EvidenceKind.DOMAIN, "Registrar", it, "RDAP", EvidenceConfidence.HIGH, "Domain registration data") }
                 rdap.registeredDate?.let { items += item(EvidenceKind.ACTIVITY, "Domain registered", it, "RDAP", EvidenceConfidence.HIGH, "Registry event date") }
@@ -259,6 +313,81 @@ object UnifiedEvidenceBuilder {
                 if (place.isNotBlank()) items += item(EvidenceKind.LOCATION, "Hosting location", place, "ipwho.is", EvidenceConfidence.MODERATE, "Approximate location of the server, not a person")
                 info.org?.let { items += item(EvidenceKind.NETWORK, "IP organisation", it, "ipwho.is", EvidenceConfidence.MODERATE, "Network owner for ${info.ip}") }
                 info.asn?.let { items += item(EvidenceKind.NETWORK, "ASN", it, "ipwho.is", EvidenceConfidence.MODERATE, "Autonomous system for ${info.ip}") }
+            }
+            data.networkRegistry?.takeIf { it.hasData }?.let { reg ->
+                reg.asnNumber?.let { asn ->
+                    items += item(
+                        EvidenceKind.NETWORK,
+                        "ASN registry",
+                        "AS$asn" + (reg.holder?.let { " · $it" } ?: ""),
+                        "RIPEstat",
+                        EvidenceConfidence.HIGH,
+                        "Announced prefix: ${reg.prefix ?: "unknown"}"
+                    )
+                }
+                reg.peeringName?.let { name ->
+                    val extras = listOfNotNull(
+                        reg.peeringOrgId?.let { "org $it" },
+                        reg.peeringType,
+                        reg.peeringTraffic,
+                        reg.peeringIxCount?.let { "$it IX" },
+                        reg.peeringFacCount?.let { "$it facilities" },
+                        reg.peeringPolicy?.let { "policy $it" }
+                    ).joinToString(" · ")
+                    items += item(
+                        EvidenceKind.NETWORK,
+                        "PeeringDB network",
+                        name,
+                        "PeeringDB",
+                        EvidenceConfidence.HIGH,
+                        extras,
+                        reg.peeringWebsite
+                    )
+                }
+            }
+            data.certSpotter?.takeIf { it.hasData }?.let { cs ->
+                val issuers = cs.certs.mapNotNull { it.issuer }.distinct().joinToString(", ")
+                items += item(
+                    EvidenceKind.DOMAIN,
+                    "Cert Spotter certificates",
+                    "${cs.certs.size} certificate(s) · ${cs.subdomains.size} subdomain(s)",
+                    "Cert Spotter",
+                    EvidenceConfidence.MODERATE,
+                    if (issuers.isNotBlank()) "Issuers: $issuers" else "Certificate transparency issuances"
+                )
+                cs.subdomains.take(10).forEach { sub ->
+                    items += item(
+                        EvidenceKind.NETWORK,
+                        "Cert Spotter subdomain",
+                        sub,
+                        "Cert Spotter",
+                        EvidenceConfidence.MODERATE,
+                        "Name found in recent certificate issuances",
+                        id = "certspotter|$sub"
+                    )
+                }
+            }
+            data.commonCrawl?.takeIf { it.hasData }?.let { cc ->
+                items += item(
+                    EvidenceKind.ACTIVITY,
+                    "Common Crawl captures",
+                    "${cc.captures.size} indexed URL(s)",
+                    "Common Crawl",
+                    EvidenceConfidence.MODERATE,
+                    "Index ${cc.indexId}",
+                    cc.indexUrl
+                )
+                cc.captures.take(6).forEach { cap ->
+                    items += item(
+                        EvidenceKind.ACTIVITY,
+                        "Common Crawl URL",
+                        cap.url,
+                        "Common Crawl",
+                        EvidenceConfidence.MODERATE,
+                        listOfNotNull(cap.timestamp, cap.status?.let { "HTTP $it" }, cap.mime).joinToString(" · "),
+                        id = "commoncrawl|${cap.url}|${cap.timestamp}"
+                    )
+                }
             }
             data.wayback?.let { wayback -> items += item(EvidenceKind.ACTIVITY, "Archive snapshots", "${wayback.snapshotCount} captures", "Internet Archive", EvidenceConfidence.MODERATE, "${wayback.firstSeen ?: "?"} to ${wayback.lastSeen ?: "?"}", wayback.latestArchiveUrl) }
             data.passiveDns.take(12).forEach { rec ->
@@ -288,7 +417,11 @@ object UnifiedEvidenceBuilder {
             UnifiedSourceStatus("IP intelligence (ipwho.is)", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.ipInfo != null -> EvidenceSourceState.RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.ipInfo != null -> "Reverse DNS and hosting network returned."; else -> "No IP data captured; not a verified clean result." }),
             UnifiedSourceStatus("Internet Archive", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.wayback != null -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.UNKNOWN }, if (report?.wayback != null) "Archive summary returned." else "No summary captured or source unavailable."),
             UnifiedSourceStatus("mnemonic PassiveDNS", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.passiveDns.isNotEmpty() || report.passiveDnsReverse.isNotEmpty() -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.NO_RESULTS }, when { isScanning -> "Querying historical DNS."; report == null -> "Not checked."; report.passiveDns.isNotEmpty() || report.passiveDnsReverse.isNotEmpty() -> "${report.passiveDns.size} DNS history record(s), ${report.passiveDnsReverse.size} reverse-IP record(s)."; else -> "No passive DNS records returned for this domain or its IPv4 address." }, report?.let { it.passiveDns.size + it.passiveDnsReverse.size }),
+            UnifiedSourceStatus("Email DNS security", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.emailSecurity != null -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { isScanning -> "Checking DKIM, MTA-STS, CAA and DNSSEC."; report == null -> "Not checked."; report.emailSecurity != null -> "DKIM, MTA-STS, CAA and DNSSEC checks returned."; else -> "Email DNS security checks did not answer." }),
             UnifiedSourceStatus("Website checks", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.websiteChecks?.hasData == true -> EvidenceSourceState.RESULTS; else -> EvidenceSourceState.NO_RESULTS }, when { isScanning -> "Checking Observatory, SSL Labs, headers, robots.txt, sitemap and security.txt."; report == null -> "Not checked."; report.websiteChecks?.hasData == true -> "Website security and metadata checks returned data."; else -> "No website checks returned data." }),
+            UnifiedSourceStatus("RIPEstat / PeeringDB", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.networkRegistry != null -> EvidenceSourceState.RESULTS; report.aRecords.isEmpty() -> EvidenceSourceState.SKIPPED; else -> EvidenceSourceState.UNKNOWN }, when { report?.aRecords?.isEmpty() == true -> "Skipped because no IPv4 address was captured."; report?.networkRegistry != null -> "ASN, announced prefix and PeeringDB network data returned."; else -> "No network registry data captured." }),
+            UnifiedSourceStatus("Cert Spotter", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.certSpotter?.hasData == true -> EvidenceSourceState.RESULTS; report.certSpotter != null -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { isScanning -> "Checking certificate transparency issuances."; report == null -> "Not checked."; report.certSpotter?.hasData == true -> "${report.certSpotter.certs.size} certificate(s), ${report.certSpotter.subdomains.size} subdomain(s)."; report.certSpotter != null -> "No certificates returned (possibly the anonymous rate limit)."; else -> "Cert Spotter did not answer." }),
+            UnifiedSourceStatus("Common Crawl", when { isScanning -> EvidenceSourceState.CHECKING; report == null -> EvidenceSourceState.NOT_CHECKED; report.commonCrawl?.hasData == true -> EvidenceSourceState.RESULTS; report.commonCrawl != null -> EvidenceSourceState.NO_RESULTS; else -> EvidenceSourceState.UNKNOWN }, when { isScanning -> "Checking the latest Common Crawl index."; report == null -> "Not checked."; report.commonCrawl?.hasData == true -> "${report.commonCrawl.captures.size} indexed URL(s) in ${report.commonCrawl.indexId}."; report.commonCrawl != null -> "No indexed URLs in the latest Common Crawl index."; else -> "The Common Crawl index did not answer (rate limit or timeout)." }),
         )
         return UnifiedScanEvidence(target, "Domain / network", startedAt, items.distinctBy { it.id }, sources)
     }

@@ -144,7 +144,16 @@ object OsintDatasets {
         "irc-galleria.net",
         "lushstories.com",
         "parler.com",
-        "taringa.net"
+        "taringa.net",
+        // Adult sites behind bot walls or soft-404 homepages. They cannot be checked reliably
+        // and produced false matches on every scan.
+        "bongacams.com",
+        "chaturbate.com",
+        "pornhub.com",
+        "xvideos.com",
+        "xnxx.com",
+        "redtube.com",
+        "babeshows.co.uk"
     )
 
     fun isFediverseProbe(probe: SiteProbe): Boolean {
@@ -185,6 +194,18 @@ object OsintDatasets {
 
     fun isDeadUpstreamProbe(urlTemplate: String): Boolean =
         isDeadOrBlockedSite("", urlTemplate)
+
+    private val ADULT_CATEGORY_MARKERS = listOf("nsfw", "adult", "porn", "webcam", "camming", "erotic", "xxx")
+
+    /** True for categories used by adult sites. The app does not scan these sites. */
+    fun isAdultCategory(category: String): Boolean {
+        val lower = category.lowercase()
+        return ADULT_CATEGORY_MARKERS.any { lower.contains(it) }
+    }
+
+    /** True when a site is blocked/dead or belongs to an adult category. */
+    fun isBlockedOrAdultSite(siteName: String, url: String, category: String = ""): Boolean =
+        isDeadOrBlockedSite(siteName, url, url) || isAdultCategory(category)
 
     val MODERN_VERIFIED_PROBES: List<SiteProbe> = listOf(
         SiteProbe(
@@ -919,6 +940,7 @@ object OsintDatasets {
                 byProfile = true
             ).filterNot {
                 isDeadOrBlockedSite(it.name, it.urlTemplate, it.profileTemplate) ||
+                    isAdultCategory(it.category) ||
                     (it.source != SRC_CURATED && it.name.trim().lowercase() in setOf("twitter", "twitter.com", "x", "x.com"))
             }
             if (fromWmn.isNotEmpty() && fromSherlock.isNotEmpty()) {
@@ -1037,7 +1059,11 @@ object OsintDatasets {
                     .ifBlank { template }
 
                 val tags = s.optJSONArray("tags").stringList()
-                val isNsfw = tags.any { it.equals("nsfw", true) || it.equals("porn", true) }
+                val isNsfw = tags.any { tag ->
+                    val lower = tag.lowercase()
+                    lower == "nsfw" || lower == "porn" || lower == "adult" ||
+                        lower == "webcam" || lower == "camming" || lower == "erotic" || lower == "xxx"
+                }
 
                 out.add(
                     SiteProbe(
@@ -1064,6 +1090,20 @@ object OsintDatasets {
         return out
     }
 
+    private val WEAK_SOCIAL_MARKERS = setOf(
+        "username", "user", "account", "profile", "profile_", "og:title", "last_login",
+        "login", "jpeg_room_image_url", "title"
+    )
+
+    /** Markers so generic that they appear on error, home and bot-check pages too. */
+    private fun isWeakSocialMarker(marker: String): Boolean {
+        val lower = marker.lowercase().trim()
+        if (lower.isEmpty()) return true
+        if (lower in WEAK_SOCIAL_MARKERS) return true
+        val withoutAccount = lower.replace("{account}", "").trim('/', ' ', '_', '-', ':', '=')
+        return withoutAccount.isEmpty() || withoutAccount in WEAK_SOCIAL_MARKERS
+    }
+
     internal fun parseSocialAnalyzer(json: String): List<SiteProbe> {
         val out = ArrayList<SiteProbe>()
         try {
@@ -1075,19 +1115,28 @@ object OsintDatasets {
                 val template = url.replace("{username}", "{account}")
                 val detections = s.optJSONArray("detections") ?: continue
                 val foundStrings = mutableListOf<String>()
+                val missingStrings = mutableListOf<String>()
                 for (j in 0 until detections.length()) {
                     val d = detections.optJSONObject(j) ?: continue
                     val str = d.optString("string", "").cleanSignal() ?: continue
-                    if (d.optString("return", "").equals("true", true)) {
-                        foundStrings += str.replace("{username}", "{account}")
+                    when {
+                        d.optString("return", "").equals("true", true) ->
+                            foundStrings += str.replace("{username}", "{account}")
+                        d.optString("return", "").equals("false", true) ->
+                            missingStrings += str.replace("{username}", "{account}")
                     }
                 }
-                if (foundStrings.isEmpty()) continue
+                // Weak markers like "username" or "profile_" match error pages and generic
+                // shells. Without one strong marker the site cannot support a reliable hit.
+                val strongFound = foundStrings.filterNot { isWeakSocialMarker(it) }
+                if (strongFound.isEmpty()) continue
                 val label = hostLabel(template)
+                val type = s.optString("type", "social").lowercase().ifBlank { "social" }
+                val isNsfw = s.optString("nsfw", "").equals("true", true) || isAdultCategory(type)
                 out.add(
                     SiteProbe(
                         name = label,
-                        category = s.optString("type", "social").lowercase().ifBlank { "social" },
+                        category = if (isNsfw) "nsfw" else type,
                         source = SRC_SOCIAL_ANALYZER,
                         method = "GET",
                         urlTemplate = template,
@@ -1096,9 +1145,9 @@ object OsintDatasets {
                         headers = emptyMap(),
                         bodyTemplate = null,
                         foundCodes = setOf(200),
-                        foundStrings = foundStrings,
+                        foundStrings = strongFound,
                         missingCodes = setOf(404, 410),
-                        missingStrings = emptyList(),
+                        missingStrings = missingStrings,
                         missingUrls = emptyList()
                     )
                 )
@@ -1273,7 +1322,10 @@ object OsintDatasets {
     suspend fun loadEmailDatabase(): List<SiteProbe> = withContext(Dispatchers.IO) {
         cachedEmail ?: run {
             val parsed = fetch(BLACKBIRD_EMAIL_URL)?.let { parseBlackbirdEmail(it) } ?: emptyList()
-            val reliable = parsed.filterNot { it.name.trim().lowercase() in UNRELIABLE_EMAIL_SITES }
+            val reliable = parsed.filterNot {
+                it.name.trim().lowercase() in UNRELIABLE_EMAIL_SITES ||
+                    isBlockedOrAdultSite(it.name, it.urlTemplate, it.category)
+            }
             val merged = dedupe(CuratedEmailChecks.PROBES + reliable)
             if (parsed.isNotEmpty()) cachedEmail = merged
             merged

@@ -799,7 +799,8 @@ private fun PilotMessagingIntelCard(
 
     SectionCard(
         title = "MESSAGING & TELEGRAM INTEL",
-        subtitle = "Workstation FastAPI bridge (MTProto) · ${apps.count { it.verifiedPresence }} verified presence",
+        subtitle = "Workstation FastAPI bridge (MTProto) · ${apps.count { it.verifiedPresence }} verified presence" +
+            if (apps.any { it.linkOnly }) " · Chat links are not presence checks" else "",
         tone = Tone.ACCENT
     ) {
         apps.forEachIndexed { idx, app ->
@@ -826,7 +827,7 @@ private fun PilotMessagingIntelCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Pill(
-                        text = if (app.verifiedPresence) "VERIFIED" else "UNVERIFIED",
+                        text = app.statusLabel,
                         tone = if (app.verifiedPresence) Tone.ACCENT else Tone.NEUTRAL
                     )
                 }
@@ -871,7 +872,7 @@ private fun PilotMessagingIntelCard(
                 }
                 if (app.checkUrl.isNotBlank()) {
                     Text(
-                        text = "Open ${app.platform} profile ↗",
+                        text = if (app.linkOnly) "Open ${app.platform} chat link ↗" else "Open ${app.platform} profile ↗",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,

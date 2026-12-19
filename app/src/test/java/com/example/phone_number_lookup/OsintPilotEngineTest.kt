@@ -144,5 +144,7 @@ class OsintPilotEngineTest {
         org.junit.Assert.assertFalse(OsintProfileValidator.isPlausibleRealPersonName("CJ Smith", "targetuser"))
         org.junit.Assert.assertFalse(OsintProfileValidator.isPlausibleRealPersonName("MC Hammer", "targetuser"))
         assertTrue(OsintProfileValidator.isPlausibleRealPersonName("Carl Simz Uzzell", "targetuser"))
+        org.junit.Assert.assertFalse(OsintProfileValidator.isPlausibleRealPersonName("Damon Kirby", "damonkirby86"))
+        org.junit.Assert.assertTrue(OsintProfileValidator.isPlausibleRealPersonName("Damon Kirby", "damonkirby86", allowHandleSpelling = true))
     }
 }

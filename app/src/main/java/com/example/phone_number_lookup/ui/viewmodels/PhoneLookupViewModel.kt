@@ -9,6 +9,7 @@ import com.example.phone_number_lookup.DeepPhoneOsintReport
 import com.example.phone_number_lookup.HistoryEntry
 import com.example.phone_number_lookup.HistoryStore
 import com.example.phone_number_lookup.NumberFactsProvider
+import com.example.phone_number_lookup.OpenWebOsintScraper
 import com.example.phone_number_lookup.PhoneDirectoryScraper
 import com.example.phone_number_lookup.PhoneInfogaBuiltIn
 import com.example.phone_number_lookup.PhoneInfogaClient
@@ -326,10 +327,7 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         normalized: String,
         localFormat: String
     ): List<SearchResultItem> {
-        val coreDigits = localFormat.filter { it.isDigit() }.removePrefix("0")
-        if (coreDigits.length < 7) return emptyList()
-        val fullLocalDigits = "0$coreDigits"
-        val e164Digits = normalized.filter { it.isDigit() }
+        if (normalized.filter { it.isDigit() }.length < 7) return emptyList()
 
         return results.mapNotNull { item ->
             val cleanTitle = decodeHtmlEntities(item.title)
@@ -341,13 +339,8 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
                 return@mapNotNull null
             }
 
-            // Strip formatting separators (spaces, hyphens, parens, dots) and verify the number is actually on the page
-            val collapsedDigits = combined.replace(Regex("""[\s\-().+]+"""), "")
-            val hasExactNumber = collapsedDigits.contains(coreDigits) ||
-                collapsedDigits.contains(fullLocalDigits) ||
-                collapsedDigits.contains(e164Digits)
-
-            if (!hasExactNumber) return@mapNotNull null
+            // Use the same rule as the Pilot phone scan: the page must contain the full number.
+            if (!OpenWebOsintScraper.matchesPhoneNumber(combined, normalized, localFormat)) return@mapNotNull null
 
             item.copy(
                 title = cleanTitle,

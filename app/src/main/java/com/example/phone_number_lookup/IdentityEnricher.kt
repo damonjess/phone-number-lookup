@@ -2,6 +2,7 @@ package com.example.phone_number_lookup
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,7 +16,8 @@ data class KeybaseProof(
 data class PgpKeyRecord(
     val keyId: String,
     val createdDate: String?,
-    val uids: List<String>
+    val uids: List<String>,
+    val source: String = "Ubuntu keyserver"
 )
 
 data class WaybackSummary(
@@ -89,11 +91,12 @@ object IdentityEnricher {
             }
         }
         val pgpDeferred = async {
-            runCatching { fetchPgpKeys(clean) }
-                .getOrElse {
-                    synchronized(this) { failedCount++ }
-                    emptyList()
-                }
+            runCatching {
+                if (isEmail) fetchEmailPgpKeys(clean) else fetchPgpKeys(clean)
+            }.getOrElse {
+                synchronized(this) { failedCount++ }
+                emptyList()
+            }
         }
         val waybackDeferred = async {
             runCatching {
@@ -185,6 +188,17 @@ object IdentityEnricher {
         }.getOrDefault(Triple(null, null, emptyList()))
     }
 
+    /** Combines Ubuntu's keyserver with keys.openpgp.org and the domain's WKD for an email. */
+    internal suspend fun fetchEmailPgpKeys(email: String): List<PgpKeyRecord> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val ubuntuDef = async { runCatching { fetchPgpKeys(email) }.getOrDefault(emptyList()) }
+            val extraDef = async { runCatching { OpenPgpDirectory.lookup(email) }.getOrDefault(emptyList()) }
+            (ubuntuDef.await() + extraDef.await())
+                .distinctBy { "${it.source}|${it.keyId}" }
+                .take(10)
+        }
+    }
+
     /** Parses the machine-readable (`options=mr`) index from Ubuntu's global OpenPGP keyserver. */
     internal fun fetchPgpKeys(query: String): List<PgpKeyRecord> {
         val url = "https://keyserver.ubuntu.com/pks/lookup?search=${ScanHttp.encode(query)}&options=mr&op=index"
@@ -193,7 +207,10 @@ object IdentityEnricher {
         return parsePgpMachineReadable(response.body)
     }
 
-    internal fun parsePgpMachineReadable(body: String): List<PgpKeyRecord> {
+    internal fun parsePgpMachineReadable(
+        body: String,
+        source: String = "Ubuntu keyserver"
+    ): List<PgpKeyRecord> {
         val records = mutableListOf<PgpKeyRecord>()
         var currentKeyId: String? = null
         var currentCreated: String? = null
@@ -204,7 +221,7 @@ object IdentityEnricher {
             when {
                 line.startsWith("pub:") -> {
                     if (currentKeyId != null && currentUids.isNotEmpty()) {
-                        records += PgpKeyRecord(currentKeyId, currentCreated, currentUids.toList())
+                        records += PgpKeyRecord(currentKeyId, currentCreated, currentUids.toList(), source)
                     }
                     val parts = line.split(':')
                     currentKeyId = parts.getOrNull(1)?.takeLast(16)
@@ -225,7 +242,7 @@ object IdentityEnricher {
             }
         }
         if (currentKeyId != null && currentUids.isNotEmpty()) {
-            records += PgpKeyRecord(currentKeyId, currentCreated, currentUids.toList())
+            records += PgpKeyRecord(currentKeyId, currentCreated, currentUids.toList(), source)
         }
         return records.take(6)
     }

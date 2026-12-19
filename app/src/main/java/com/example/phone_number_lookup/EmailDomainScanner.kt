@@ -25,7 +25,14 @@ data class EmailDomainReport(
     val disifyRole: Boolean? = null,
     val disifyFree: Boolean? = null,
     val disifyConfidence: Int? = null,
-    val disifySignals: List<String> = emptyList()
+    val disifySignals: List<String> = emptyList(),
+    val dkimSelectors: List<String> = emptyList(),
+    val dkimChecked: Boolean = false,
+    val mtaSts: Boolean? = null,
+    val mtaStsMode: String? = null,
+    val caaRecords: List<String> = emptyList(),
+    val caaChecked: Boolean = false,
+    val dnssec: Boolean? = null
 )
 
 object EmailDomainScanner {
@@ -95,6 +102,9 @@ object EmailDomainScanner {
         val disifyDeferred = async {
             withTimeoutOrNull(9_000L) { DisifyChecker.check(clean) }
         }
+        val securityDeferred = async {
+            withTimeoutOrNull(20_000L) { EmailDnsSecurityInspector.inspect(domain) }
+        }
 
         val localDisposable = disposableDeferred.await()
         val mx = mxDeferred.await()
@@ -103,6 +113,7 @@ object EmailDomainScanner {
         val bimiTxt = bimiDeferred.await()
         val gravatarInfo = gravatarDeferred.await()
         val disify = disifyDeferred.await()
+        val security = securityDeferred.await()
         val disposable = localDisposable || disify?.disposable == true
         val free = freeDomain || disify?.freeProvider == true
         val role = localRole || disify?.role == true
@@ -159,6 +170,24 @@ object EmailDomainScanner {
             reasons += "Domain publishes a verified BIMI brand indicator record"
         }
 
+        if (security?.dkimSelectors?.isNotEmpty() == true) {
+            score += 5
+            reasons += "Domain publishes DKIM key(s): ${security.dkimSelectors.joinToString(", ")}"
+        }
+        if (security?.mtaSts == true) {
+            score += 5
+            val mode = security.mtaStsMode?.let { " (mode: $it)" }.orEmpty()
+            reasons += "Domain publishes MTA-STS$mode"
+        }
+        if (security?.caaRecords?.isNotEmpty() == true) {
+            score += 3
+            reasons += "CAA records restrict certificate issuers: ${security.caaRecords.take(2).joinToString("; ").take(120)}"
+        }
+        if (security?.dnssec == true) {
+            score += 5
+            reasons += "Domain publishes DNSSEC records (DS or DNSKEY)"
+        }
+
         if ('+' in local) {
             reasons += "Address uses sub-addressing (+tag); canonical mailbox is $baseLocal@$domain"
         } else if ((domain == "gmail.com" || domain == "googlemail.com") && '.' in local) {
@@ -211,7 +240,14 @@ object EmailDomainScanner {
             disifyRole = disify?.role,
             disifyFree = disify?.freeProvider,
             disifyConfidence = disify?.confidence,
-            disifySignals = disify?.signals.orEmpty()
+            disifySignals = disify?.signals.orEmpty(),
+            dkimSelectors = security?.dkimSelectors.orEmpty(),
+            dkimChecked = security?.dkimChecked == true,
+            mtaSts = security?.mtaSts,
+            mtaStsMode = security?.mtaStsMode,
+            caaRecords = security?.caaRecords.orEmpty(),
+            caaChecked = security?.caaChecked == true,
+            dnssec = security?.dnssec
         )
     }
 

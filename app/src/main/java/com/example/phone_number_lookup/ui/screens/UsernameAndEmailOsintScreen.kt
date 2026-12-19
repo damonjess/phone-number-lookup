@@ -26,6 +26,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +44,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -54,6 +57,7 @@ import com.example.phone_number_lookup.EmailProfileSummaryBuilder
 import com.example.phone_number_lookup.EmailRegistrationScanner
 import com.example.phone_number_lookup.IdentityCluster
 import com.example.phone_number_lookup.IdentityClusters
+import com.example.phone_number_lookup.OsintDatasets
 import com.example.phone_number_lookup.IdentityEnrichment
 import com.example.phone_number_lookup.IdentityEnrichmentReport
 import com.example.phone_number_lookup.OsintPdfExporter
@@ -124,15 +128,23 @@ fun UsernameAndEmailOsintScreen(
         ScreenHeader(
             eyebrow = "Profiles",
             title = "Follow the handle",
-            subtitle = "Username, email and domain checks against public sources, run from this device."
+            subtitle = "Username, email, domain and password checks against public sources, run from this device."
         )
 
         SegmentedTabs(
-            options = listOf("Username", "Email", "Domain & IP"),
+            options = listOf("Username", "Email", "Domain & IP", "Password"),
             selectedIndex = uiState.subTabState,
             onSelect = { viewModel.onSubTabChanged(it) },
             modifier = Modifier.padding(bottom = Space.md),
         )
+
+        if (uiState.subTabState == 3) {
+            PasswordBreachSection(
+                isLoading = uiState.isCheckingPassword,
+                result = uiState.passwordResult,
+                onCheck = { viewModel.checkPassword(it) },
+            )
+        } else {
 
         if (uiState.subTabState == 0) {
             Text(
@@ -1018,6 +1030,38 @@ fun UsernameAndEmailOsintScreen(
                                 ResultRow("MX provider", domain.mxProvider ?: "Not returned")
                                 ResultRow("SPF", domain.spf?.toString() ?: "Unknown")
                                 ResultRow("DMARC", domain.dmarc?.toString() ?: "Unknown")
+                                ResultRow(
+                                    "DKIM",
+                                    when {
+                                        domain.dkimSelectors.isNotEmpty() -> domain.dkimSelectors.joinToString(", ")
+                                        domain.dkimChecked -> "None found in common selectors"
+                                        else -> "Unknown"
+                                    }
+                                )
+                                ResultRow(
+                                    "MTA-STS",
+                                    when (domain.mtaSts) {
+                                        true -> "Yes" + (domain.mtaStsMode?.let { " (mode: $it)" } ?: "")
+                                        false -> "No"
+                                        null -> "Unknown"
+                                    }
+                                )
+                                ResultRow(
+                                    "CAA",
+                                    when {
+                                        domain.caaRecords.isNotEmpty() -> domain.caaRecords.joinToString("; ").take(160)
+                                        domain.caaChecked -> "None"
+                                        else -> "Unknown"
+                                    }
+                                )
+                                ResultRow(
+                                    "DNSSEC",
+                                    when (domain.dnssec) {
+                                        true -> "Yes (DS/DNSKEY found)"
+                                        false -> "No DS/DNSKEY found"
+                                        null -> "Unknown"
+                                    }
+                                )
                                 ResultRow("Free provider", domain.freeProvider.toString())
                                 ResultRow("Disposable-like", domain.disposable.toString())
                                 ResultRow("Role mailbox", domain.roleAddress.toString())
@@ -1164,9 +1208,7 @@ fun UsernameAndEmailOsintScreen(
                             )
                             else -> {
                                 val cleanHandleHits = uiState.liveHits.filterNot {
-                                    it.site.contains("bongacams", ignoreCase = true) ||
-                                        it.profileUrl.contains("bongacams", ignoreCase = true) ||
-                                        it.category.equals("nsfw", ignoreCase = true)
+                                    OsintDatasets.isBlockedOrAdultSite(it.site, it.profileUrl, it.category)
                                 }
                                 Text(
                                     "${countLabel(cleanHandleHits.size, "profile", "profiles")} found for \"$handle\"",
@@ -1361,7 +1403,7 @@ fun UsernameAndEmailOsintScreen(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text("Querying DNS, RDAP, crt.sh & Shodan InternetDB...", style = MaterialTheme.typography.bodyMedium)
+                                Text("Querying DNS, RDAP, certificate logs, registries & website checks...", style = MaterialTheme.typography.bodyMedium)
                             }
                             net?.error != null -> Text(
                                 net.error,
@@ -1376,6 +1418,42 @@ fun UsernameAndEmailOsintScreen(
                                 if (net.mxRecords.isNotEmpty()) ResultRow("MX Records", net.mxRecords.joinToString(", "))
                                 if (net.nsRecords.isNotEmpty()) ResultRow("Nameservers", net.nsRecords.joinToString(", "))
 
+                                net.emailSecurity?.let { sec ->
+                                    SubHeading("Email DNS security")
+                                    ResultRow(
+                                        "DKIM",
+                                        when {
+                                            sec.dkimSelectors.isNotEmpty() -> sec.dkimSelectors.joinToString(", ")
+                                            sec.dkimChecked -> "None found in common selectors"
+                                            else -> "Unknown"
+                                        }
+                                    )
+                                    ResultRow(
+                                        "MTA-STS",
+                                        when (sec.mtaSts) {
+                                            true -> "Yes" + (sec.mtaStsMode?.let { " (mode: $it)" } ?: "")
+                                            false -> "No"
+                                            null -> "Unknown"
+                                        }
+                                    )
+                                    ResultRow(
+                                        "CAA",
+                                        when {
+                                            sec.caaRecords.isNotEmpty() -> sec.caaRecords.joinToString("; ").take(160)
+                                            sec.caaChecked -> "None"
+                                            else -> "Unknown"
+                                        }
+                                    )
+                                    ResultRow(
+                                        "DNSSEC",
+                                        when (sec.dnssec) {
+                                            true -> "Yes (DS/DNSKEY found)"
+                                            false -> "No DS/DNSKEY found"
+                                            null -> "Unknown"
+                                        }
+                                    )
+                                }
+
                                 net.ipInfo?.let { info ->
                                     SubHeading("IP intelligence · ${info.ip}")
                                     if (info.reverseDns.isNotEmpty()) {
@@ -1386,6 +1464,37 @@ fun UsernameAndEmailOsintScreen(
                                     info.org?.let { ResultRow("Organisation", it) }
                                     info.isp?.takeIf { it != info.org }?.let { ResultRow("ISP", it) }
                                     info.asn?.let { ResultRow("ASN", it) }
+                                }
+
+                                net.networkRegistry?.takeIf { it.hasData }?.let { reg ->
+                                    SubHeading("Network registry · RIPEstat & PeeringDB")
+                                    reg.asnNumber?.let { asn ->
+                                        ResultRow("ASN", "AS$asn" + (reg.holder?.let { h -> " · $h" } ?: ""))
+                                    }
+                                    reg.prefix?.let { ResultRow("Announced prefix", it) }
+                                    reg.peeringName?.let { name ->
+                                        val extras = listOfNotNull(
+                                            reg.peeringOrgId?.let { "org $it" },
+                                            reg.peeringType,
+                                            reg.peeringTraffic
+                                        ).joinToString(" · ")
+                                        ResultRow("PeeringDB network", name + (if (extras.isNotBlank()) " · $extras" else ""))
+                                    }
+                                    if (reg.peeringIxCount != null || reg.peeringFacCount != null) {
+                                        ResultRow(
+                                            "Peering footprint",
+                                            listOfNotNull(
+                                                reg.peeringIxCount?.let { "$it IX" },
+                                                reg.peeringFacCount?.let { "$it facilities" }
+                                            ).joinToString(" · ")
+                                        )
+                                    }
+                                    reg.peeringPolicy?.let { ResultRow("Peering policy", it) }
+                                    reg.peeringWebsite?.let { site ->
+                                        TextButton(onClick = { openUrl(context, site) }) {
+                                            Text("Open PeeringDB website ↗")
+                                        }
+                                    }
                                 }
 
                                 net.rdap?.let { rdap ->
@@ -1420,6 +1529,25 @@ fun UsernameAndEmailOsintScreen(
                                     }
                                 }
 
+                                net.certSpotter?.takeIf { it.hasData }?.let { cs ->
+                                    SubHeading("Cert Spotter certificates · ${cs.certs.size} certs, ${cs.subdomains.size} subdomains")
+                                    val issuers = cs.certs.mapNotNull { it.issuer }.distinct()
+                                    if (issuers.isNotEmpty()) ResultRow("Issuers", issuers.take(6).joinToString(", "))
+                                    if (cs.subdomains.isNotEmpty()) ResultRow("Subdomains found", cs.subdomains.take(12).joinToString(", "))
+                                    cs.certs.take(5).forEach { cert ->
+                                        Text(
+                                            "• " + cert.dnsNames.take(3).joinToString(", ") + " — " +
+                                                (cert.issuer ?: "issuer unknown") +
+                                                " (" + (cert.notBefore ?: "?") + " → " + (cert.notAfter ?: "?") + ")" +
+                                                if (cert.revoked) " [revoked]" else "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            softWrap = true,
+                                            modifier = Modifier.padding(vertical = 1.dp),
+                                        )
+                                    }
+                                }
+
                                 net.wayback?.let { wb ->
                                     SubHeading("Wayback machine")
                                     ResultRow("Snapshots", "${wb.snapshotCount}+ captures (${wb.firstSeen ?: "?"} to ${wb.lastSeen ?: "?"})")
@@ -1427,6 +1555,27 @@ fun UsernameAndEmailOsintScreen(
                                         TextButton(onClick = { openUrl(context, url) }) {
                                             Text("Open Latest Archive Snapshot ↗")
                                         }
+                                    }
+                                }
+
+                                net.commonCrawl?.takeIf { it.hasData }?.let { cc ->
+                                    SubHeading("Common Crawl · ${cc.indexId}")
+                                    ResultRow("Indexed URLs", "${cc.captures.size} capture(s) in latest index")
+                                    cc.captures.take(6).forEach { cap ->
+                                        val stamp = if (cap.timestamp.length >= 12) {
+                                            "${cap.timestamp.substring(0, 4)}-${cap.timestamp.substring(4, 6)}-${cap.timestamp.substring(6, 8)} " +
+                                                "${cap.timestamp.substring(8, 10)}:${cap.timestamp.substring(10, 12)}"
+                                        } else cap.timestamp
+                                        Text(
+                                            "• ${cap.url} ($stamp${cap.status?.let { ", HTTP $it" } ?: ""})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            softWrap = true,
+                                            modifier = Modifier.padding(vertical = 1.dp),
+                                        )
+                                    }
+                                    TextButton(onClick = { openUrl(context, cc.indexUrl) }) {
+                                        Text("Open Common Crawl index ↗")
                                     }
                                 }
 
@@ -1486,6 +1635,7 @@ fun UsernameAndEmailOsintScreen(
                     }
                 }
             }
+        }
         }
 
         Spacer(Modifier.height(320.dp))
@@ -1627,7 +1777,7 @@ private fun IdentityEnrichmentSection(
                 SubHeading("OpenPGP public key UIDs")
                 enrichment.pgpKeys.forEach { pgp ->
                     Text(
-                        "Key ${pgp.keyId}" + (pgp.createdDate?.let { " (created $it)" } ?: ""),
+                        "Key ${pgp.keyId}" + (pgp.createdDate?.let { " (created $it)" } ?: "") + " · ${pgp.source}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         softWrap = true
@@ -1684,6 +1834,85 @@ private fun IdentityEnrichmentSection(
 
 private fun countLabel(count: Int, singular: String, plural: String): String =
     if (count == 1) "1 $singular" else "$count $plural"
+
+@Composable
+private fun PasswordBreachSection(
+    isLoading: Boolean,
+    result: com.example.phone_number_lookup.PwnedPasswordResult?,
+    onCheck: (String) -> Unit
+) {
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    OsintToolSectionCard(
+        toolTitle = "Password breach check",
+        subtitle = "Have I Been Pwned Pwned Passwords · k-anonymity, no key",
+        containerColor = MaterialTheme.colorScheme.secondaryContainer
+    ) {
+        Text(
+            "Your password stays on this device. The app sends only the first 5 characters of its SHA-1 hash to api.pwnedpasswords.com.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            softWrap = true
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Password to check (not stored)") },
+            singleLine = true,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                TextButton(onClick = { showPassword = !showPassword }) {
+                    Text(if (showPassword) "Hide" else "Show")
+                }
+            }
+        )
+        Spacer(Modifier.height(10.dp))
+        AppButton(
+            text = if (isLoading) "Checking password…" else "Check password exposure",
+            onClick = {
+                if (!isLoading) {
+                    val toCheck = password
+                    password = ""
+                    showPassword = false
+                    onCheck(toCheck)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (isLoading) {
+            Spacer(Modifier.height(10.dp))
+            LoadingRow("Checking Pwned Passwords range…")
+        }
+        result?.let { res ->
+            Spacer(Modifier.height(10.dp))
+            when {
+                res.message != null -> Notice(res.message, tone = if (res.checked) Tone.WARNING else Tone.DANGER)
+                res.pwned -> {
+                    Notice(
+                        "Exposed: this password appears ${res.count} time(s) in known breaches. Do not use it.",
+                        tone = Tone.DANGER
+                    )
+                    ResultRow("Breach count", res.count.toString())
+                }
+                res.checked -> {
+                    Notice(
+                        "Not found in the Pwned Passwords list. This does not prove the password is strong or safe.",
+                        tone = Tone.ACCENT
+                    )
+                    ResultRow("Breach count", "0")
+                }
+            }
+            ResultRow("Source", "Have I Been Pwned Pwned Passwords (range API)")
+        }
+    }
+    Spacer(Modifier.height(Space.md))
+    Notice(
+        "Pwned Passwords only tells you if a password appears in known breaches. Use a unique password for each account and turn on two-step login.",
+        tone = Tone.NEUTRAL
+    )
+}
 
 /**
  * Hits that share a display name, so the analyst can see which sites probably belong to one person

@@ -86,4 +86,33 @@ class PhoneSearchQueryTest {
         assertTrue(score >= 75)
         assertEquals("F", grade)
     }
+
+    @Test
+    fun phoneNumberMatchKeepsRealMentionsAndDropsSearchNoise() {
+        val e164 = "+447795504158"
+        val local = "07795504158"
+        assertTrue(OpenWebOsintScraper.matchesPhoneNumber("Call 07795 504 158 today", e164, local))
+        assertTrue(OpenWebOsintScraper.matchesPhoneNumber("Phone: +44 7795 504158", e164, local))
+        assertTrue(OpenWebOsintScraper.matchesPhoneNumber("https://example.com/447795504158", e164, local))
+        assertTrue(OpenWebOsintScraper.matchesPhoneNumber("Call (415) 555-2671", "+14155552671", "14155552671"))
+        assertFalse(OpenWebOsintScraper.matchesPhoneNumber("Outlook.com - Microsoft free personal email", e164, local))
+        assertFalse(OpenWebOsintScraper.matchesPhoneNumber("FMovies : Watch Movies Online in HD", e164, local))
+        assertFalse(OpenWebOsintScraper.matchesPhoneNumber("Different number 020 7946 0958", e164, local))
+        assertFalse(OpenWebOsintScraper.matchesPhoneNumber("Ticket 795504158", e164, local))
+    }
+
+    @Test
+    fun chatLinkOnlyEntriesAreNotShownAsFindings() {
+        val link = MessagingAppLinkage(
+            platform = "Skype",
+            status = "Chat link only",
+            checkUrl = "skype:447795504158?chat",
+            verifiedPresence = false,
+            linkOnly = true
+        )
+        assertEquals("CHAT LINK", link.statusLabel)
+        assertEquals("VERIFIED", link.copy(verifiedPresence = true, linkOnly = false).statusLabel)
+        assertEquals("NOT VERIFIED", link.copy(linkOnly = false).statusLabel)
+        assertEquals("NOT LINKED", link.copy(linkOnly = false, absentConfirmed = true).statusLabel)
+    }
 }

@@ -201,6 +201,8 @@ object PythonOsintBridge {
                         val site = displaySite(h.optString("site", "Unknown"))
                         val rawUrl = h.optString("profileUrl", "")
                         val cleanUrl = OsintDatasets.cleanProfileUrl(site, rawUrl, username)
+                        val category = h.optString("category", "general")
+                        if (OsintDatasets.isBlockedOrAdultSite(site, cleanUrl, category)) continue
                         canonicalSiteKey(site).takeIf { it.isNotEmpty() }?.let(answeredSites::add)
                         canonicalUrlHostKey(cleanUrl).takeIf { it.isNotEmpty() }?.let(answeredSites::add)
                         SiteKey.of(cleanUrl).takeIf { it.isNotEmpty() }?.let(answeredKeys::add)
@@ -208,7 +210,7 @@ object PythonOsintBridge {
                         if (isFalsePositiveProfilePage(site, username, cleanUrl, null, null)) continue
                         hits += UsernameHit(
                             site = site,
-                            category = h.optString("category", "general"),
+                            category = category,
                             source = src,
                             profileUrl = cleanUrl,
                             statusCode = h.optInt("statusCode", 200),
@@ -325,17 +327,21 @@ object PythonOsintBridge {
             async {
                 semaphore.withPermit {
                     val probe = findProbe(sites, hit, username)
-                    val controlSaysFound = if (probe == null) {
-                        false
+                    val controlResult = if (probe == null) {
+                        null
                     } else {
                         runCatching {
                             OsintDatasets.evaluate(
                                 probe,
                                 HitVerifier.randomUsername(),
                                 timeoutMs = 6_000
-                            ).verdict == ProbeVerdict.FOUND
-                        }.getOrDefault(false)
+                            )
+                        }.getOrNull()
                     }
+                    val controlSaysFound = controlResult?.verdict == ProbeVerdict.FOUND
+                    // Only a definitive NOT_FOUND from the control name confirms a hit.
+                    val controlInconclusive = probe != null &&
+                        (controlResult == null || controlResult.verdict == ProbeVerdict.UNKNOWN)
                     val wall = if (probe == null && pageBudget.getAndDecrement() > 0) {
                         inspectProfilePage(hit.profileUrl)
                     } else {
@@ -345,7 +351,8 @@ object PythonOsintBridge {
                         hit,
                         hasProbe = probe != null,
                         controlSaysFound = controlSaysFound,
-                        wall = wall
+                        wall = wall,
+                        controlInconclusive = controlInconclusive
                     )
                 }
             }
@@ -382,7 +389,8 @@ object PythonOsintBridge {
         hit: UsernameHit,
         hasProbe: Boolean,
         controlSaysFound: Boolean,
-        wall: PageWall = PageWall.NONE
+        wall: PageWall = PageWall.NONE,
+        controlInconclusive: Boolean = false
     ): UsernameHit? = when {
         controlSaysFound -> null
         wall == PageWall.NOT_FOUND -> hit.copy(
@@ -394,6 +402,11 @@ object PythonOsintBridge {
             evidence = hit.evidence + " • the page shows an age, country or bot check instead of the profile",
             confidence = "Low (the profile page could not be seen)",
             verificationStatus = "Blocked / needs manual check"
+        )
+        hasProbe && controlInconclusive -> hit.copy(
+            evidence = hit.evidence + " • control check inconclusive",
+            confidence = "Low (control check inconclusive)",
+            verificationStatus = "Upstream match (unverified)"
         )
         hasProbe -> hit.copy(
             evidence = hit.evidence + " • control check passed",
@@ -420,6 +433,7 @@ object PythonOsintBridge {
         upstream: UsernameScanOutcome
     ): UsernameScanOutcome {
         val confirmed = (native.confirmed + upstream.confirmed)
+            .filterNot { OsintDatasets.isBlockedOrAdultSite(it.site, it.profileUrl, it.category) }
             .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
             .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
         val allDiscarded = (native.discarded + upstream.discarded).distinct()

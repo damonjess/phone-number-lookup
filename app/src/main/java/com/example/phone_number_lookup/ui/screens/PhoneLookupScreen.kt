@@ -592,7 +592,7 @@ fun PhoneLookupScreen(
 
             DorkLauncherCard(
                 title = "Phonia & Direct Messaging Triggers",
-                subtitle = "Direct WhatsApp, Telegram, Truecaller and Viber checks",
+                subtitle = "WhatsApp and Telegram checks; Viber, Signal and Skype chat links",
                 dorks = phoniaDorks
             )
 
@@ -885,6 +885,8 @@ fun PhoneLookupScreen(
                                     Text(app.platform, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                                     if (app.verifiedPresence) {
                                         Pill("VERIFIED", tone = com.example.phone_number_lookup.ui.components.Tone.ACCENT)
+                                    } else if (app.linkOnly) {
+                                        Pill("CHAT LINK", tone = com.example.phone_number_lookup.ui.components.Tone.INFO)
                                     }
                                 }
 
@@ -917,19 +919,7 @@ fun PhoneLookupScreen(
 
                                 if (app.checkUrl.isNotBlank()) {
                                     TextButton(onClick = { openUrl(context, app.checkUrl) }) {
-                                        Text("Open ${app.platform} Link ↗")
-                                    }
-                                }
-                                if (app.platform.equals("WhatsApp", ignoreCase = true)) {
-                                    phoneReportData.signalDeepLink?.let { signalLink ->
-                                        TextButton(onClick = { openUrl(context, signalLink) }) {
-                                            Text("Open Signal Link ↗")
-                                        }
-                                    }
-                                    phoneReportData.viberDeepLink?.let { viberLink ->
-                                        TextButton(onClick = { openUrl(context, viberLink) }) {
-                                            Text("Open Viber Link ↗")
-                                        }
+                                        Text(if (app.linkOnly) "Open ${app.platform} chat link ↗" else "Open ${app.platform} Link ↗")
                                     }
                                 }
                             }

@@ -66,4 +66,37 @@ class UsernameMergeTest {
         assertEquals("Upstream match (unverified)", unverified.verificationStatus)
         assertTrue(unverified.evidence.contains("no local probe"))
     }
+
+    @Test
+    fun inconclusiveControlDoesNotConfirmUpstreamHit() {
+        val base = hit("Example", "https://example.com/blue")
+        val uncertain = PythonOsintBridge.classifyUpstreamHit(
+            base,
+            hasProbe = true,
+            controlSaysFound = false,
+            wall = PageWall.NONE,
+            controlInconclusive = true
+        )!!
+        assertEquals("Upstream match (unverified)", uncertain.verificationStatus)
+        assertTrue(uncertain.evidence.contains("control check inconclusive"))
+    }
+
+    @Test
+    fun blockedAndAdultHitsAreRemovedDuringMerge() {
+        val native = UsernameScanOutcome(
+            sitesChecked = 100,
+            confirmed = listOf(
+                hit("ChaturBate", "https://chaturbate.com/blue"),
+                hit("GitHub", "https://github.com/blue")
+            )
+        )
+        val upstream = UsernameScanOutcome(
+            sitesChecked = 100,
+            confirmed = listOf(hit("BongaCams", "https://bongacams.com/blue"))
+        )
+
+        val merged = PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
+
+        assertEquals(listOf("GitHub"), merged.confirmed.map { it.site })
+    }
 }
