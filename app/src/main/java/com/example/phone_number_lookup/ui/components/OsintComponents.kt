@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
@@ -42,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.phone_number_lookup.OsintDatasets
 import com.example.phone_number_lookup.OsintDork
+import com.example.phone_number_lookup.openNonWebLink
 
 /** A label/value pair. Values stay right-aligned so long lists of metadata can be scanned. */
 @Composable
@@ -388,9 +388,8 @@ fun openUrl(context: Context, url: String) {
         if (sanitized.startsWith("http://") || sanitized.startsWith("https://")) {
             // Keep all HTTP/HTTPS searches, dorks, and profiles native inside the app!
             com.example.phone_number_lookup.NativeWebScraper.openInApp(sanitized)
-        } else {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(sanitized))
-            context.startActivity(intent)
+        } else if (!openNonWebLink(context, sanitized)) {
+            Toast.makeText(context, "No app available to handle this link", Toast.LENGTH_SHORT).show()
         }
     } catch (e: ActivityNotFoundException) {
         Toast.makeText(context, "No app available to handle this link", Toast.LENGTH_SHORT).show()

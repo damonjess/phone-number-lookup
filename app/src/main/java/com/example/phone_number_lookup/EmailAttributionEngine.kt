@@ -114,15 +114,18 @@ object EmailAttributionEngine {
             addAll(UsernameVariants.fromHandle(handle))
         }.filter { isDistinctiveHandle(it) }.distinctBy { it.lowercase() }.take(3)
 
-        val githubDef = async { lookupGitHubByEmail(clean) }
-        val duolingoDef = async { lookupDuolingoByEmail(clean) }
-        val gravatarDef = async { lookupGravatarByEmail(clean) }
-        val hudsonDef = async { lookupHudsonRockProfile(clean) }
-        val keybaseDef = async { lookupKeybase("email=${ScanHttp.encode(clean)}") }
-        val openPgpDef = async { lookupOpenPgpKeysByEmail(clean) }
-        val pgpKeysDef = async { IdentityEnricher.fetchEmailPgpKeys(clean) }
-        val protonPksDef = async { lookupProtonMailKeyCreation(clean) }
-        val npmEmailDef = async { lookupNpmByEmail(clean) }
+        // Each lookup takes its host's gate, so parallel lookups cannot burst one site.
+        val githubDef = async { HostGate.runOrNull("github.com") { lookupGitHubByEmail(clean) } }
+        val duolingoDef = async { HostGate.runOrNull("duolingo.com") { lookupDuolingoByEmail(clean) } }
+        val gravatarDef = async { HostGate.runOrNull("gravatar.com") { lookupGravatarByEmail(clean) } }
+        val hudsonDef = async { HostGate.runOrNull("hudsonrock.com") { lookupHudsonRockProfile(clean) } }
+        val keybaseDef = async {
+            HostGate.runOrNull("keybase.io") { lookupKeybase("email=${ScanHttp.encode(clean)}") }
+        }
+        val openPgpDef = async { HostGate.runOrNull("keys.openpgp.org") { lookupOpenPgpKeysByEmail(clean) } }
+        val pgpKeysDef = async { HostGate.runOrNull("keys.openpgp.org") { IdentityEnricher.fetchEmailPgpKeys(clean) } }
+        val protonPksDef = async { HostGate.runOrNull("protonmail.ch") { lookupProtonMailKeyCreation(clean) } }
+        val npmEmailDef = async { HostGate.runOrNull("npmjs.org") { lookupNpmByEmail(clean) } }
         val webSearchDef = async {
             OpenWebOsintScraper.scrapeAll(
                 listOf(
@@ -132,10 +135,10 @@ object EmailAttributionEngine {
                 )
             )
         }
-        val instaPhoneDef = async { lookupInstagramRecoveryPhone(clean) }
-        val msPhoneDef = async { lookupMicrosoftRecoveryPhones(clean) }
-        val adobePhoneDef = async { lookupAdobeRecoveryPhones(clean) }
-        val rdapContactDef = async { lookupCustomDomainRdapContact(clean) }
+        val instaPhoneDef = async { HostGate.runOrNull("instagram.com") { lookupInstagramRecoveryPhone(clean) } }
+        val msPhoneDef = async { HostGate.runOrNull("live.com") { lookupMicrosoftRecoveryPhones(clean) } }
+        val adobePhoneDef = async { HostGate.runOrNull("adobe.com") { lookupAdobeRecoveryPhones(clean) } }
+        val rdapContactDef = async { HostGate.runOrNull("rdap.org") { lookupCustomDomainRdapContact(clean) } }
         val handleDef = if (handleVariants.isNotEmpty()) {
             async { handleVariants.flatMap { lookupProfilesByHandle(it) }.distinctBy { "${it.platform}|${it.username.lowercase()}" } }
         } else null
@@ -154,8 +157,8 @@ object EmailAttributionEngine {
         }
 
         instaPhoneDef.await()?.let { phones += it }
-        phones += msPhoneDef.await()
-        phones += adobePhoneDef.await()
+        phones += msPhoneDef.await().orEmpty()
+        phones += adobePhoneDef.await().orEmpty()
 
         githubDef.await()?.let { gh ->
             sanitizePersonName(gh.fullName)?.let { names += AttributedValue(it, "GitHub") }
@@ -202,7 +205,7 @@ object EmailAttributionEngine {
             sanitizePersonName(uidName)?.let { names += AttributedValue(it, "ProtonMail PKS") }
         }
 
-        npmEmailDef.await().forEach { npm ->
+        npmEmailDef.await().orEmpty().forEach { npm ->
             usernames += AttributedValue(npm.username, "npm Registry")
             links += AttributedProfileLink(npm.username, "npm (${npm.packageName})", "https://www.npmjs.com/~${npm.username}")
             sanitizePersonName(npm.authorName)?.let { names += AttributedValue(it, "npm Registry") }
@@ -754,7 +757,7 @@ object EmailAttributionEngine {
         val extraNames: List<String> = emptyList()
     )
 
-    private fun lookupGitHubByEmail(email: String): GitHubEmailMatch? {
+    private suspend fun lookupGitHubByEmail(email: String): GitHubEmailMatch? {
         githubEmailCache[email]?.let { return it }
 
         val encoded = ScanHttp.encode(email)
@@ -827,7 +830,13 @@ object EmailAttributionEngine {
         // Fallback when api.github.com is rate-limited (HTTP 403): search web engines for "$email" site:github.com
         if (login == null) {
             val dork = "\"$email\" site:github.com"
-            val webHits = runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(dork) + OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList())
+            val braveHits = runCatchingCancellable {
+                HostGate.runOrNull("search.brave.com", minGapMs = 300) { OpenWebOsintScraper.scrapeBraveHtml(dork) }
+            }.getOrNull().orEmpty()
+            val bingHits = runCatchingCancellable {
+                HostGate.runOrNull("bing.com", minGapMs = 300) { OpenWebOsintScraper.scrapeBingHtml(dork) }
+            }.getOrNull().orEmpty()
+            val webHits = braveHits + bingHits
             for (hit in webHits) {
                 val m = Regex("""github\.com/([A-Za-z0-9-]+)""").find(hit.url)
                 val candidate = m?.groupValues?.get(1)
@@ -1356,16 +1365,18 @@ object EmailAttributionEngine {
         val lastActive: String?
     )
 
-    private fun lookupProfilesByHandle(handle: String): List<HandleProfile> {
+    private suspend fun lookupProfilesByHandle(handle: String): List<HandleProfile> {
         val encoded = ScanHttp.encode(handle)
         val profiles = mutableListOf<HandleProfile>()
 
-        val github = ScanHttp.get(
-            "https://api.github.com/users/$encoded",
-            timeoutMs = 8_000,
-            headers = GITHUB_HEADERS
-        )
-        if (github.isOk && github.body.isNotBlank()) {
+        val github = HostGate.runOrNull("github.com") {
+            ScanHttp.get(
+                "https://api.github.com/users/$encoded",
+                timeoutMs = 8_000,
+                headers = GITHUB_HEADERS
+            )
+        }
+        if (github != null && github.isOk && github.body.isNotBlank()) {
             runCatchingCancellable {
                 val root = JSONObject(github.body)
                 val login = root.optString("login").takeIf { it.isNotBlank() } ?: return@runCatchingCancellable
@@ -1382,7 +1393,7 @@ object EmailAttributionEngine {
             }
         }
 
-        val keybase = lookupKeybase("username=$encoded")
+        val keybase = HostGate.runOrNull("keybase.io") { lookupKeybase("username=$encoded") }
         keybase?.let { kb ->
             profiles += HandleProfile(
                 platform = "Keybase",

@@ -50,11 +50,49 @@ class ResilientProbeTest {
     }
 
     @Test
-    fun rateLimitsWaitBeforeTheRetry() = runBlocking {
+    fun rateLimitsWaitARandomMomentBeforeTheRetry() = runBlocking {
         pauses.clear()
         val s = Script(result(ProbeVerdict.UNKNOWN, ProbeFailure.RATE_LIMITED), result(ProbeVerdict.FOUND))
         assertEquals(ProbeVerdict.FOUND, run(s).verdict)
-        assertEquals(listOf(2_000L), pauses)
+        assertEquals(2, s.seenTimeouts.size)
+        assertEquals(1, pauses.size)
+        assertTrue("pause was ${pauses[0]}", pauses[0] in 1_500L..3_000L)
+    }
+
+    @Test
+    fun serverErrorsWaitARandomMomentBeforeTheRetry() = runBlocking {
+        pauses.clear()
+        val s = Script(result(ProbeVerdict.UNKNOWN, ProbeFailure.SERVER_ERROR), result(ProbeVerdict.FOUND))
+        assertEquals(ProbeVerdict.FOUND, run(s).verdict)
+        assertEquals(1, pauses.size)
+        assertTrue("pause was ${pauses[0]}", pauses[0] in 500L..1_500L)
+    }
+
+    @Test
+    fun aCoolingDownHostIsNotRetried() = runBlocking {
+        pauses.clear()
+        val key = "cool-${System.nanoTime()}.test"
+        val coolProbe = probe.copy(
+            urlTemplate = "https://$key/{account}",
+            profileTemplate = "https://$key/{account}",
+        )
+        HostGate.coolDown(key, 60_000)
+        val s = Script(result(ProbeVerdict.UNKNOWN, ProbeFailure.RATE_LIMITED), result(ProbeVerdict.FOUND))
+        val r = ResilientProbe.evaluate(coolProbe, "alice", timeoutMs = 10_000, call = s.call, pause = { pauses += it })
+        assertEquals(ProbeVerdict.UNKNOWN, r.verdict)
+        assertEquals(ProbeFailure.RATE_LIMITED, r.failure)
+        assertEquals(1, s.seenTimeouts.size)
+        assertEquals(1, pauses.size)
+    }
+
+    @Test
+    fun backoffStaysInRange() {
+        val random = kotlin.random.Random(42)
+        repeat(50) {
+            assertTrue(ResilientProbe.backoffMs(ProbeFailure.RATE_LIMITED, random) in 1_500L..3_000L)
+            assertTrue(ResilientProbe.backoffMs(ProbeFailure.SERVER_ERROR, random) in 500L..1_500L)
+        }
+        assertEquals(500L, ResilientProbe.backoffMs(ProbeFailure.NETWORK, random))
     }
 
     @Test

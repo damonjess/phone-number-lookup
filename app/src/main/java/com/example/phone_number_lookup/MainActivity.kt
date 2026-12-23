@@ -444,10 +444,8 @@ private fun InAppOsintBrowserDialog(
                                         req: WebResourceRequest?
                                     ): Boolean {
                                         val target = req?.url?.toString() ?: return false
-                                        if (!target.startsWith("http://") && !target.startsWith("https://")) {
-                                            runCatchingCancellable {
-                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-                                            }
+                                        if (!target.startsWith("http://", ignoreCase = true) && !target.startsWith("https://", ignoreCase = true)) {
+                                            openNonWebLinkOrToast(ctx, target)
                                             return true
                                         }
                                         currentUrl = target

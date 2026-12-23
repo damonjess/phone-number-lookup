@@ -818,7 +818,9 @@ object OsintDatasets {
 
         val pageTitle = extractPageTitle(text)
         val isFalsePositive = response.isOk && isFalsePositiveProfilePage(probe.name, account, finalUrl, pageTitle, text)
-        val isSoftNotFound = !found && response.isOk && isSoft404Response(requestUrl, finalUrl, account, target, text, resolvedFoundStrings)
+        val isSoftNotFound = !found && response.isOk && isSoft404Response(
+            requestUrl, finalUrl, account, target, text, resolvedFoundStrings, resolvedMissingStrings
+        )
 
         val verdict = when {
             isFalsePositive || isSoftNotFound -> ProbeVerdict.NOT_FOUND
@@ -865,7 +867,8 @@ object OsintDatasets {
         account: String,
         target: String,
         body: String,
-        resolvedFoundStrings: List<String>
+        resolvedFoundStrings: List<String>,
+        resolvedMissingStrings: List<String>
     ): Boolean {
         // 1. Redirected away from the requested username path (e.g. to /login, /404, /error, /home)
         if (finalUrl.isNotBlank() &&
@@ -875,9 +878,13 @@ object OsintDatasets {
         ) {
             return true
         }
-        // 2. JSON API endpoint returned 200 OK without matching the required positive marker
+        // 2. JSON API endpoint returned 200 OK without matching the required positive marker.
+        // When the probe declares explicit negative markers for a JSON answer, an unexpected
+        // payload (for example a GraphQL error) is not proof that the account is missing.
         val trimmed = body.trimStart()
-        if (resolvedFoundStrings.isNotEmpty() && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+        if (resolvedFoundStrings.isNotEmpty() && resolvedMissingStrings.isEmpty() &&
+            (trimmed.startsWith("{") || trimmed.startsWith("["))
+        ) {
             return true
         }
         // 3. Standard soft-404 phrases in the body
@@ -1490,6 +1497,18 @@ object OsintDatasets {
                 "https://scratch.mit.edu/users/$handle"
             "en.gravatar.com/" in lower && lower.endsWith(".json") ->
                 "https://gravatar.com/${handle.removeSuffix(".json")}"
+            // Email-registration probes call signup APIs. "Check these yourself" must open a
+            // human page (sign in or home), not the JSON endpoint that refuses a browser GET.
+            "eventbrite.com/api/" in lower ->
+                "https://www.eventbrite.com/"
+            "auth.services.adobe.com/signin/" in lower ->
+                "https://account.adobe.com/"
+            "strava.com/athletes/email_unique" in lower ->
+                "https://www.strava.com/login"
+            "seguro.elmundo.es/ueregistro" in lower ->
+                "https://www.elmundo.es/"
+            "chess.com/callback/email/available" in lower ->
+                "https://www.chess.com/login"
             else -> trimmed
         }
     }

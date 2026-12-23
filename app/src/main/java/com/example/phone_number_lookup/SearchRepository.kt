@@ -76,9 +76,9 @@ object SearchRepository {
         val queries = buildPhoneInvestigationQueries(spellings)
         val responses = queries.map { query ->
             async {
-                HostGate.run("duckduckgo.com", minGapMs = 350) {
+                HostGate.runOrNull("duckduckgo.com", minGapMs = 350) {
                     searchQuery(query)
-                }
+                } ?: SearchResponse(emptyList(), BLOCKED_MESSAGE)
             }
         }.awaitAll()
 

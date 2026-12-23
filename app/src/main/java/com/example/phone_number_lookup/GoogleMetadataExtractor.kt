@@ -797,10 +797,26 @@ object GoogleMetadataExtractor {
     }
 
     internal suspend fun searchOpenWebForContribGaiaId(dork: String, mustContainName: String? = null): String? = coroutineScope {
-        val googleDef = async { runCatchingCancellable { GoogleCommentScraper.scrapeGoogleSearch(dork) }.getOrDefault(emptyList()) }
-        val braveDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(dork) }.getOrDefault(emptyList()) }
-        val bingDef = async { runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(dork) }.getOrDefault(emptyList()) }
-        val startpageDef = async { runCatchingCancellable { GoogleCommentScraper.scrapeStartpageGoogleHtml(dork) }.getOrDefault(emptyList()) }
+        val googleDef = async {
+            runCatchingCancellable {
+                HostGate.run("google.co.uk", minGapMs = 350) { GoogleCommentScraper.scrapeGoogleSearch(dork) }
+            }.getOrDefault(emptyList())
+        }
+        val braveDef = async {
+            runCatchingCancellable {
+                HostGate.run("search.brave.com", minGapMs = 300) { OpenWebOsintScraper.scrapeBraveHtml(dork) }
+            }.getOrDefault(emptyList())
+        }
+        val bingDef = async {
+            runCatchingCancellable {
+                HostGate.run("bing.com", minGapMs = 300) { OpenWebOsintScraper.scrapeBingHtml(dork) }
+            }.getOrDefault(emptyList())
+        }
+        val startpageDef = async {
+            runCatchingCancellable {
+                HostGate.run("startpage.com", minGapMs = 300) { GoogleCommentScraper.scrapeStartpageGoogleHtml(dork) }
+            }.getOrDefault(emptyList())
+        }
 
         val allItems = googleDef.await() + braveDef.await() + bingDef.await() + startpageDef.await()
         for (item in allItems) {

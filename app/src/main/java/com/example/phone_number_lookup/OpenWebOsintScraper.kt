@@ -70,6 +70,9 @@ object OpenWebOsintScraper {
     private val BING_TAG = Regex("<[^>]*>")
     private val BING_WHITESPACE = Regex("""\s+""")
 
+    /** Query cap per engine in [scrapeAll]; more queries mostly repeat the same results. */
+    private const val MAX_QUERIES_PER_ENGINE = 4
+
     /**
      * Builds targeted Facebook dork queries to uncover public profiles, pages, 
      * and group mentions linked to an email or handle.
@@ -90,8 +93,12 @@ object OpenWebOsintScraper {
         val allHits = mutableListOf<SearchResultItem>()
 
         for (query in queries) {
-            val brave = runCatchingCancellable { scrapeBraveHtml(query) }.getOrDefault(emptyList())
-            val bing = runCatchingCancellable { scrapeBingHtml(query) }.getOrDefault(emptyList())
+            val brave = runCatchingCancellable {
+                HostGate.run("search.brave.com", minGapMs = 300) { scrapeBraveHtml(query) }
+            }.getOrDefault(emptyList())
+            val bing = runCatchingCancellable {
+                HostGate.run("bing.com", minGapMs = 300) { scrapeBingHtml(query) }
+            }.getOrDefault(emptyList())
             allHits.addAll(brave + bing)
         }
 
@@ -139,9 +146,11 @@ object OpenWebOsintScraper {
         targetPhoneE164: String? = null,
         targetHandle: String? = null
     ): ScrapedWebReport = withContext(Dispatchers.IO) {
+        val originalQueries = queries.map { it.trim() }.filter { it.isNotBlank() }
+        // Keep the caller's own queries first; the extra Facebook dorks fill any remaining slots.
         val expandedQueries = buildList {
-            queries.map { it.trim() }.filter { it.isNotBlank() }.forEach { q ->
-                add(q)
+            addAll(originalQueries)
+            originalQueries.forEach { q ->
                 if ('@' in q && !q.startsWith("\"") && q.contains('.')) {
                     val handle = q.substringBefore('@').trim()
                     if (handle.isNotBlank()) {
@@ -165,23 +174,56 @@ object OpenWebOsintScraper {
             }
 
         coroutineScope {
-            val googleDeferred = expandedQueries.take(8).map { q ->
-                async { scrapeGoogleHtml(q) }
+            // One paced request per engine at a time; the gate spaces out and serialises them.
+            val googleDeferred = expandedQueries.take(MAX_QUERIES_PER_ENGINE).map { q ->
+                async {
+                    runCatchingCancellable {
+                        HostGate.run("google.co.uk", minGapMs = 350) { scrapeGoogleHtml(q) }
+                    }.getOrDefault(emptyList())
+                }
             }
-            val ddgDeferred = expandedQueries.take(8).map { q ->
-                async { scrapeDuckDuckGo(q) }
+            val ddgDeferred = expandedQueries.take(MAX_QUERIES_PER_ENGINE).map { q ->
+                async {
+                    runCatchingCancellable {
+                        HostGate.run("duckduckgo.com", minGapMs = 350) { scrapeDuckDuckGo(q) }
+                    }.getOrDefault(emptyList())
+                }
             }
-            val braveDeferred = expandedQueries.take(6).map { q ->
-                async { scrapeBraveHtml(q) }
+            val braveDeferred = expandedQueries.take(MAX_QUERIES_PER_ENGINE).map { q ->
+                async {
+                    runCatchingCancellable {
+                        HostGate.run("search.brave.com", minGapMs = 300) { scrapeBraveHtml(q) }
+                    }.getOrDefault(emptyList())
+                }
             }
-            val bingDeferred = expandedQueries.take(6).map { q ->
-                async { scrapeBingHtml(q) }
+            val bingDeferred = expandedQueries.take(MAX_QUERIES_PER_ENGINE).map { q ->
+                async {
+                    runCatchingCancellable {
+                        HostGate.run("bing.com", minGapMs = 300) { scrapeBingHtml(q) }
+                    }.getOrDefault(emptyList())
+                }
             }
-            val redditDef = async { scrapeRedditSearch(primary) }
-            val hnDef = async { scrapeHackerNewsAlgolia(primary) }
-            val ghIssuesDef = async { scrapeGitHubIssuesAndCommits(primary) }
+            val redditDef = async {
+                runCatchingCancellable {
+                    HostGate.run("reddit.com") { scrapeRedditSearch(primary) }
+                }.getOrDefault(emptyList())
+            }
+            val hnDef = async {
+                runCatchingCancellable {
+                    HostGate.run("hn.algolia.com") { scrapeHackerNewsAlgolia(primary) }
+                }.getOrDefault(emptyList())
+            }
+            val ghIssuesDef = async {
+                runCatchingCancellable {
+                    HostGate.run("api.github.com") { scrapeGitHubIssuesAndCommits(primary) }
+                }.getOrDefault(emptyList())
+            }
             val osmDef = async {
-                if (targetPhoneE164 != null) scrapeOsmOverpassPhone(targetPhoneE164) else emptyList()
+                if (targetPhoneE164 != null) {
+                    runCatchingCancellable {
+                        HostGate.run("overpass-api.de") { scrapeOsmOverpassPhone(targetPhoneE164) }
+                    }.getOrDefault(emptyList())
+                } else emptyList()
             }
 
             val rawItems = (googleDeferred.awaitAll().flatten() +

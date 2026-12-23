@@ -3,6 +3,7 @@
 The upstream command-line interfaces are not launched. Their own Python scan
 functions are called in-process and their results are normalized for Android.
 """
+import asyncio
 import contextlib
 import io
 import json
@@ -10,9 +11,12 @@ import os
 import random
 import sys
 import tempfile
+import threading
+import time
 import traceback
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 VENDOR = os.path.join(ROOT, "vendor")
@@ -81,6 +85,11 @@ ADULT_RESULT_MARKERS = (
     "bongacams", "chaturbate", "pornhub", "xvideos", "xnxx", "redtube", "babeshows"
 )
 
+# Sites whose HTML cannot prove whether an account exists: Twitch renders its not-found page in
+# JavaScript and still echoes the handle in canonical links / meta tags for missing accounts.
+# The native curated GraphQL probe checks Twitch instead of Sherlock and Tookie.
+HTML_UNRELIABLE_USERNAME_SITES = {"twitch.tv"}
+
 
 def _is_dead_site(name: str, url: str) -> bool:
     lower_name = str(name or "").lower().strip()
@@ -113,6 +122,170 @@ def _clear_cli_modules():
     sys.path[:] = [p for p in sys.path if p not in (BLACKBIRD_DIR, TOOKIE_DIR)]
 
 
+def _site_key(url_or_host):
+    """One rate-limit key per website: api.github.com and github.com are both github.com."""
+    raw = str(url_or_host or "").strip().lower()
+    if not raw:
+        return ""
+    try:
+        host = urlparse(raw).netloc if "://" in raw else raw.split("/")[0]
+    except ValueError:
+        host = raw.split("/")[0]
+    host = host.split("@")[-1].split(":")[0].strip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    labels = [part for part in host.split(".") if part]
+    if len(labels) <= 2:
+        key = ".".join(labels)
+    elif len(labels[-1]) == 2 and labels[-2] in {"co", "com", "org", "net", "gov", "ac", "edu"}:
+        key = ".".join(labels[-3:])
+    else:
+        key = ".".join(labels[-2:])
+    return "google.com" if key == "google.co.uk" else key
+
+
+def _normalise_skip_hosts(skip_hosts):
+    """Accepts a comma-separated string or a list; returns registrable host keys."""
+    if not skip_hosts:
+        return set()
+    parts = skip_hosts.split(",") if isinstance(skip_hosts, str) else list(skip_hosts)
+    return {_site_key(part) for part in parts if str(part or "").strip()}
+
+
+# Mirrors the module-name -> domain table in holehe/core.py (launch_module). It is used to
+# match Holehe modules against the native email probes and to pace each module's own host.
+HOLEHE_MODULE_DOMAINS = {
+    'aboutme': 'about.me', 'adobe': 'adobe.com', 'amazon': 'amazon.com', 'anydo': 'any.do',
+    'duolingo': 'duolingo.com', 'facebook': 'facebook.com',
+    'archive': 'archive.org', 'armurerieauxerre': 'armurerie-auxerre.com',
+    'atlassian': 'atlassian.com', 'babeshows': 'babeshows.co.uk',
+    'badeggsonline': 'badeggsonline.com', 'biosmods': 'bios-mods.com',
+    'biotechnologyforums': 'biotechnologyforums.com', 'bitmoji': 'bitmoji.com',
+    'blablacar': 'blablacar.com', 'blackworldforum': 'blackworldforum.com', 'blip': 'blip.fm',
+    'blitzortung': 'forum.blitzortung.org', 'bluegrassrivals': 'bluegrassrivals.com',
+    'bodybuilding': 'bodybuilding.com', 'buymeacoffee': 'buymeacoffee.com',
+    'cambridgemt': 'discussion.cambridge-mt.com', 'caringbridge': 'caringbridge.org',
+    'chinaphonearena': 'chinaphonearena.com', 'clashfarmer': 'clashfarmer.com',
+    'codecademy': 'codecademy.com', 'codeigniter': 'forum.codeigniter.com',
+    'codepen': 'codepen.io', 'coroflot': 'coroflot.com', 'cpaelites': 'cpaelites.com',
+    'cpahero': 'cpahero.com', 'cracked_to': 'cracked.to', 'crevado': 'crevado.com',
+    'deliveroo': 'deliveroo.com', 'demonforums': 'demonforums.net', 'devrant': 'devrant.com',
+    'diigo': 'diigo.com', 'discord': 'discord.com', 'docker': 'docker.com',
+    'dominosfr': 'dominos.fr', 'ebay': 'ebay.com', 'ello': 'ello.co', 'envato': 'envato.com',
+    'eventbrite': 'eventbrite.com', 'evernote': 'evernote.com', 'fanpop': 'fanpop.com',
+    'firefox': 'firefox.com', 'flickr': 'flickr.com', 'freelancer': 'freelancer.com',
+    'freiberg': 'drachenhort.user.stunet.tu-freiberg.de', 'garmin': 'garmin.com',
+    'github': 'github.com', 'google': 'google.com', 'gravatar': 'gravatar.com',
+    'imgur': 'imgur.com', 'instagram': 'instagram.com', 'issuu': 'issuu.com',
+    'koditv': 'forum.kodi.tv', 'komoot': 'komoot.com', 'laposte': 'laposte.fr',
+    'lastfm': 'last.fm', 'lastpass': 'lastpass.com', 'mail_ru': 'mail.ru',
+    'mybb': 'community.mybb.com', 'myspace': 'myspace.com',
+    'nattyornot': 'nattyornotforum.nattyornot.com', 'naturabuy': 'naturabuy.fr',
+    'ndemiccreations': 'forum.ndemiccreations.com', 'nextpvr': 'forums.nextpvr.com',
+    'nike': 'nike.com', 'odnoklassniki': 'ok.ru', 'office365': 'office365.com',
+    'onlinesequencer': 'onlinesequencer.net', 'parler': 'parler.com', 'patreon': 'patreon.com',
+    'pinterest': 'pinterest.com', 'plurk': 'plurk.com', 'pornhub': 'pornhub.com',
+    'protonmail': 'protonmail.ch', 'quora': 'quora.com', 'rambler': 'rambler.ru',
+    'redtube': 'redtube.com', 'replit': 'replit.com', 'rocketreach': 'rocketreach.co',
+    'samsung': 'samsung.com', 'seoclerks': 'seoclerks.com', 'sevencups': '7cups.com',
+    'smule': 'smule.com', 'snapchat': 'snapchat.com', 'soundcloud': 'soundcloud.com',
+    'sporcle': 'sporcle.com', 'spotify': 'spotify.com', 'strava': 'strava.com',
+    'taringa': 'taringa.net', 'teamtreehouse': 'teamtreehouse.com', 'tellonym': 'tellonym.me',
+    'thecardboard': 'thecardboard.org', 'therianguide': 'forums.therian-guide.com',
+    'thevapingforum': 'thevapingforum.com', 'tumblr': 'tumblr.com', 'tunefind': 'tunefind.com',
+    'twitter': 'twitter.com', 'venmo': 'venmo.com', 'vivino': 'vivino.com',
+    'voxmedia': 'voxmedia.com', 'vrbo': 'vrbo.com', 'vsco': 'vsco.co', 'wattpad': 'wattpad.com',
+    'wordpress': 'wordpress.com', 'xing': 'xing.com', 'xnxx': 'xnxx.com',
+    'xvideos': 'xvideos.com', 'yahoo': 'yahoo.com', 'hubspot': 'hubspot.com',
+    'pipedrive': 'pipedrive.com', 'insightly': 'insightly.com', 'nutshell': 'nutshell.com',
+    'zoho': 'zoho.com', 'axonaut': 'axonaut.com', 'amocrm': 'amocrm.com', 'nimble': 'nimble.com',
+    'nocrm': 'nocrm.io', 'teamleader': 'teamleader.eu',
+}
+
+
+class _HostPacer:
+    """Spaces request starts to one host for the thread-based tools (Sherlock, Tookie)."""
+
+    def __init__(self, gap_seconds=0.3):
+        self._gap = gap_seconds
+        self._guard = threading.Lock()
+        self._locks = {}
+        self._last = {}
+
+    def lock_for(self, url):
+        key = _site_key(url)
+        with self._guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[key] = lock
+            return key, lock
+
+    def wait_locked(self, key):
+        now = time.monotonic()
+        delay = self._last.get(key, 0.0) + self._gap - now
+        if delay > 0:
+            time.sleep(delay)
+        self._last[key] = time.monotonic()
+
+    def delay(self, url):
+        key, lock = self.lock_for(url)
+        with lock:
+            self.wait_locked(key)
+
+
+class _AsyncHostPacer:
+    """Spaces request starts to one host for Blackbird's asyncio engine."""
+
+    def __init__(self, gap_seconds=0.25):
+        self._gap = gap_seconds
+        self._locks = {}
+        self._last = {}
+
+    async def wait(self, url):
+        key = _site_key(url)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        async with lock:
+            now = time.monotonic()
+            delay = self._last.get(key, 0.0) + self._gap - now
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._last[key] = time.monotonic()
+
+
+class _HostCoolingDown(BaseException):
+    """Raised inside Holehe's client when a host's cool-down is too long to wait out.
+
+    It derives from BaseException so Holehe's launch_module (which catches Exception) cannot
+    turn it into an ordinary error item; the Holehe loop records it as a 429 instead.
+    """
+
+    def __init__(self, host, wait_seconds):
+        super().__init__("%s cooling down for %.1f s" % (host, wait_seconds))
+        self.host = host
+        self.wait_seconds = wait_seconds
+
+
+def _holehe_domain(website):
+    return HOLEHE_MODULE_DOMAINS.get(getattr(website, "__name__", ""), "")
+
+
+_ORIGINAL_BLACKBIRD_REQUEST = None
+_BLACKBIRD_PACER = None
+
+
+async def _paced_blackbird_request(method, url, session, config, data=None, customHeaders=None):
+    pacer = _BLACKBIRD_PACER
+    if pacer is not None:
+        await pacer.wait(url)
+    return await _ORIGINAL_BLACKBIRD_REQUEST(
+        method, url, session, config, data=data, customHeaders=customHeaders
+    )
+
+
 def _prepare_email_dataset():
     """Use the current upstream site list when reachable; never lose the bundled fallback."""
     bundled_path = os.path.join(BLACKBIRD_DIR, "data", "email-data.json")
@@ -139,7 +312,7 @@ def _prepare_email_dataset():
         return bundled_path
 
 
-def run_sherlock_python(username, max_sites=150):
+def run_sherlock_python(username, max_sites=150, skip_hosts=None):
     username = str(username).strip().lstrip("@")
     if not username:
         return json.dumps(_json_result(error="Enter a username"))
@@ -164,11 +337,33 @@ def run_sherlock_python(username, max_sites=150):
             site.name: site.information
             for site in sites_obj
             if not site.information.get("isNSFW")
+            and _site_key(site.information.get("urlProbe") or site.information.get("url") or "")
+            not in HTML_UNRELIABLE_USERNAME_SITES
             and not _is_dead_site(site.name, site.information.get("urlProbe") or site.information.get("url") or "")
         }
         if max_sites and int(max_sites) > 0:
             sites = dict(list(sites.items())[:int(max_sites)])
-        raw = sherlock(username=username, site_data=sites, query_notify=SilentNotify(), timeout=6)
+        skip_keys = _normalise_skip_hosts(skip_hosts)
+        if skip_keys:
+            sites = {
+                name: info for name, info in sites.items()
+                if _site_key(info.get("urlProbe") or info.get("url") or "") not in skip_keys
+            }
+
+        import sherlock_project.sherlock as sherlock_module
+        pacer = _HostPacer(0.3)
+        base_session_class = sherlock_module.SherlockFuturesSession
+
+        class _PacedSherlockSession(base_session_class):
+            def request(self, method, url, hooks=None, *args, **kwargs):
+                pacer.delay(url)
+                return super().request(method, url, hooks=hooks, *args, **kwargs)
+
+        sherlock_module.SherlockFuturesSession = _PacedSherlockSession
+        try:
+            raw = sherlock(username=username, site_data=sites, query_notify=SilentNotify(), timeout=6)
+        finally:
+            sherlock_module.SherlockFuturesSession = base_session_class
         hits, issues, answered = [], [], []
         for name, info in raw.items():
             status = info.get("status")
@@ -197,7 +392,7 @@ def run_sherlock_python(username, max_sites=150):
         return json.dumps(_json_result(error="Sherlock upstream failed: " + str(exc)))
 
 
-def _blackbird_config(is_email, target, max_sites):
+def _blackbird_config(is_email, target, max_sites, skip_hosts=None):
     import config
     from rich.console import Console
 
@@ -242,6 +437,12 @@ def _blackbird_config(is_email, target, max_sites):
         ]
         if max_sites and int(max_sites) > 0:
             live_sites = live_sites[:int(max_sites)]
+        skip_keys = _normalise_skip_hosts(skip_hosts)
+        if skip_keys:
+            live_sites = [
+                s for s in live_sites
+                if _site_key(s.get("uri_check") or s.get("url") or "") not in skip_keys
+            ]
         dataset["sites"] = live_sites
         fd, data_path = tempfile.mkstemp(prefix="wmn-mobile-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -312,18 +513,29 @@ def _clean_profile_url(site_name, raw_url):
     return raw_url
 
 
-def run_blackbird_python(target, is_email=False, max_sites=0):
+def run_blackbird_python(target, is_email=False, max_sites=0, skip_hosts=None):
     target = str(target).strip()
     if not target:
         return json.dumps(_json_result(error="Enter an email address or username"))
     try:
         _clear_cli_modules()
         sys.path.insert(0, BLACKBIRD_DIR)
-        config = _blackbird_config(bool(is_email), target, max_sites)
+        config = _blackbird_config(bool(is_email), target, max_sites, skip_hosts)
         from modules.core.email import verifyEmail
         from modules.core.username import verifyUsername
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            found = verifyEmail(target, config) if is_email else verifyUsername(target, config)
+        import modules.core.email as blackbird_email
+        import modules.core.username as blackbird_username
+        from modules.utils import http_client as blackbird_http
+        global _ORIGINAL_BLACKBIRD_REQUEST, _BLACKBIRD_PACER
+        _ORIGINAL_BLACKBIRD_REQUEST = blackbird_http.do_async_request
+        blackbird_email.do_async_request = _paced_blackbird_request
+        blackbird_username.do_async_request = _paced_blackbird_request
+        _BLACKBIRD_PACER = _AsyncHostPacer(0.25)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                found = verifyEmail(target, config) if is_email else verifyUsername(target, config)
+        finally:
+            _BLACKBIRD_PACER = None
         hits = []
         for item in found or []:
             url = str(item.get("url") or "")
@@ -351,7 +563,7 @@ def run_blackbird_python(target, is_email=False, max_sites=0):
         return json.dumps(_json_result(error="Blackbird upstream failed: " + str(exc)))
 
 
-def run_holehe_email(target, max_concurrent=8):
+def run_holehe_email(target, max_concurrent=8, skip_hosts=None):
     """Run Holehe's site checks without its CLI, update checks, or recovery-data output."""
     target = str(target).strip()
     if not target or "@" not in target:
@@ -365,22 +577,107 @@ def run_holehe_email(target, max_concurrent=8):
 
         modules = import_submodules("holehe.modules")
         websites = get_functions(modules)
+        skip_keys = _normalise_skip_hosts(skip_hosts)
+        if skip_keys:
+            # The native scan already probes these sites with a control check.
+            websites = [w for w in websites if _site_key(_holehe_domain(w)) not in skip_keys]
         findings = []
+        issues = []
+        pacer = None
         limiter = trio.Semaphore(max(1, min(int(max_concurrent), 12)))
+
+        class _HoleheHostPacer:
+            """One request at a time per host, spaced out, honouring Retry-After cool-downs."""
+
+            def __init__(self, gap_seconds=0.3, max_cooldown_seconds=5.0):
+                self._gap = gap_seconds
+                self.max_cooldown_seconds = max_cooldown_seconds
+                self._locks = {}
+                self._last = {}
+                self._cool_until = {}
+
+            def remaining_cooldown(self, url_or_host):
+                key = _site_key(url_or_host)
+                return max(0.0, self._cool_until.get(key, 0.0) - trio.current_time())
+
+            async def run(self, url, send):
+                key = _site_key(url)
+                lock = self._locks.get(key)
+                if lock is None:
+                    lock = trio.Lock()
+                    self._locks[key] = lock
+                async with lock:
+                    while True:
+                        now = trio.current_time()
+                        cool = self._cool_until.get(key, 0.0) - now
+                        if cool > self.max_cooldown_seconds:
+                            raise _HostCoolingDown(key, cool)
+                        gap_wait = (self._last.get(key, 0.0) + self._gap) - now
+                        wait = max(cool, gap_wait)
+                        if wait <= 0:
+                            break
+                        await trio.sleep(wait)
+                    self._last[key] = trio.current_time()
+                    response = await send()
+                    self._note_response(key, response)
+                    return response
+
+            def _note_response(self, key, response):
+                if getattr(response, "status_code", 0) not in (429, 503):
+                    return
+                wait = 0.0
+                headers = getattr(response, "headers", None)
+                if headers is not None:
+                    try:
+                        wait = float(str(headers.get("retry-after", "")).strip())
+                    except (TypeError, ValueError):
+                        wait = 0.0
+                if wait <= 0:
+                    wait = 2.0
+                wait = min(max(wait, 0.5), 60.0)
+                self._cool_until[key] = max(self._cool_until.get(key, 0.0), trio.current_time() + wait)
+
+        class _GatedHoleheClient:
+            def __init__(self, client, host_pacer):
+                self._client = client
+                self._pacer = host_pacer
+
+            async def get(self, url, **kwargs):
+                return await self._pacer.run(url, lambda: self._client.get(url, **kwargs))
+
+            async def head(self, url, **kwargs):
+                return await self._pacer.run(url, lambda: self._client.head(url, **kwargs))
+
+            async def post(self, url, **kwargs):
+                return await self._pacer.run(url, lambda: self._client.post(url, **kwargs))
+
+            def __getattr__(self, name):
+                return getattr(self._client, name)
 
         async def check_one(website, client):
             async with limiter:
-                await launch_module(website, target, client, findings)
+                domain = _holehe_domain(website)
+                if domain and pacer.remaining_cooldown(domain) > pacer.max_cooldown_seconds:
+                    issues.append({"site": getattr(website, "__name__", "Unknown"), "code": 429,
+                                   "detail": "Holehe skipped this site: cooling down after a rate limit"})
+                    return
+                try:
+                    await launch_module(website, target, client, findings)
+                except _HostCoolingDown as exc:
+                    issues.append({"site": getattr(website, "__name__", "Unknown"), "code": 429,
+                                   "detail": "Holehe stopped this site: cooling down for %.0f s" % exc.wait_seconds})
 
         async def run_checks():
+            nonlocal pacer
+            pacer = _HoleheHostPacer(gap_seconds=0.3, max_cooldown_seconds=5.0)
             async with httpx.AsyncClient(timeout=12, follow_redirects=True) as client:
+                gated_client = _GatedHoleheClient(client, pacer)
                 async with trio.open_nursery() as nursery:
                     for website in websites:
-                        nursery.start_soon(check_one, website, client)
+                        nursery.start_soon(check_one, website, gated_client)
 
         trio.run(run_checks)
         hits = []
-        issues = []
         for item in findings:
             if not isinstance(item, dict) or not item.get("exists"):
                 if isinstance(item, dict) and (item.get("rateLimit") or item.get("error")):
@@ -423,7 +720,7 @@ def run_holehe_email(target, max_concurrent=8):
         return json.dumps(_json_result(error="Holehe email scan failed: " + str(exc)))
 
 
-def run_tookie_python(username, max_sites=150):
+def run_tookie_python(username, max_sites=150, skip_hosts=None):
     username = str(username).strip().lstrip("@")
     if not username:
         return json.dumps(_json_result(error="Enter a username"))
@@ -433,19 +730,32 @@ def run_tookie_python(username, max_sites=150):
         from modules.modules import load_sites, load_user_agents, scan_site
         sites = [
             e for e in load_sites()
-            if str(e.get("nsfw", "")).lower() != "true" and not _is_dead_site("", e.get("site", ""))
+            if str(e.get("nsfw", "")).lower() != "true"
+            and _site_key(e.get("site", "")) not in HTML_UNRELIABLE_USERNAME_SITES
+            and not _is_dead_site("", e.get("site", ""))
         ]
         if max_sites and int(max_sites) > 0:
             sites = sites[:int(max_sites)]
+        skip_keys = _normalise_skip_hosts(skip_hosts)
+        if skip_keys:
+            sites = [e for e in sites if _site_key(e.get("site", "")) not in skip_keys]
         agents = load_user_agents(os.path.join(TOOKIE_DIR, "sites", "headers.txt"))
         hits, issues, answered = [], [], []
+        pacer = _HostPacer(0.3)
+
+        def paced_scan_site(entry):
+            key, lock = pacer.lock_for(str(entry.get("site") or ""))
+            with lock:
+                pacer.wait_locked(key)
+                return scan_site(entry, username, False, False, agents, True)
+
         with contextlib.redirect_stdout(io.StringIO()):
             with ThreadPoolExecutor(max_workers=12) as pool:
                 filtered_sites = [
                     e for e in sites
                     if not (("flightradar24.com" in e.get("site", "") or "strava.com" in e.get("site", "")) and "." in username)
                 ]
-                futures = {pool.submit(scan_site, entry, username, False, False, agents, True): entry for entry in filtered_sites}
+                futures = {pool.submit(paced_scan_site, entry): entry for entry in filtered_sites}
                 for future in as_completed(futures):
                     entry = futures[future]
                     try:
@@ -471,11 +781,11 @@ def run_tookie_python(username, max_sites=150):
         return json.dumps(_json_result(error="Tookie upstream failed: " + str(exc)))
 
 
-def run_all_python(username, max_sites=150):
+def run_all_python(username, max_sites=150, skip_hosts=None):
     username = str(username).strip().lstrip("@")
     limit = int(max_sites or 0)
     per_tool = max(1, limit // 3) if limit > 0 else 0
-    results = [run_sherlock_python(username, per_tool),
-               run_tookie_python(username, per_tool),
-               run_blackbird_python(username, False, per_tool)]
+    results = [run_sherlock_python(username, per_tool, skip_hosts),
+               run_tookie_python(username, per_tool, skip_hosts),
+               run_blackbird_python(username, False, per_tool, skip_hosts)]
     return json.dumps([json.loads(result) for result in results])

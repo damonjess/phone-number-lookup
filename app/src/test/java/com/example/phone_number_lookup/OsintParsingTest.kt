@@ -688,6 +688,98 @@ class OsintParsingTest {
     }
 
     @Test
+    fun cleanProfileUrlMapsEmailProbeApisToHumanPages() {
+        assertEquals(
+            "https://www.eventbrite.com/",
+            OsintDatasets.cleanProfileUrl("Eventbrite", "https://www.eventbrite.com/api/v3/users/lookup/")
+        )
+        assertEquals(
+            "https://www.strava.com/login",
+            OsintDatasets.cleanProfileUrl("Strava", "https://www.strava.com/athletes/email_unique?email=user@example.com")
+        )
+        assertEquals(
+            "https://account.adobe.com/",
+            OsintDatasets.cleanProfileUrl("Adobe", "https://auth.services.adobe.com/signin/v2/users/accounts")
+        )
+        assertEquals(
+            "https://www.elmundo.es/",
+            OsintDatasets.cleanProfileUrl("El Mundo", "https://seguro.elmundo.es/ueregistro/v2/usuarios/registro")
+        )
+        assertEquals(
+            "https://www.chess.com/login",
+            OsintDatasets.cleanProfileUrl("Chess.com", "https://www.chess.com/callback/email/available?email=user@example.com")
+        )
+    }
+
+    @Test
+    fun staticMapPreviewIsNotAcceptedAsAProfileAvatar() {
+        val mapPreview = "https://maps.google.com/maps/api/staticmap?center=53.57%2C-0.63&amp;zoom=11&amp;size=900x900"
+        assertTrue(NativeWebScraper.isDefaultMonogramUrl(mapPreview))
+
+        val realAvatar = "https://lh3.googleusercontent.com/a-/ALV-UjXQDpAjnL_J6SetH4i4640oWBD52JydylGfaB8XyKRxgqaRpTTD3g=s120-c-rp-mo-br100"
+        assertFalse(NativeWebScraper.isDefaultMonogramUrl(realAvatar))
+    }
+
+    @Test
+    fun twitchProbeClassifiesGraphQlLookupAnswers() {
+        val probe = CuratedUsernameChecks.PROBES.first { it.name == "Twitch" }
+        assertEquals("https://gql.twitch.tv/gql", probe.urlTemplate)
+        assertEquals("POST", probe.method)
+        val profileUrl = "https://www.twitch.tv/wearsvintex2"
+        val found = OsintDatasets.classifyProbeResponse(
+            probe = probe,
+            account = "wearsvintex2",
+            target = "wearsvintex2",
+            requestUrl = probe.urlTemplate,
+            profileUrl = profileUrl,
+            response = HttpResponse(
+                code = 200,
+                body = """{"data":{"user":{"id":"71092938","login":"wearsvintex2","displayName":"W"}}}""",
+                finalUrl = probe.urlTemplate
+            )
+        )
+        assertEquals(ProbeVerdict.FOUND, found.verdict)
+        val missing = OsintDatasets.classifyProbeResponse(
+            probe = probe,
+            account = "wearsvintex2",
+            target = "wearsvintex2",
+            requestUrl = probe.urlTemplate,
+            profileUrl = profileUrl,
+            response = HttpResponse(
+                code = 200,
+                body = """{"data":{"user":null},"extensions":{}}""",
+                finalUrl = probe.urlTemplate
+            )
+        )
+        assertEquals(ProbeVerdict.NOT_FOUND, missing.verdict)
+        val gqlError = OsintDatasets.classifyProbeResponse(
+            probe = probe,
+            account = "wearsvintex2",
+            target = "wearsvintex2",
+            requestUrl = probe.urlTemplate,
+            profileUrl = profileUrl,
+            response = HttpResponse(
+                code = 200,
+                body = """{"errors":[{"message":"Cannot query field"}]}""",
+                finalUrl = probe.urlTemplate
+            )
+        )
+        assertEquals(ProbeVerdict.UNKNOWN, gqlError.verdict)
+        assertTrue(isValidSiteUsername("Twitch", "xqc_123"))
+        assertFalse(isValidSiteUsername("Twitch", "x\" ) { id login } y: user(login:\"xqc"))
+    }
+
+    @Test
+    fun intentUrlWebFallbackIsExtracted() {
+        val intentUrl = "intent://www.google.com/maps/contrib/114604206640647646464?entry=ml#Intent;scheme=https;package=com.google.android.apps.maps;S.browser_fallback_url=https%3A%2F%2Fwww.google.com%2Fmaps%2Fcontrib%2F114604206640647646464;end;"
+        assertEquals(
+            "https://www.google.com/maps/contrib/114604206640647646464",
+            webFallbackFromIntentUrl(intentUrl)
+        )
+        assertNull(webFallbackFromIntentUrl("intent://example.com/#Intent;scheme=https;end;"))
+    }
+
+    @Test
     fun containsExactHandleTokenFiltersSubstringMatches() {
         assertFalse(OpenWebOsintScraper.containsExactHandleToken("Carissa Merrill (@MsMerrill87)", "merrill87"))
         assertFalse(OpenWebOsintScraper.containsExactHandleToken("https://twitter.com/jmerrill87", "merrill87"))

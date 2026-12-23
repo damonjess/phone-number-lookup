@@ -797,7 +797,12 @@ object OsintPilotEngine {
                 }
             }.getOrNull()
             val holehe = context.appContext?.let { app ->
-                runCatchingCancellable { PythonOsintBridge.scanEmailHolehePython(app, cleanEmail) }.getOrNull()
+                val nativeHosts = runCatchingCancellable {
+                    OsintDatasets.loadEmailDatabase().map { HostGate.canonicalKey(it.urlTemplate) }
+                }.getOrDefault(emptyList())
+                runCatchingCancellable {
+                    PythonOsintBridge.scanEmailHolehePython(app, cleanEmail, nativeHosts)
+                }.getOrNull()
             }
             val combined = buildList {
                 native?.registered?.let { addAll(it) }
@@ -819,8 +824,11 @@ object OsintPilotEngine {
                     ).confirmed
                 }.getOrDefault(emptyList())
                 val pyScan = context.appContext?.let { app ->
+                    val nativeHosts = runCatchingCancellable {
+                        UsernameScanner.probedHostKeys(UsernameScanner.STANDARD_LIMIT)
+                    }.getOrDefault(emptySet())
                     runCatchingCancellable {
-                        PythonOsintBridge.scanUsername(app, localPart, PythonToolMode.ALL_PYTHON, UsernameScanner.STANDARD_LIMIT).confirmed
+                        PythonOsintBridge.scanUsername(app, localPart, PythonToolMode.ALL_PYTHON, UsernameScanner.STANDARD_LIMIT, nativeHosts).confirmed
                     }.getOrDefault(emptyList())
                 }.orEmpty()
                 val apiScan = runCatchingCancellable { PublicProfileApis.lookup(localPart) }.getOrDefault(emptyList())
@@ -1561,8 +1569,11 @@ object OsintPilotEngine {
                 ).confirmed
             }.getOrDefault(emptyList())
             val pyHits = context.appContext?.let { app ->
+                val nativeHosts = runCatchingCancellable {
+                    UsernameScanner.probedHostKeys(UsernameScanner.STANDARD_LIMIT)
+                }.getOrDefault(emptySet())
                 runCatchingCancellable {
-                    PythonOsintBridge.scanUsername(app, clean, PythonToolMode.ALL_PYTHON, UsernameScanner.STANDARD_LIMIT).confirmed
+                    PythonOsintBridge.scanUsername(app, clean, PythonToolMode.ALL_PYTHON, UsernameScanner.STANDARD_LIMIT, nativeHosts).confirmed
                 }.getOrDefault(emptyList())
             }.orEmpty()
             val apiHits = runCatchingCancellable { PublicProfileApis.lookup(clean) }.getOrDefault(emptyList())

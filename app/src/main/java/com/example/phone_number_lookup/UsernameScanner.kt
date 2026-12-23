@@ -100,6 +100,15 @@ object UsernameScanner {
         return !known.isNullOrBlank() && !known.equals(name, ignoreCase = true)
     }
 
+    private fun coolingDownResult(site: SiteProbe, name: String): ProbeResult = ProbeResult(
+        site = site,
+        verdict = ProbeVerdict.UNKNOWN,
+        profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+        statusCode = 429,
+        evidence = "Rate-limited: this site is cooling down after a 429",
+        failure = ProbeFailure.RATE_LIMITED
+    )
+
     private fun needsRecovery(r: ProbeResult, name: String): Boolean = when (r.failure) {
         in HEADER_RETRY -> true
         ProbeFailure.NETWORK -> r.evidence.contains("(TIMEOUT)")
@@ -136,7 +145,10 @@ object UsernameScanner {
         var current = first
         val failure = first.failure
         if (failure in HEADER_RETRY) {
-            delay(if (failure == ProbeFailure.RATE_LIMITED) 3_000L else 750L)
+            val hostKey = HostGate.hostKey(first.site.urlTemplate)
+            val backoffKind = if (failure == ProbeFailure.RATE_LIMITED) ProbeFailure.RATE_LIMITED else ProbeFailure.SERVER_ERROR
+            delay(ResilientProbe.backoffMs(backoffKind))
+            if (HostGate.cooldownLeftMs(hostKey) > 0L) return current
             val retried = OsintDatasets.evaluate(sameOriginVariant(first.site), name, timeoutMs = 10_000)
                 .copy(site = first.site)
             if (retried.verdict != ProbeVerdict.UNKNOWN) {
@@ -203,9 +215,9 @@ object UsernameScanner {
                 }
                 // Space out requests to the same website first, then take a concurrency slot.
                 // The deadline covers only the request itself, never the wait for a slot.
-                HostGate.run(hostKey) {
+                val result = HostGate.runOrNull(hostKey) {
                     semaphore.withPermit {
-                        val result = withTimeoutOrNull(PROBE_DEADLINE_MS) {
+                        withTimeoutOrNull(PROBE_DEADLINE_MS) {
                             ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
                         } ?: ProbeResult(
                             site = site,
@@ -215,10 +227,10 @@ object UsernameScanner {
                             evidence = "No answer before the probe deadline",
                             failure = ProbeFailure.NETWORK
                         )
-                        onEach()
-                        result
                     }
-                }
+                } ?: coolingDownResult(site, name)
+                onEach()
+                result
             }
         }.awaitAll()
 
@@ -229,11 +241,11 @@ object UsernameScanner {
                 if (r.verdict != ProbeVerdict.UNKNOWN || !needsRecovery(r, name)) {
                     r
                 } else {
-                    HostGate.run(HostGate.hostKey(r.site.urlTemplate)) {
+                    HostGate.runOrNull(HostGate.hostKey(r.site.urlTemplate)) {
                         semaphore.withPermit {
                             withTimeoutOrNull(PROBE_DEADLINE_MS) { recover(r, name) } ?: r
                         }
-                    }
+                    } ?: r
                 }
             }
         }.awaitAll()
@@ -272,7 +284,9 @@ object UsernameScanner {
             found.map { hit ->
                 async {
                     controlSemaphore.withPermit {
-                        OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
+                        HostGate.runOrNull(HostGate.hostKey(hit.site.urlTemplate)) {
+                            OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
+                        } ?: coolingDownResult(hit.site, name)
                     }
                 }
             }.awaitAll()
@@ -305,7 +319,7 @@ object UsernameScanner {
     suspend fun scan(
         username: String,
         limit: Int = DEFAULT_LIMIT,
-        concurrency: Int = 10,
+        concurrency: Int = 16,
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): UsernameScanOutcome = withContext(Dispatchers.IO) {
         val clean = username.trim().removePrefix("@")
@@ -334,6 +348,18 @@ object UsernameScanner {
             answeredSites = scanned.answeredSites,
             answeredKeys = scanned.answeredKeys
         )
+    }
+
+    /**
+     * Host keys of the native probes that [scan] selects for [limit] (0 = every site).
+     * Used to keep the embedded Python tools from probing the same hosts again in one scan.
+     */
+    suspend fun probedHostKeys(limit: Int): Set<String> = withContext(Dispatchers.IO) {
+        val all = OsintDatasets.loadUsernameDatabases()
+        if (all.isEmpty()) return@withContext emptySet()
+        val ordered = SitePriority.prioritise(all)
+        val sites = if (limit <= 0) ordered else ordered.take(limit)
+        sites.map { HostGate.canonicalKey(it.urlTemplate) }.toSet()
     }
 
     /**
@@ -368,7 +394,7 @@ object UsernameScanner {
         handle: String,
         limit: Int = DEFAULT_LIMIT,
         variantSiteLimit: Int = VARIANT_SITE_LIMIT,
-        concurrency: Int = 6,
+        concurrency: Int = 16,
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): UsernameScanOutcome = withContext(Dispatchers.IO) {
         val names = UsernameVariants.fromHandle(handle)

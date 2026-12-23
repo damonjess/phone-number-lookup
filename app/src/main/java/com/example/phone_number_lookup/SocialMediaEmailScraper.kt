@@ -54,22 +54,30 @@ object SocialMediaEmailScraper {
         coroutineScope {
             // 1. Direct Instagram Email Lookup Probe
             val igDirectDef = async {
-                withTimeoutOrNull(7_000L) { probeInstagramEmailPresence(cleanEmail) }
+                withTimeoutOrNull(7_000L) {
+                    HostGate.runOrNull("instagram.com") { probeInstagramEmailPresence(cleanEmail) }
+                }
             }
 
             // 2. Multi-engine social media dork scraping (Brave, Bing, Yahoo, DuckDuckGo, Google)
             val searchJobs = queries.map { (query, matchLabel) ->
                 async {
                     withTimeoutOrNull(10_000L) {
-                        val brave = HostGate.run("search.brave.com", minGapMs = 350) {
-                            runCatchingCancellable { OpenWebOsintScraper.scrapeBraveHtml(query) }.getOrDefault(emptyList())
-                        }
-                        val bing = HostGate.run("bing.com", minGapMs = 350) {
-                            runCatchingCancellable { OpenWebOsintScraper.scrapeBingHtml(query) }.getOrDefault(emptyList())
-                        }
-                        val yahoo = HostGate.run("yahoo.com", minGapMs = 350) {
-                            runCatchingCancellable { GoogleCommentScraper.scrapeYahooSearchHtml(query) }.getOrDefault(emptyList())
-                        }
+                        val brave = runCatchingCancellable {
+                            HostGate.runOrNull("search.brave.com", minGapMs = 300) {
+                                OpenWebOsintScraper.scrapeBraveHtml(query)
+                            }
+                        }.getOrNull().orEmpty()
+                        val bing = runCatchingCancellable {
+                            HostGate.runOrNull("bing.com", minGapMs = 300) {
+                                OpenWebOsintScraper.scrapeBingHtml(query)
+                            }
+                        }.getOrNull().orEmpty()
+                        val yahoo = runCatchingCancellable {
+                            HostGate.runOrNull("yahoo.com", minGapMs = 300) {
+                                GoogleCommentScraper.scrapeYahooSearchHtml(query)
+                            }
+                        }.getOrNull().orEmpty()
                         (brave + bing + yahoo).mapNotNull { item ->
                             toSocialHitIfValid(item, cleanEmail, matchLabel, strictIds)
                         }

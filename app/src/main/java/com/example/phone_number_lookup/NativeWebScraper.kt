@@ -121,7 +121,8 @@ object NativeWebScraper {
 
     /**
      * Rejects Google Contacts letter monograms (/cm/), generic Maps sharing badges (maps.gstatic.com),
-     * and site favicons, while keeping real Google profile avatars (googleusercontent.com/a/).
+     * Google Maps static-map preview images (Google contributor pages use one as og:image), and site
+     * favicons, while keeping real Google profile avatars (googleusercontent.com/a/).
      */
     internal fun isDefaultMonogramUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return true
@@ -131,6 +132,7 @@ object NativeWebScraper {
             lower.contains("maps.gstatic.com") ||
             lower.contains("gstatic.com/tactile") ||
             lower.contains("google.com/images/branding") ||
+            lower.contains("/maps/api/staticmap") ||
             lower.contains("intelbase.is") ||
             lower.endsWith(".ico")
     }

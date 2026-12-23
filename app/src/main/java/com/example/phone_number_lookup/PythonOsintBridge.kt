@@ -32,31 +32,37 @@ object PythonOsintBridge {
         }
     }
 
+    /**
+     * @param skipHosts host keys the native scan is already probing in this scan; the Python
+     * tools skip their own entries on those hosts so one scan never hits a site twice at once.
+     */
     suspend fun scanUsername(
         context: Context,
         username: String,
         mode: PythonToolMode,
-        limit: Int
+        limit: Int,
+        skipHosts: Collection<String> = emptySet()
     ): UsernameScanOutcome = withContext(Dispatchers.IO) {
         ensureStarted(context)
         val py = Python.getInstance()
         val module = py.getModule("upstream_osint")
         val effectiveLimit = if (limit <= 0) 0 else limit
+        val skipArg = skipHosts.joinToString(",")
 
         val payloads: List<String> = runCatchingCancellable {
             kotlinx.coroutines.withTimeout(30_000L) {
                 when (mode) {
                     PythonToolMode.SHERLOCK_PY -> listOf(
-                        module.callAttr("run_sherlock_python", username, effectiveLimit).toString()
+                        module.callAttr("run_sherlock_python", username, effectiveLimit, skipArg).toString()
                     )
                     PythonToolMode.TOOKIE_PY -> listOf(
-                        module.callAttr("run_tookie_python", username, effectiveLimit).toString()
+                        module.callAttr("run_tookie_python", username, effectiveLimit, skipArg).toString()
                     )
                     PythonToolMode.BLACKBIRD_PY -> listOf(
-                        module.callAttr("run_blackbird_python", username, false, effectiveLimit).toString()
+                        module.callAttr("run_blackbird_python", username, false, effectiveLimit, skipArg).toString()
                     )
                     PythonToolMode.ALL_PYTHON -> {
-                        val raw = module.callAttr("run_all_python", username, effectiveLimit).toString()
+                        val raw = module.callAttr("run_all_python", username, effectiveLimit, skipArg).toString()
                         val results = org.json.JSONArray(raw)
                         (0 until results.length()).map { results.getJSONObject(it).toString() }
                     }
@@ -67,17 +73,23 @@ object PythonOsintBridge {
         mergeUsernamePayloads(username, payloads)
     }
 
+    /**
+     * @param skipHosts host keys that the native email probes already cover; Holehe skips its
+     * own checks on those sites so the same site is not probed twice in one scan.
+     */
     suspend fun scanEmailHolehePython(
         context: Context,
-        email: String
+        email: String,
+        skipHosts: Collection<String> = emptySet()
     ): EmailRegistrationOutcome = withContext(Dispatchers.IO) {
         ensureStarted(context)
         val module = Python.getInstance().getModule("upstream_osint")
+        val skipArg = skipHosts.joinToString(",")
         runCatchingCancellable {
             // Holehe runs ~146 site checks (8-12 at a time); a 25 s cap cut off slow sites and
             // threw away the whole result. 60 s lets the sweep finish.
             val root = kotlinx.coroutines.withTimeout(60_000L) {
-                JSONObject(module.callAttr("run_holehe_email", email, 12).toString())
+                JSONObject(module.callAttr("run_holehe_email", email, 12, skipArg).toString())
             }
             val hitsArr = root.optJSONArray("hits")
             val hits = mutableListOf<RegistrationHit>()

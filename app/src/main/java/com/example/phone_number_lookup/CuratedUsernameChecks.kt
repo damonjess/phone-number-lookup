@@ -292,20 +292,29 @@ object CuratedUsernameChecks {
         missingUrls = emptyList()
     )
 
+    // Twitch pages are client-rendered and echo the requested handle in canonical/alternate
+    // links even for missing accounts, so HTML markers cannot tell real profiles apart.
+    // The public GraphQL lookup returns "user": null for a missing login.
     private fun twitch() = SiteProbe(
         name = "Twitch",
         category = "video",
         source = SRC_CURATED,
-        method = "GET",
-        urlTemplate = "https://m.twitch.tv/{account}",
+        method = "POST",
+        urlTemplate = "https://gql.twitch.tv/gql",
         accountMode = AccountMode.RAW,
         profileTemplate = "https://www.twitch.tv/{account}",
-        headers = emptyMap(),
-        bodyTemplate = null,
+        headers = mapOf(
+            "Client-ID" to "kimne78kx3ncx6brgo4mv6wki5h1ko",
+            "Content-Type" to "application/json",
+            "Accept" to "application/json"
+        ),
+        bodyTemplate = """{"query":"query { user(login: \"{account}\") { id login displayName } }"}""",
         foundCodes = setOf(200),
-        foundStrings = listOf("twitch.tv/{account}"),
-        missingCodes = setOf(404),
-        missingStrings = listOf("Sorry. Unless you've got a time machine"),
+        foundStrings = listOf("\"login\":\""),
+        // Only the explicit "user":null marker means missing; an unexpected 200 payload
+        // (for example a GraphQL error) stays UNKNOWN.
+        missingCodes = emptySet(),
+        missingStrings = listOf("\"user\":null"),
         missingUrls = emptyList()
     )
 

@@ -19,6 +19,7 @@ import com.example.phone_number_lookup.GoogleCommentReport
 import com.example.phone_number_lookup.GoogleCommentScraper
 import com.example.phone_number_lookup.GoogleMetadataExtractor
 import com.example.phone_number_lookup.GoogleMetadataReport
+import com.example.phone_number_lookup.HostGate
 import com.example.phone_number_lookup.IdentityEnricher
 import com.example.phone_number_lookup.IdentityEnrichment
 import com.example.phone_number_lookup.IdentityEnrichmentReport
@@ -382,6 +383,11 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             val outcome = try {
                 coroutineScope {
                     val nativeLimit = if (limit <= 0) UsernameScanner.FULL_NATIVE_LIMIT else limit
+                    // Host keys the native scan will probe; the Python tools skip their own
+                    // entries on those hosts so one scan never probes the same site twice at once.
+                    val nativeHosts = runCatchingCancellable {
+                        UsernameScanner.probedHostKeys(nativeLimit)
+                    }.getOrDefault(emptySet())
                     // Native merged-database coverage (WhatsMyName, Maigret, Social Analyzer,
                     // curated) runs alongside the embedded Python tools; results are merged.
                     // Report real site-by-site progress so the UI percentage matches work done.
@@ -404,7 +410,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                             )
                         }.getOrNull()
                     }
-                    val upstream = PythonOsintBridge.scanUsername(getApplication(), target, mode, limit)
+                    val upstream = PythonOsintBridge.scanUsername(getApplication(), target, mode, limit, nativeHosts)
                     nativeDef.await()?.let { native ->
                         PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
                     } ?: upstream
@@ -851,6 +857,11 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         scans.start(token) { active ->
             val outcome = try {
                 val (nativeOutcome, holeheOutcome) = coroutineScope {
+                    // Hosts the native email probes cover; Holehe skips its own checks there.
+                    // Loaded once here so both paths share the cached database.
+                    val nativeHosts = runCatchingCancellable {
+                        OsintDatasets.loadEmailDatabase().map { HostGate.canonicalKey(it.urlTemplate) }
+                    }.getOrDefault(emptyList())
                     val nativeDeferred = async {
                         EmailRegistrationScanner.scan(target) { checked, total ->
                             if (scans.isCurrent(active)) {
@@ -859,7 +870,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                         }
                     }
                     val holeheDeferred = async {
-                        PythonOsintBridge.scanEmailHolehePython(getApplication(), target)
+                        PythonOsintBridge.scanEmailHolehePython(getApplication(), target, nativeHosts)
                     }
                     nativeDeferred.await() to holeheDeferred.await()
                 }

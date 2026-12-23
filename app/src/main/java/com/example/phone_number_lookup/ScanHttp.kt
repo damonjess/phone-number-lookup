@@ -22,6 +22,8 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
@@ -117,6 +119,47 @@ object ScanHttp {
             runCatchingCancellable { Thread.sleep(waitMs) }
             hostLastHit[host] = System.currentTimeMillis()
         }
+    }
+
+    /**
+     * How long a rate-limit response asks us to wait, read from `Retry-After` (seconds or an
+     * HTTP date) or `x-ratelimit-reset` (epoch seconds). Returns 0 when no header gives a wait.
+     */
+    internal fun rateLimitWaitMs(
+        code: Int,
+        headers: Map<String, String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val retryAfter = headers["retry-after"]
+        val reset = headers["x-ratelimit-reset"]
+        val remaining = headers["x-ratelimit-remaining"]?.trim()
+        val rateLimited = code == 429 ||
+            (code == 503 && !retryAfter.isNullOrBlank()) ||
+            (code == 403 && remaining == "0" && !reset.isNullOrBlank())
+        if (!rateLimited) return 0L
+
+        parseRetryAfterMs(retryAfter, nowMs)?.let { if (it > 0L) return it }
+
+        val resetMs = reset?.trim()?.toDoubleOrNull()?.let { seconds ->
+            if (seconds <= 0.0) 0L else (seconds * 1000.0).toLong() - nowMs
+        } ?: 0L
+        return resetMs.coerceAtLeast(0L)
+    }
+
+    internal fun parseRetryAfterMs(value: String?, nowMs: Long): Long? {
+        val raw = value?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        raw.toLongOrNull()?.let { seconds -> return seconds.coerceAtLeast(0L) * 1000L }
+        return runCatchingCancellable {
+            ZonedDateTime.parse(raw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - nowMs
+        }.getOrNull()?.coerceAtLeast(0L)
+    }
+
+    /** On 429/503 (and GitHub's exhausted 403), put the host on cool-down for later requests. */
+    private fun noteHostCooldown(host: String, code: Int, headers: Map<String, String>) {
+        if (host.isEmpty()) return
+        val waitMs = rateLimitWaitMs(code, headers)
+        if (waitMs > 0L) HostGate.coolDown(host, waitMs)
     }
 
     /**
@@ -402,9 +445,6 @@ object ScanHttp {
                 val exec: () -> HttpResponse? = {
                     client.newCall(request).execute().use { response ->
                         val code = response.code
-                        if (code == 429 && host in PACED_HOSTS) {
-                            return@use null // trigger single retry below
-                        }
                         val flatHeaders = LinkedHashMap<String, String>()
                         val rawHeaders = response.headers
                         for (i in 0 until rawHeaders.size) {
@@ -420,6 +460,10 @@ object ScanHttp {
                                     if (cName.isNotBlank()) cookieJar[cName] = cVal
                                 }
                             }
+                        }
+                        noteHostCooldown(host, code, flatHeaders)
+                        if (code == 429 && host in PACED_HOSTS && HostGate.cooldownLeftMs(host) <= 1_000L) {
+                            return@use null // trigger single retry below
                         }
 
                         if (code in setOf(301, 302, 303, 307, 308) && hop < MAX_REDIRECTS) {

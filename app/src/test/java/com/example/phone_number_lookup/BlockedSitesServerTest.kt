@@ -43,6 +43,10 @@ class BlockedSitesServerTest {
                 "forbidden" -> reply(ex, 403, "Forbidden")
                 "uasensitive" -> if ("X11; Linux" in agent) reply(ex, 200, profile) else reply(ex, 403, "Forbidden")
                 "ratelimited" -> if (n == 1) reply(ex, 429, "slow down") else reply(ex, 200, profile)
+                "retryafter" -> {
+                    ex.responseHeaders.add("Retry-After", "30")
+                    reply(ex, 429, "slow down")
+                }
                 "server500" -> if (n == 1) reply(ex, 500, "oops") else reply(ex, 200, profile)
                 "cloudflare" -> reply(ex, 403, "<title>Just a moment...</title><div id=\"cf-chl-widget\"></div>")
                 "soft" -> reply(ex, 200, "Welcome to the site")
@@ -108,6 +112,17 @@ class BlockedSitesServerTest {
         val r = check(base, "soft")
         assertEquals(ProbeFailure.INCONCLUSIVE, r.failure)
         assertEquals(1, requests("soft"))
+    }
+
+    @Test
+    fun aRetryAfterHeaderPutsTheHostOnCoolDown() = withSites { base, _ ->
+        try {
+            val resp = ScanHttp.get("$base/retryafter/alice", timeoutMs = 3_000)
+            assertEquals(429, resp.code)
+            assertTrue(HostGate.cooldownLeftMs("127.0.0.1") in 20_000L..30_000L)
+        } finally {
+            HostGate.clearCooldown("127.0.0.1")
+        }
     }
 
     @Test

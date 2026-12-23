@@ -77,6 +77,7 @@ import com.example.phone_number_lookup.EmailAttributionReport
 import com.example.phone_number_lookup.EnrichedProfileCard
 import com.example.phone_number_lookup.GoogleAccountMetadata
 import com.example.phone_number_lookup.NativeWebScraper
+import com.example.phone_number_lookup.openNonWebLinkOrToast
 import com.example.phone_number_lookup.RegistrationHit
 import com.example.phone_number_lookup.TimelineEvent
 import com.example.phone_number_lookup.UnifiedEmailOsintReport
@@ -2735,7 +2736,17 @@ private fun InAppHarvesterDialog(
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?
-                                ): Boolean = false
+                                ): Boolean {
+                                    val target = request?.url?.toString() ?: return false
+                                    if (target.startsWith("http://", ignoreCase = true) || target.startsWith("https://", ignoreCase = true)) {
+                                        return false
+                                    }
+                                    // Google Maps and similar pages redirect Android browsers to
+                                    // intent:// app links. A WebView cannot load intent:// itself
+                                    // (ERR_UNKNOWN_URL_SCHEME), so hand the link to the system.
+                                    openNonWebLinkOrToast(view?.context ?: ctx, target)
+                                    return true
+                                }
 
                                 override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                                     if (view != null && loadedUrl != null) {

@@ -95,7 +95,7 @@ object EmailRegistrationScanner {
 
     suspend fun scan(
         email: String,
-        concurrency: Int = 10,
+        concurrency: Int = 16,
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): EmailRegistrationOutcome = withContext(Dispatchers.IO) {
         val clean = email.trim()
@@ -120,14 +120,14 @@ object EmailRegistrationScanner {
 
         val results = probes.map { probe ->
             async {
-                HostGate.run(HostGate.hostKey(probe.urlTemplate)) {
+                val result = HostGate.runOrNull(HostGate.hostKey(probe.urlTemplate)) {
                     semaphore.withPermit {
-                        val result = ResilientProbe.evaluate(probe, clean, timeoutMs = 12_000)
-                        if (result.verdict == ProbeVerdict.UNKNOWN) unreachable.incrementAndGet()
-                        onProgress(counter.incrementAndGet(), probes.size)
-                        result
+                        ResilientProbe.evaluate(probe, clean, timeoutMs = 12_000)
                     }
-                }
+                } ?: coolingDownResult(probe, clean)
+                if (result.verdict == ProbeVerdict.UNKNOWN) unreachable.incrementAndGet()
+                onProgress(counter.incrementAndGet(), probes.size)
+                result
             }
         }.awaitAll()
 
@@ -139,7 +139,9 @@ object EmailRegistrationScanner {
                 async {
                     controlSemaphore.withPermit {
                         val fakeEmail = HitVerifier.randomLocalPart() + "@" + domain
-                        ResilientProbe.evaluate(hit.site, fakeEmail, timeoutMs = 12_000)
+                        HostGate.runOrNull(HostGate.hostKey(hit.site.urlTemplate)) {
+                            ResilientProbe.evaluate(hit.site, fakeEmail, timeoutMs = 12_000)
+                        } ?: coolingDownResult(hit.site, fakeEmail)
                     }
                 }
             }.awaitAll()
@@ -217,9 +219,10 @@ object EmailRegistrationScanner {
         val results = coroutineScope {
             probes.map { probe ->
                 async {
-                    HostGate.run(HostGate.hostKey(probe.urlTemplate)) {
-                        semaphore.withPermit { probe to ResilientProbe.evaluate(probe, clean, timeoutMs = 12_000) }
-                    }
+                    val result = HostGate.runOrNull(HostGate.hostKey(probe.urlTemplate)) {
+                        semaphore.withPermit { ResilientProbe.evaluate(probe, clean, timeoutMs = 12_000) }
+                    } ?: coolingDownResult(probe, clean)
+                    probe to result
                 }
             }.awaitAll()
         }
@@ -229,11 +232,10 @@ object EmailRegistrationScanner {
             found.map { (probe, _) ->
                 async {
                     controlSemaphore.withPermit {
-                        probe.name.lowercase() to ResilientProbe.evaluate(
-                            probe,
-                            HitVerifier.randomLocalPart() + "@" + clean.substringAfter('@'),
-                            timeoutMs = 12_000
-                        )
+                        val fakeEmail = HitVerifier.randomLocalPart() + "@" + clean.substringAfter('@')
+                        probe.name.lowercase() to (HostGate.runOrNull(HostGate.hostKey(probe.urlTemplate)) {
+                            ResilientProbe.evaluate(probe, fakeEmail, timeoutMs = 12_000)
+                        } ?: coolingDownResult(probe, fakeEmail))
                     }
                 }
             }.awaitAll().toMap()
@@ -281,7 +283,9 @@ object EmailRegistrationScanner {
 
     suspend fun recheck(email: String, siteName: String): RegistrationHit? = withContext(Dispatchers.IO) {
         val probe = OsintDatasets.findEmailProbe(siteName) ?: return@withContext null
-        val result = OsintDatasets.evaluate(probe, email, timeoutMs = 12_000)
+        val result = HostGate.runOrNull(HostGate.hostKey(probe.urlTemplate)) {
+            OsintDatasets.evaluate(probe, email, timeoutMs = 12_000)
+        } ?: coolingDownResult(probe, email)
         if (result.verdict != ProbeVerdict.FOUND) {
             return@withContext RegistrationHit(
                 site = result.site.name,
@@ -300,7 +304,9 @@ object EmailRegistrationScanner {
         }
 
         val domain = email.substringAfter('@')
-        val control = ResilientProbe.evaluate(probe, HitVerifier.randomLocalPart() + "@" + domain, timeoutMs = 12_000)
+        val control = HostGate.runOrNull(HostGate.hostKey(probe.urlTemplate)) {
+            ResilientProbe.evaluate(probe, HitVerifier.randomLocalPart() + "@" + domain, timeoutMs = 12_000)
+        } ?: coolingDownResult(probe, email)
         if (control.verdict == ProbeVerdict.FOUND) {
             return@withContext null
         }
@@ -316,6 +322,21 @@ object EmailRegistrationScanner {
             evidence = result.evidence + if (controlInconclusive) " • control check inconclusive" else " • control check passed",
             confidence = if (controlInconclusive) "Uncertain" else confidenceFor(result),
             verificationStatus = if (controlInconclusive) "Unavailable / uncertain" else "Registered response"
+        )
+    }
+
+    private fun coolingDownResult(probe: SiteProbe, email: String): ProbeResult {
+        val profileUrl = OsintDatasets.cleanProfileUrl(
+            probe.name,
+            probe.profileTemplate.replace("{account}", email)
+        )
+        return ProbeResult(
+            site = probe,
+            verdict = ProbeVerdict.UNKNOWN,
+            profileUrl = profileUrl,
+            statusCode = 429,
+            evidence = "Rate-limited: this site is cooling down after a 429",
+            failure = ProbeFailure.RATE_LIMITED
         )
     }
 

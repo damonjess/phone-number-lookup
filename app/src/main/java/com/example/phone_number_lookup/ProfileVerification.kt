@@ -11,6 +11,9 @@ fun isValidSiteUsername(siteName: String, username: String): Boolean {
         lowerSite.contains("strava") -> !username.contains(".") && !username.contains(" ")
         // Flightradar24 only allows 3-20 alphanumeric characters or underscores
         lowerSite.contains("flightradar") -> Regex("^[a-zA-Z0-9_]{3,20}$").matches(username)
+        // Twitch logins are letters, digits and underscores. Other characters must not reach
+        // the GraphQL query body that the curated Twitch probe posts.
+        lowerSite.contains("twitch") -> Regex("^[a-zA-Z0-9_]{1,25}$").matches(username)
         else -> true
     }
 }
