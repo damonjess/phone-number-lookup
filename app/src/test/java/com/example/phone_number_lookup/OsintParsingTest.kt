@@ -415,15 +415,76 @@ class OsintParsingTest {
     }
 
     @Test
-    fun adultCategoriesAndBlockedSitesAreExcluded() {
+    fun adultCategoriesAreDetectedAndOnlyBlockedSitesAreExcluded() {
         assertTrue(OsintDatasets.isAdultCategory("Adult"))
         assertTrue(OsintDatasets.isAdultCategory("nsfw"))
         assertFalse(OsintDatasets.isAdultCategory("social"))
-        assertTrue(OsintDatasets.isBlockedOrAdultSite("ChaturBate", "https://chaturbate.com/blue"))
-        assertTrue(OsintDatasets.isBlockedOrAdultSite("BongaCams", "https://bongacams.com/blue"))
-        assertFalse(OsintDatasets.isBlockedOrAdultSite("GitHub", "https://github.com/blue"))
-        assertFalse(OsintDatasets.isBlockedOrAdultSite("Chess", "https://www.chess.com/member/blue", "games"))
+        assertTrue(OsintDatasets.isBlockedOrDeadSite("ChaturBate", "https://chaturbate.com/blue"))
+        assertTrue(OsintDatasets.isBlockedOrDeadSite("BongaCams", "https://bongacams.com/blue"))
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("GitHub", "https://github.com/blue"))
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("Chess", "https://www.chess.com/member/blue"))
+        // Adult sites that answer reliably are scanned, not blocked.
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("Pornhub (Pornstar)", "https://www.pornhub.com/pornstar/mia-khalifa"))
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("XVideos", "https://www.xvideos.com/profiles/nympho-nailer/feed/"))
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("XNXX", "https://www.xnxx.com/mobile/profile/lia-lin"))
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("Stripchat", "https://stripchat.com/api/front/users/checkUsername?username=DulcieRichard"))
     }
+
+    @Test
+    fun curatedAdultProbesAreAllNsfwAndMatchThePriorityList() {
+        val probes = CuratedAdultChecks.PROBES
+        assertTrue(probes.isNotEmpty())
+        assertEquals(probes.size, probes.map { it.name }.toSet().size)
+        assertTrue(probes.all { it.category == "nsfw" && it.source == OsintDatasets.SRC_CURATED })
+        val names = probes.map { SitePriority.normalise(it.name) }.toSet()
+        SitePriority.ADULT_PRIORITY.forEach { name ->
+            assertTrue("$name needs a curated adult probe", SitePriority.normalise(name) in names)
+        }
+        assertEquals(SitePriority.ADULT_PRIORITY.size, probes.size)
+    }
+
+    @Test
+    fun curatedAdultProbesClassifyFoundAndMissingAnswers() {
+        val pornhub = CuratedAdultChecks.PROBES.first { it.name == "Pornhub (Pornstar)" }
+        assertEquals(
+            ProbeVerdict.FOUND,
+            classifyAdult(pornhub, "mia-khalifa", 200, "<div class=\"topProfileHeader\">", "https://www.pornhub.com/pornstar/mia-khalifa").verdict
+        )
+        assertEquals(
+            ProbeVerdict.NOT_FOUND,
+            classifyAdult(pornhub, "mia-khalifa", 200, "<html>home</html>", "https://www.pornhub.com/").verdict
+        )
+
+        val stripchat = CuratedAdultChecks.PROBES.first { it.name == "Stripchat" }
+        assertEquals(
+            ProbeVerdict.FOUND,
+            classifyAdult(stripchat, "miakhalifa", 400, "{\"error\":\"This username already exists\"}", stripchat.urlTemplate).verdict
+        )
+        assertEquals(
+            ProbeVerdict.NOT_FOUND,
+            classifyAdult(stripchat, "zzqxjunk9917qx", 200, "[]", stripchat.urlTemplate).verdict
+        )
+
+        val eporner = CuratedAdultChecks.PROBES.first { it.name == "EPORNER" }
+        assertEquals(
+            ProbeVerdict.FOUND,
+            classifyAdult(eporner, "LAM_2030", 200, "{\"msg_body\":\"This login already exists. Choose another one\"}", eporner.urlTemplate).verdict
+        )
+        assertEquals(
+            ProbeVerdict.NOT_FOUND,
+            classifyAdult(eporner, "zzqxjunk9917qx", 200, "{\"msg_body\":\"&#10004; Login name available\"}", eporner.urlTemplate).verdict
+        )
+    }
+
+    private fun classifyAdult(probe: SiteProbe, account: String, code: Int, body: String, finalUrl: String) =
+        OsintDatasets.classifyProbeResponse(
+            probe = probe,
+            account = account,
+            target = account,
+            requestUrl = probe.urlTemplate.replace("{account}", account),
+            profileUrl = probe.profileTemplate.replace("{account}", account),
+            response = HttpResponse(code, body, finalUrl)
+        )
 
     @Test
     fun blackbirdEmail_readsMethodHeadersAndInputOperation() {
@@ -807,7 +868,10 @@ class OsintParsingTest {
         assertTrue(OsintDatasets.isDeadUpstreamProbe("https://ello.co/{account}"))
         assertTrue(OsintDatasets.isDeadUpstreamProbe("https://bongacams.com/{account}"))
         assertTrue(OsintDatasets.isDeadUpstreamProbe("https://chaturbate.com/{account}"))
-        assertTrue(OsintDatasets.isDeadUpstreamProbe("https://www.pornhub.com/{account}"))
+        // Adult sites that answer reliably are scanned, not treated as blocked.
+        assertFalse(OsintDatasets.isDeadUpstreamProbe("https://www.pornhub.com/pornstar/{account}"))
+        assertFalse(OsintDatasets.isDeadUpstreamProbe("https://www.xvideos.com/profiles/{account}/feed/"))
+        assertFalse(OsintDatasets.isDeadUpstreamProbe("https://www.xnxx.com/mobile/profile/{account}"))
         assertFalse(OsintDatasets.isDeadUpstreamProbe("https://github.com/{account}"))
         assertFalse(OsintDatasets.isDeadUpstreamProbe("https://twitter.com/{account}"))
         assertFalse(OsintDatasets.isDeadUpstreamProbe("https://www.chess.com/member/{account}"))

@@ -157,7 +157,9 @@ internal class PilotRunProgress(
                 changed = true
                 newWeight = true
             }
-            if (value > stepMillis[step] || value >= 1000) {
+            // When more checks are added to a step (for example recovery and control
+            // checks), its finished share drops back to the real value.
+            if (newWeight || value > stepMillis[step] || value >= 1000) {
                 stepMillis[step] = value
                 label = text
                 changed = true
@@ -1033,7 +1035,7 @@ object OsintPilotEngine {
         progress.complete(3, "Registration sites answered")
         registrations.forEach { hit ->
             val cleanUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)
-            if (OsintDatasets.isBlockedOrAdultSite(hit.site, cleanUrl)) return@forEach
+            if (OsintDatasets.isBlockedOrDeadSite(hit.site, cleanUrl)) return@forEach
             val isConfirmed = hit.verificationStatus == "Registered response"
             accounts += PhoneAccountHit(
                 platform = hit.site,
@@ -1062,7 +1064,7 @@ object OsintPilotEngine {
             val handle = hit.queriedName.ifBlank { localPart }
             hit.verificationStatus == "Matched" &&
             OsintProfileValidator.hasValidProfilePath(cleanUrl) &&
-            !OsintDatasets.isBlockedOrAdultSite(hit.site, cleanUrl, hit.category) &&
+            !OsintDatasets.isBlockedOrDeadSite(hit.site, cleanUrl) &&
             OsintProfileValidator.isValidPlatformUsername(hit.site, handle, cleanUrl) &&
             !OsintProfileValidator.isBoilerplateOrMismatchedDossier(
                 siteOrTitle = hit.site,
@@ -1540,7 +1542,10 @@ object OsintPilotEngine {
         initialReport: PilotInvestigationReport,
         onUpdate: (PilotInvestigationReport) -> Unit
     ): PilotInvestigationReport = coroutineScope {
-        val clean = username.trim().removePrefix("@")
+        val rawQuery = username.trim().removePrefix("@")
+        // A full name typed into the username box is reduced to its first handle for the
+        // site scan variants; every other source uses that primary handle.
+        val clean = UsernameVariants.fromHandle(rawQuery).firstOrNull() ?: rawQuery
         val findings = mutableListOf<SourcedFinding>()
         val photos = mutableListOf<PilotMediaPhoto>()
         val accounts = mutableListOf<PhoneAccountHit>()
@@ -1561,7 +1566,7 @@ object OsintPilotEngine {
         val userScanDef = async {
             val ktHits = runCatchingCancellable {
                 UsernameScanner.scanWithVariants(
-                    clean,
+                    rawQuery,
                     limit = UsernameScanner.STANDARD_LIMIT,
                     onProgress = { checked, total ->
                         progress.part(1, checked, total, "Profile sites checked: $checked of $total")
@@ -1601,7 +1606,7 @@ object OsintPilotEngine {
         // Only hits with a definitive control check become accounts and high-confidence findings.
         val matchedHits = confirmedHits.filter {
             it.verificationStatus == "Matched" &&
-                !OsintDatasets.isBlockedOrAdultSite(it.site, it.profileUrl, it.category)
+                !OsintDatasets.isBlockedOrDeadSite(it.site, it.profileUrl)
         }
         progress.complete(1, "Profile sites answered")
 
@@ -1944,7 +1949,7 @@ object OsintPilotEngine {
         context.locationHint?.let { locations += AttributedValue(it, "User Context Hint") }
         context.knownAliases.forEach { aliases += AttributedValue("@$it", "User Context Hint") }
 
-        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 6, initialLabel = "Checking name sources")
+        val progress = PilotRunProgress(initialReport, onUpdate, totalSteps = 7, initialLabel = "Checking name sources")
 
         val query = "\"$name\" ${context.locationHint.orEmpty()}".trim()
         val webDef = async {
@@ -1968,6 +1973,43 @@ object OsintPilotEngine {
         val registriesDef = async {
             withTimeoutOrNull(30_000L) {
                 runCatchingCancellable { NameRegistries.search(name) }.getOrNull()
+            }
+        }
+
+        // Profile sites for the handle spellings built from the name ("Mia Khalifa" ->
+        // miakhalifa, mia-khalifa, ...). Adult sites are checked here like any other site.
+        val nameHandles = UsernameVariants.fromHandle(name)
+        val primaryHandle = nameHandles.firstOrNull().orEmpty()
+        val profileScanDef = async {
+            if (nameHandles.isEmpty()) {
+                emptyList<UsernameHit>()
+            } else {
+                runCatchingCancellable {
+                    val ktHits = UsernameScanner.scanWithVariants(
+                        name,
+                        limit = UsernameScanner.STANDARD_LIMIT,
+                        onProgress = { checked, total ->
+                            progress.part(6, checked, total, "Profile sites checked: $checked of $total")
+                        }
+                    ).confirmed
+                    val pyHits = context.appContext?.let { app ->
+                        val nativeHosts = runCatchingCancellable {
+                            UsernameScanner.probedHostKeys(UsernameScanner.STANDARD_LIMIT)
+                        }.getOrDefault(emptySet())
+                        runCatchingCancellable {
+                            PythonOsintBridge.scanUsername(
+                                app, primaryHandle, PythonToolMode.ALL_PYTHON,
+                                UsernameScanner.STANDARD_LIMIT, nativeHosts
+                            ).confirmed
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    (ktHits + pyHits)
+                        .filter {
+                            it.verificationStatus == "Matched" &&
+                                !OsintDatasets.isBlockedOrDeadSite(it.site, it.profileUrl)
+                        }
+                        .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
+                }.getOrDefault(emptyList())
             }
         }
 
@@ -2099,13 +2141,35 @@ object OsintPilotEngine {
         progress.complete(5, "Public registries answered")
         appendNameRegistryFindings(registries, publicRecords, findings)
 
+        val profileHits = profileScanDef.await()
+        progress.complete(6, "Profile databases answered")
+        profileHits.forEach { hit ->
+            val handle = hit.queriedName.ifBlank { primaryHandle }
+            val label = if (handle.isNotBlank()) "${hit.site} (@$handle)" else hit.site
+            accounts += PhoneAccountHit(
+                platform = label,
+                status = "Profile match",
+                detail = "${hit.source} • ${hit.evidence}",
+                url = hit.profileUrl,
+                confirmed = true
+            )
+            if (handle.isNotBlank()) aliases += AttributedValue("@$handle", hit.site)
+            findings += SourcedFinding(
+                category = "Registration",
+                claim = "Profile on ${hit.site}" + (if (handle.isNotBlank()) " for @$handle" else ""),
+                sourceName = hit.site,
+                sourceUrl = hit.profileUrl,
+                confidence = if (hit.confidence.startsWith("High")) ConfidenceLevel.HIGH else ConfidenceLevel.MEDIUM
+            )
+        }
+
         val dedupAccounts = deduplicateAccounts(accounts)
         val dedupBreaches = breaches.distinctBy { it.name.lowercase() }
         val dedupLocations = locations.distinctBy { it.value.lowercase() }
 
         val finalStatuses = listOf(
             PilotAgentStatus("agent_id", "Identity Resolution Check", "Who is this, really?", "Searched corporate officers, associates, GitHub & public web", countBadge = "${names.size + aliases.size} identities", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = names.size + aliases.size),
-            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Checked LinkedIn, GitHub & public social indexes", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
+            PilotAgentStatus("agent_footprint", "Digital Footprint Check", "Where are they active?", "Checked LinkedIn, GitHub, public social indexes & 300+ profile databases", countBadge = "${dedupAccounts.size} profiles", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupAccounts.size),
             PilotAgentStatus("agent_breach", "Breach Intelligence Check", "What has already leaked?", if (dedupBreaches.isNotEmpty()) "Identified ${dedupBreaches.size} breach records via discovered email" else "No direct email breach records exposed", countBadge = "${dedupBreaches.size} breaches", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupBreaches.size),
             PilotAgentStatus("agent_records", "Public Records Check", "What do the public records say?", "Queried Companies House, Gazette, Case Law, GLEIF, SEC EDGAR, NPPES, Wikidata, ICIJ Offshore Leaks, sanctions & Interpol", countBadge = "${publicRecords.size} filings", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = publicRecords.size),
             PilotAgentStatus("agent_telecom", "Telecom & Telemetry Check", "Where can they be reached?", "Extracted registered correspondence addresses, postcodes & phones", countBadge = "${dedupLocations.size} locations", isRunning = false, isComplete = true, timeAgo = elapsedLabel(initialReport.startedAt), findingsCount = dedupLocations.size + discoveredPhones.size),
@@ -2179,7 +2243,7 @@ object OsintPilotEngine {
     private fun deduplicateAccounts(accounts: List<PhoneAccountHit>): List<PhoneAccountHit> {
         val validatedAccounts = accounts.filter { hit ->
             val inlineHandle = hit.platform.substringAfter("(@", "").substringBefore(")", "").ifBlank { null }
-            !OsintDatasets.isBlockedOrAdultSite(hit.platform.substringBefore(" (@"), hit.url.orEmpty()) &&
+            !OsintDatasets.isBlockedOrDeadSite(hit.platform.substringBefore(" (@"), hit.url.orEmpty()) &&
             OsintProfileValidator.hasValidProfilePath(hit.url) &&
             OsintProfileValidator.isValidPlatformUsername(
                 siteOrTitle = hit.platform,

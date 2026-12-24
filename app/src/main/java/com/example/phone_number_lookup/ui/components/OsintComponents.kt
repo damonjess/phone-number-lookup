@@ -409,6 +409,11 @@ fun openBlockedSiteInCustomTab(context: Context, url: String) {
         openUrl(context, url)
         return
     }
+    // Adult sites use the in-app browser so the proxy website can load them past age walls.
+    if (com.example.phone_number_lookup.AdultLinkPolicy.isAdultUrl(sanitized)) {
+        openUrl(context, sanitized)
+        return
+    }
     try {
         CustomTabsIntent.Builder()
             .setShowTitle(true)

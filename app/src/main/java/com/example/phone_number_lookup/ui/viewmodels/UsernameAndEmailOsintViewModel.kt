@@ -3,6 +3,7 @@ package com.example.phone_number_lookup.ui.viewmodels
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.phone_number_lookup.ADULT_FIRST_HIT_ORDER
 import com.example.phone_number_lookup.AttributedValue
 import com.example.phone_number_lookup.BreachReport
 import com.example.phone_number_lookup.DeepProfileScraper
@@ -36,6 +37,7 @@ import com.example.phone_number_lookup.SiteIssue
 import com.example.phone_number_lookup.UnifiedEmailOsintReport
 import com.example.phone_number_lookup.UsernameHit
 import com.example.phone_number_lookup.UsernameScanner
+import com.example.phone_number_lookup.UsernameVariants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -378,6 +380,8 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             )
         }
 
+        val primaryHandle = UsernameVariants.fromHandle(target).firstOrNull() ?: target
+
         scans.start(token) { active ->
             val limit = UsernameScanner.limitForDepth(depth)
             val outcome = try {
@@ -394,8 +398,8 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     val lastPercent = java.util.concurrent.atomic.AtomicInteger(-1)
                     val nativeDef = async {
                         runCatchingCancellable {
-                            UsernameScanner.scan(
-                                username = target,
+                            UsernameScanner.scanWithVariants(
+                                handle = target,
                                 limit = nativeLimit,
                                 onProgress = { checked, total ->
                                     val percent = if (total > 0) checked * 100 / total else -1
@@ -410,7 +414,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                             )
                         }.getOrNull()
                     }
-                    val upstream = PythonOsintBridge.scanUsername(getApplication(), target, mode, limit, nativeHosts)
+                    val upstream = PythonOsintBridge.scanUsername(getApplication(), primaryHandle, mode, limit, nativeHosts)
                     nativeDef.await()?.let { native ->
                         PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
                     } ?: upstream
@@ -428,7 +432,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 return@start
             }
 
-            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(target) }.getOrDefault(emptyList())
+            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(primaryHandle) }.getOrDefault(emptyList())
             val mergedHits = mergeProfileFacts(outcome.confirmed, apiHits)
 
             if (scans.isCurrent(active)) {
@@ -453,7 +457,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             coroutineScope {
                 val dossiersDef = async {
                     runCatchingCancellable {
-                        DeepProfileScraper.scrapeUsernameDossier(target, mergedHits)
+                        DeepProfileScraper.scrapeUsernameDossier(primaryHandle, mergedHits)
                     }.getOrDefault(emptyList())
                 }
                 val webMentionsDef = async {
@@ -467,7 +471,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     val locs = dossiers.mapNotNull { it.location }.distinct()
                     runCatchingCancellable {
                         GoogleCommentScraper.scrapeForUsername(
-                            username = target,
+                            username = primaryHandle,
                             knownDisplayNames = names,
                             knownLocations = locs
                         )
@@ -495,12 +499,12 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             try {
                 val enrichment = runCatchingCancellable {
                     IdentityEnricher.enrich(
-                        target,
+                        primaryHandle,
                         isEmail = false,
                         knownSites = _uiState.value.liveHits.map { it.site }.distinct()
                     )
                 }.getOrElse {
-                    IdentityEnrichment(query = target, providersChecked = 5, providersFailed = 5)
+                    IdentityEnrichment(query = primaryHandle, providersChecked = 5, providersFailed = 5)
                 }
                 if (scans.isCurrent(active)) {
                     _uiState.update {
@@ -545,7 +549,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 )
             }
         }
-        return merged.values.toList()
+        return merged.values.sortedWith(ADULT_FIRST_HIT_ORDER)
     }
 
     private fun distinctEvidence(first: String, second: String): String =
@@ -1042,6 +1046,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             val mergedHits = (outcome.confirmed + apiHits)
                 .map { hit -> hit.copy(profileUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)) }
                 .distinctBy { it.profileUrl.lowercase().trimEnd('/') }
+                .sortedWith(ADULT_FIRST_HIT_ORDER)
 
             if (scans.isCurrent(active)) {
                 _uiState.update {
@@ -1166,7 +1171,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     val remaining = s.usernameIssues.filterNot { it.site.lowercase() in retried } + outcome.issues
                     s.copy(
                         liveHits = (s.liveHits + outcome.confirmed)
-                            .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() })),
+                            .sortedWith(ADULT_FIRST_HIT_ORDER),
                         usernameIssues = remaining,
                         unreachableCount = remaining.size,
                         discardedCount = s.discardedCount + outcome.discarded.size,
@@ -1188,9 +1193,10 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 _uiState.update { state ->
                     if (updated != null) {
                         val remaining = state.liveHits.filterNot { it.site.equals(site, true) }
+                            .sortedWith(ADULT_FIRST_HIT_ORDER)
                         state.copy(
                             liveHits = if (updated.verificationStatus == "Not found" || updated.verificationStatus == "Unavailable / uncertain") remaining
-                            else remaining + updated
+                            else (remaining + updated).sortedWith(ADULT_FIRST_HIT_ORDER)
                         )
                     } else state
                 }

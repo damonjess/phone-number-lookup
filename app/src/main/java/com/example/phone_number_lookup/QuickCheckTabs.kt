@@ -9,6 +9,11 @@ import java.net.URLEncoder
 object QuickCheckTabs {
 
     fun openUrl(context: Context, url: String) {
+        // Adult sites need the proxy website in the in-app browser, not a direct Custom Tab.
+        if (AdultLinkPolicy.isAdultUrl(url)) {
+            com.example.phone_number_lookup.ui.components.openUrl(context, url)
+            return
+        }
         runCatchingCancellable {
             CustomTabsIntent.Builder()
                 .setShowTitle(true)

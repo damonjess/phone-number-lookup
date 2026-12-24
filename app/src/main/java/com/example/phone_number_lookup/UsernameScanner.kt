@@ -41,7 +41,14 @@ data class UsernameHit(
     val verificationStatus: String = "Matched",
     /** The spelling that produced this hit (differs from the typed name for variant matches). */
     val queriedName: String = ""
-)
+) {
+    /** True when the hit is on an adult site. Adult hits are listed before other hits. */
+    val isAdult: Boolean get() = OsintDatasets.isAdultCategory(category)
+}
+
+/** Adult hits first, then the rest by category and site name. */
+internal val ADULT_FIRST_HIT_ORDER: Comparator<UsernameHit> =
+    compareBy({ if (it.isAdult) 0 else 1 }, { it.category.lowercase() }, { it.site.lowercase() })
 
 data class UsernameScanOutcome(
     val sitesChecked: Int,
@@ -83,8 +90,6 @@ object UsernameScanner {
         val answeredSites: Set<String>,
         val answeredKeys: Set<String>
     )
-
-    private val HIT_ORDER = compareBy<UsernameHit>({ it.category.lowercase() }, { it.site.lowercase() })
 
     /** Failures where a second request shaped like a same-site page visit sometimes gets through. */
     private val HEADER_RETRY = setOf(
@@ -181,17 +186,24 @@ object UsernameScanner {
         sites: List<SiteProbe>,
         name: String,
         concurrency: Int,
-        onEach: () -> Unit = {}
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): SiteScan = coroutineScope {
         val semaphore = Semaphore(concurrency)
+        // Count every native check: the first pass, the recovery pass and the control
+        // checks. The total grows when a later phase adds work, so progress never claims
+        // the scan is done before this work is finished.
+        val totalUnits = AtomicInteger(sites.size)
+        val doneUnits = AtomicInteger(0)
+        fun reportProgress() {
+            onProgress(doneUnits.incrementAndGet(), totalUnits.get())
+        }
 
         val firstPass = sites.map { site ->
             async {
                 if (!isValidSiteUsername(site.name, name) ||
-                    OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate) ||
-                    OsintDatasets.isAdultCategory(site.category)
+                    OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate)
                 ) {
-                    onEach()
+                    reportProgress()
                     return@async ProbeResult(
                         site = site,
                         verdict = ProbeVerdict.NOT_FOUND,
@@ -202,7 +214,7 @@ object UsernameScanner {
                 }
                 val hostKey = HostGate.hostKey(site.urlTemplate)
                 if (ScanFilterConfig.isManualOnlyHost(hostKey) || ScanFilterConfig.isManualOnlyHost(site.name)) {
-                    onEach()
+                    reportProgress()
                     val pUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name))
                     return@async ProbeResult(
                         site = site,
@@ -229,23 +241,30 @@ object UsernameScanner {
                         )
                     }
                 } ?: coolingDownResult(site, name)
-                onEach()
+                reportProgress()
                 result
             }
         }.awaitAll()
 
         // Second pass: give every unanswered site one more, differently-shaped chance before it
         // is reported. See [recover] for what is (and is not) tried.
+        val recoveryCount = firstPass.count { it.verdict == ProbeVerdict.UNKNOWN && needsRecovery(it, name) }
+        if (recoveryCount > 0) {
+            totalUnits.addAndGet(recoveryCount)
+            onProgress(doneUnits.get(), totalUnits.get())
+        }
         val results = firstPass.map { r ->
             async {
                 if (r.verdict != ProbeVerdict.UNKNOWN || !needsRecovery(r, name)) {
                     r
                 } else {
-                    HostGate.runOrNull(HostGate.hostKey(r.site.urlTemplate)) {
+                    val recovered = HostGate.runOrNull(HostGate.hostKey(r.site.urlTemplate)) {
                         semaphore.withPermit {
                             withTimeoutOrNull(PROBE_DEADLINE_MS) { recover(r, name) } ?: r
                         }
                     } ?: r
+                    reportProgress()
+                    recovered
                 }
             }
         }.awaitAll()
@@ -279,15 +298,21 @@ object UsernameScanner {
             }
 
         val found = results.filter { it.verdict == ProbeVerdict.FOUND }
+        if (found.isNotEmpty()) {
+            totalUnits.addAndGet(found.size)
+            onProgress(doneUnits.get(), totalUnits.get())
+        }
         val controlResults = coroutineScope {
             val controlSemaphore = Semaphore(concurrency.coerceAtLeast(1))
             found.map { hit ->
                 async {
-                    controlSemaphore.withPermit {
+                    val control = controlSemaphore.withPermit {
                         HostGate.runOrNull(HostGate.hostKey(hit.site.urlTemplate)) {
                             OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
                         } ?: coolingDownResult(hit.site, name)
                     }
+                    reportProgress()
+                    control
                 }
             }.awaitAll()
         }
@@ -330,15 +355,12 @@ object UsernameScanner {
 
         val ordered = SitePriority.prioritise(all)
         val sites = if (limit <= 0) ordered else ordered.take(limit)
-        val counter = AtomicInteger(0)
 
-        val scanned = scanSites(sites, clean, concurrency) {
-            onProgress(counter.incrementAndGet(), sites.size)
-        }
+        val scanned = scanSites(sites, clean, concurrency, onProgress)
 
         UsernameScanOutcome(
             sitesChecked = sites.size,
-            confirmed = scanned.hits.sortedWith(HIT_ORDER),
+            confirmed = scanned.hits.sortedWith(ADULT_FIRST_HIT_ORDER),
             // Counted from the list actually used, so it is right even when a download was partial.
             datasetSizes = all.groupingBy { it.source }.eachCount(),
             unreachable = scanned.issues.size,
@@ -378,7 +400,7 @@ object UsernameScanner {
         val scanned = scanSites(probes, username, concurrency)
         UsernameScanOutcome(
             sitesChecked = probes.size,
-            confirmed = scanned.hits.sortedWith(HIT_ORDER),
+            confirmed = scanned.hits.sortedWith(ADULT_FIRST_HIT_ORDER),
             unreachable = scanned.issues.size,
             discarded = scanned.discarded,
             namesChecked = listOf(username),
@@ -400,24 +422,49 @@ object UsernameScanner {
         val names = UsernameVariants.fromHandle(handle)
         if (names.isEmpty()) return@withContext UsernameScanOutcome(0, emptyList())
 
-        val main = scan(names.first(), limit, concurrency, onProgress)
+        // The variant passes add sites and control checks. Keep one running total so the
+        // progress bar cannot reach 100% while other spellings are still being checked.
+        val mainDone = AtomicInteger(0)
+        val mainTotal = AtomicInteger(0)
+        val main = scan(names.first(), limit, concurrency) { checked, total ->
+            mainDone.set(checked)
+            mainTotal.set(total)
+            onProgress(checked, total)
+        }
         if (names.size == 1 || main.sitesChecked == 0) return@withContext main
 
-        val popular = SitePriority.prioritise(OsintDatasets.loadUsernameDatabases()).take(variantSiteLimit)
+        val popular = SitePriority.variantSites(OsintDatasets.loadUsernameDatabases(), variantSiteLimit)
+        if (popular.isEmpty()) return@withContext main.copy(namesChecked = names)
+        val baseDone = mainTotal.get().coerceAtLeast(mainDone.get())
+        val extraDone = AtomicInteger(0)
+        val extraTotal = AtomicInteger((names.size - 1) * popular.size)
+        onProgress(baseDone, baseDone + extraTotal.get())
+
         val extraHits = ArrayList<UsernameHit>()
         val discarded = ArrayList(main.discarded)
         val issues = ArrayList(main.issues)
 
         for (name in names.drop(1)) {
-            val scanned = scanSites(popular, name, concurrency)
+            var variantDone = 0
+            var variantTotal = popular.size
+            val scanned = scanSites(popular, name, concurrency) { checked, total ->
+                if (total > variantTotal) {
+                    extraTotal.addAndGet(total - variantTotal)
+                }
+                variantDone = checked
+                variantTotal = total
+                onProgress(baseDone + extraDone.get() + checked, baseDone + extraTotal.get())
+            }
+            extraDone.addAndGet(variantDone.coerceAtLeast(variantTotal))
+            onProgress(baseDone + extraDone.get(), baseDone + extraTotal.get())
             extraHits += scanned.hits
             discarded += scanned.discarded
             issues += scanned.issues
         }
         val allIssues = issues.distinctBy { it.site.lowercase() }
 
-        main.copy(
-            confirmed = (main.confirmed + extraHits).sortedWith(HIT_ORDER),
+        return@withContext main.copy(
+            confirmed = (main.confirmed + extraHits).sortedWith(ADULT_FIRST_HIT_ORDER),
             unreachable = allIssues.size,
             discarded = discarded.distinct(),
             namesChecked = names,
@@ -490,8 +537,7 @@ object UsernameScanner {
                 continue
             }
             if (!isValidSiteUsername(probe.name, username) ||
-                OsintDatasets.isDeadOrBlockedSite(probe.name, probe.urlTemplate, probe.profileTemplate) ||
-                OsintDatasets.isAdultCategory(probe.category)
+                OsintDatasets.isDeadOrBlockedSite(probe.name, probe.urlTemplate, probe.profileTemplate)
             ) {
                 continue
             }

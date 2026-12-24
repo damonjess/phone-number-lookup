@@ -22,6 +22,21 @@ object UsernameVariants {
         }
         if (base.isEmpty()) return emptyList()
 
+        // A full name ("Mia Khalifa") is not a handle. Adult sites often use a hyphenated
+        // slug ("mia-khalifa") while social sites use the joined form ("miakhalifa"), so
+        // start with the joined handle and add the common separator spellings.
+        if (base.any { it.isWhitespace() }) {
+            val parts = base.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (parts.size >= 2) {
+                val names = LinkedHashSet<String>()
+                names += parts.joinToString("")
+                names += parts.joinToString("-")
+                names += parts.joinToString("_")
+                names += parts.joinToString(".")
+                return names.filter { it.length >= MIN_LENGTH }.take(max.coerceAtLeast(1))
+            }
+        }
+
         val out = LinkedHashSet<String>()
         out += base
 

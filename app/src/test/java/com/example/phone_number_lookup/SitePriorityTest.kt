@@ -6,8 +6,8 @@ import org.junit.Test
 
 class SitePriorityTest {
 
-    private fun probe(name: String, category: String) = SiteProbe(
-        name = name, category = category, source = "Test", method = "GET",
+    private fun probe(name: String, category: String, source: String = "Test") = SiteProbe(
+        name = name, category = category, source = source, method = "GET",
         urlTemplate = "https://example.com/{account}", accountMode = AccountMode.RAW,
         profileTemplate = "https://example.com/{account}", headers = emptyMap(), bodyTemplate = null,
         foundCodes = emptySet(), foundStrings = emptyList(), missingCodes = emptySet(),
@@ -50,9 +50,29 @@ class SitePriorityTest {
             probe("Alpha", "social"), probe("Delta", "gaming"),
         )
         assertEquals(
-            listOf("Alpha", "Delta", "Gamma", "Beta", "Zeta"),
+            listOf("Alpha", "Beta", "Delta", "Gamma", "Zeta"),
             SitePriority.prioritise(sites).map { it.name },
         )
+    }
+
+    @Test
+    fun curatedAdultProbesArePromotedForQuickAndStandardScans() {
+        val filler = (1..300).map { probe("Filler$it", "social") }
+        val ordered = SitePriority.prioritise(filler + CuratedAdultChecks.PROBES)
+        val quick = ordered.take(UsernameScanner.QUICK_LIMIT).map { it.name }.toSet()
+        CuratedAdultChecks.PROBES.forEach { adult ->
+            assertTrue("${adult.name} needs an adult priority rank", SitePriority.adultPriority(adult.name) != null)
+            assertTrue("${adult.name} should rank before general sites", SitePriority.rank(adult) < 1000)
+            assertTrue("${adult.name} should be in the Quick scan", adult.name in quick)
+        }
+    }
+
+    @Test
+    fun variantSitesAddCuratedAdultProbesOutsideTheTopLimit() {
+        val github = probe("GitHub", "coding", OsintDatasets.SRC_CURATED)
+        val adult = probe("Pornhub (Pornstar)", "nsfw", OsintDatasets.SRC_CURATED)
+        val sites = SitePriority.variantSites(listOf(adult, github), limit = 1)
+        assertEquals(listOf("GitHub", "Pornhub (Pornstar)"), sites.map { it.name })
     }
 
     @Test

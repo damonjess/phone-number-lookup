@@ -29,7 +29,9 @@ import kotlin.coroutines.resume
 
 data class InAppBrowserRequest(
     val url: String,
-    val title: String = "In-App OSINT Viewer"
+    val title: String = "In-App OSINT Viewer",
+    /** True for adult result links: open through the selected proxy website. */
+    val viaProxy: Boolean = false
 )
 
 object NativeWebScraper {
@@ -138,7 +140,12 @@ object NativeWebScraper {
     }
 
     fun openInApp(url: String, title: String = "In-App OSINT Viewer") {
-        _browserRequest.value = InAppBrowserRequest(url = url, title = title)
+        // One rule for every screen: adult links use the proxy website, other links go direct.
+        _browserRequest.value = InAppBrowserRequest(
+            url = url,
+            title = title,
+            viaProxy = AdultLinkPolicy.isAdultUrl(url)
+        )
     }
 
     fun closeInApp() {

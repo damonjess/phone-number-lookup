@@ -145,14 +145,57 @@ object OsintDatasets {
         "lushstories.com",
         "parler.com",
         "taringa.net",
-        // Adult sites behind bot walls or soft-404 homepages. They cannot be checked reliably
-        // and produced false matches on every scan.
+        // Adult sites behind bot walls, age checks or soft-404 homepages. They cannot be
+        // checked reliably and produced false matches or noise on every scan. Adult sites
+        // that do answer reliably are scanned through [CuratedAdultChecks].
+        "admireme.vip",
+        "adultism.com",
+        "allthingsworn.com",
+        "apclips.com",
+        "babepedia.com",
+        "bdsmsingles.com",
+        "beeg.com",
+        "bentbox.co",
         "bongacams.com",
+        "cam4.com",
+        "camsoda.com",
         "chaturbate.com",
-        "pornhub.com",
-        "xvideos.com",
-        "xnxx.com",
+        "chyoa.com",
+        "erome.com",
+        "f-list.net",
+        "fancentro.com",
+        "fanslist.com",
+        "fapello.com",
+        "forumophilia.com",
+        "hanime.tv",
+        "heavy-r.com",
+        "imagefap.com",
+        "justfor.fans",
+        "livejasmin.com",
+        "manyvids.com",
+        "modelhub.com",
+        "myfreecams.com",
+        "nonktube.com",
+        "onlyfans.com",
+        "pornopedia.com",
+        "pussy.com",
         "redtube.com",
+        "revealme.com",
+        "rockettube.com",
+        "seneporno.com",
+        "sextpanther.com",
+        "shemalestube.com",
+        "shesfreaky.com",
+        "showup.tv",
+        "sofurry.com",
+        "spankbang.com",
+        "stars.avn.com",
+        "subscribestar.adult",
+        "thatpervert.com",
+        "tryst.link",
+        "watchmyfeed.com",
+        "weasyl.com",
+        "xrares.com",
         "babeshows.co.uk"
     )
 
@@ -197,15 +240,15 @@ object OsintDatasets {
 
     private val ADULT_CATEGORY_MARKERS = listOf("nsfw", "adult", "porn", "webcam", "camming", "erotic", "xxx")
 
-    /** True for categories used by adult sites. The app does not scan these sites. */
+    /** True for categories used by adult sites. Adult sites are scanned like any other site. */
     fun isAdultCategory(category: String): Boolean {
         val lower = category.lowercase()
         return ADULT_CATEGORY_MARKERS.any { lower.contains(it) }
     }
 
-    /** True when a site is blocked/dead or belongs to an adult category. */
-    fun isBlockedOrAdultSite(siteName: String, url: String, category: String = ""): Boolean =
-        isDeadOrBlockedSite(siteName, url, url) || isAdultCategory(category)
+    /** True when a site is dead or blocked by the scan list (never because it is adult). */
+    fun isBlockedOrDeadSite(siteName: String, url: String): Boolean =
+        isDeadOrBlockedSite(siteName, url, url)
 
     val MODERN_VERIFIED_PROBES: List<SiteProbe> = listOf(
         SiteProbe(
@@ -953,7 +996,8 @@ object OsintDatasets {
             val fromTookie = tookie.await()
             val fromConsensus = consensus.await()
             val deduped = dedupe(
-                CuratedUsernameChecks.PROBES +
+                CuratedAdultChecks.PROBES +
+                    CuratedUsernameChecks.PROBES +
                     MODERN_VERIFIED_PROBES +
                     fromWmn +
                     fromMaigret +
@@ -964,9 +1008,11 @@ object OsintDatasets {
                 byProfile = true
             ).filterNot {
                 isDeadOrBlockedSite(it.name, it.urlTemplate, it.profileTemplate) ||
-                    isAdultCategory(it.category) ||
                     (it.source != SRC_CURATED && it.name.trim().lowercase() in setOf("twitter", "twitter.com", "x", "x.com"))
             }
+            // Adult links open through the proxy website; remember every adult host the
+            // datasets can return, including sites outside the curated adult list.
+            AdultLinkPolicy.registerProbes(deduped)
             if (fromWmn.isNotEmpty() && fromSherlock.isNotEmpty()) {
                 cachedUsername = deduped
             }
@@ -1350,7 +1396,7 @@ object OsintDatasets {
             val parsed = fetch(BLACKBIRD_EMAIL_URL)?.let { parseBlackbirdEmail(it) } ?: emptyList()
             val reliable = parsed.filterNot {
                 it.name.trim().lowercase() in UNRELIABLE_EMAIL_SITES ||
-                    isBlockedOrAdultSite(it.name, it.urlTemplate, it.category)
+                    isBlockedOrDeadSite(it.name, it.urlTemplate)
             }
             val merged = dedupe(CuratedEmailChecks.PROBES + reliable)
             if (parsed.isNotEmpty()) cachedEmail = merged

@@ -64,6 +64,7 @@ import com.example.phone_number_lookup.IdentityEnrichmentReport
 import com.example.phone_number_lookup.OsintPdfExporter
 import com.example.phone_number_lookup.OsintTools
 import com.example.phone_number_lookup.PdfSection
+import com.example.phone_number_lookup.PythonOsintBridge
 import com.example.phone_number_lookup.PythonToolMode
 import com.example.phone_number_lookup.UnifiedEvidenceBuilder
 import com.example.phone_number_lookup.UsernameScanner
@@ -90,7 +91,6 @@ import com.example.phone_number_lookup.ui.components.OsintToolSectionCard
 import com.example.phone_number_lookup.ui.components.Pill
 import com.example.phone_number_lookup.ui.components.ResultRow
 import com.example.phone_number_lookup.ui.components.ScanProgressBar
-import com.example.phone_number_lookup.ui.components.ScanTimeLeft
 import com.example.phone_number_lookup.ui.components.ScreenHeader
 import com.example.phone_number_lookup.ui.components.SearchField
 import com.example.phone_number_lookup.ui.components.SegmentedTabs
@@ -202,12 +202,12 @@ fun UsernameAndEmailOsintScreen(
         }
 
         val inputLabel = when (uiState.subTabState) {
-            0 -> "Enter Username (e.g. alex_smith)"
+            0 -> "Enter Username or Name (e.g. alex_smith or Mia Khalifa)"
             1 -> "Enter Email (e.g. name@example.com)"
             else -> "Enter Domain (e.g. example.com)"
         }
         val inputPlaceholder = when (uiState.subTabState) {
-            0 -> "e.g. alex_smith or john_doe"
+            0 -> "e.g. alex_smith, john_doe or Mia Khalifa"
             1 -> "e.g. name@example.com"
             else -> "e.g. github.com or company.co.uk"
         }
@@ -286,24 +286,31 @@ fun UsernameAndEmailOsintScreen(
                     else -> "Checking public profiles"
                 },
                 detail = when (uiState.subTabState) {
-                    1 -> "$topScanDone of $topScanTotal endpoints answered."
+                    1 -> "$topScanDone of $topScanTotal checks finished."
                     2 -> "$topScanDone of $topScanTotal checks answered."
-                    else -> "Scanned $topScanDone of $topScanTotal sites."
+                    else -> "Finished $topScanDone of $topScanTotal checks."
                 },
                 startedAt = uiState.scanStartedAt,
+                finishingCapMs = when (uiState.subTabState) {
+                    0 -> PythonOsintBridge.USERNAME_PYTHON_TIMEOUT_MS
+                    1 -> PythonOsintBridge.HOLEHE_PYTHON_TIMEOUT_MS
+                    else -> null
+                },
+                finishingExtraMs = when (uiState.subTabState) {
+                    0 -> PythonOsintBridge.USERNAME_TAIL_EXTRA_MS
+                    1 -> PythonOsintBridge.HOLEHE_TAIL_EXTRA_MS
+                    else -> 0L
+                },
             )
         } else if (uiState.subTabState == 0 && uiState.isLiveScanning) {
             Spacer(Modifier.height(Space.md))
             LoadingRow("Downloading site databases…")
-            ScanTimeLeft(startedAt = uiState.scanStartedAt)
         } else if (uiState.subTabState == 1 && uiState.isRegistrationScanning) {
             Spacer(Modifier.height(Space.md))
             LoadingRow("Checking signup endpoints…")
-            ScanTimeLeft(startedAt = uiState.scanStartedAt)
         } else if (uiState.subTabState == 2 && uiState.isNetworkScanning) {
             Spacer(Modifier.height(Space.md))
             LoadingRow("Running domain, subdomain and network checks…")
-            ScanTimeLeft(startedAt = uiState.scanStartedAt)
         }
 
         Spacer(Modifier.height(Space.xl))
@@ -311,6 +318,30 @@ fun UsernameAndEmailOsintScreen(
         uiState.activeTarget?.let { target ->
             when (uiState.subTabState) {
                 0 -> {
+                    val adultHits = uiState.liveHits.filter { it.isAdult }
+                    val otherHits = uiState.liveHits.filterNot { it.isAdult }
+                    if (adultHits.isNotEmpty()) {
+                        OsintToolSectionCard(
+                            toolTitle = "Adult Results ($target)",
+                            subtitle = "${countLabel(adultHits.count { it.verificationStatus == "Matched" }, "matched profile", "matched profiles")} · ${countLabel(adultHits.size, "result", "results")} on adult sites · shown first",
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        ) {
+                            adultHits.forEach { hit ->
+                                OsintResultCard(
+                                    site = hit.site,
+                                    source = hit.source,
+                                    verificationStatus = hit.verificationStatus,
+                                    confidence = hit.confidence,
+                                    evidence = hit.evidence,
+                                    isRechecking = uiState.recheckingSite == hit.site,
+                                    onClick = { openUrl(context, hit.profileUrl) },
+                                    onRecheck = { viewModel.recheckUsername(hit.site, hit.profileUrl) },
+                                    modifier = Modifier.padding(vertical = 3.dp),
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                     UsernameProfileSummaryCard(
                         handle = target,
                         hits = uiState.liveHits,
@@ -414,8 +445,10 @@ fun UsernameAndEmailOsintScreen(
                                 } else {
                                     "Checking public profiles"
                                 },
-                                detail = "Scanned ${uiState.scanProgress} of ${uiState.scanTotal} sites.",
+                                detail = "Finished ${uiState.scanProgress} of ${uiState.scanTotal} checks.",
                                 startedAt = uiState.scanStartedAt,
+                                finishingCapMs = PythonOsintBridge.USERNAME_PYTHON_TIMEOUT_MS,
+                                finishingExtraMs = PythonOsintBridge.USERNAME_TAIL_EXTRA_MS,
                             )
                             uiState.isLiveScanning -> LoadingRow("Downloading site databases…")
                             uiState.liveError != null -> Notice(uiState.liveError!!, tone = Tone.DANGER)
@@ -442,12 +475,21 @@ fun UsernameAndEmailOsintScreen(
                             }
                             else -> {
                                 Text(
-                                    "${countLabel(uiState.liveHits.count { it.verificationStatus == "Matched" }, "matched profile", "matched profiles")} · ${countLabel(uiState.liveHits.size, "result", "results")}",
+                                    "${countLabel(otherHits.count { it.verificationStatus == "Matched" }, "matched profile", "matched profiles")} · ${countLabel(otherHits.size, "result", "results")}",
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.titleMedium,
                                     softWrap = true,
                                     modifier = Modifier.padding(bottom = 4.dp)
                                 )
+                                if (adultHits.isNotEmpty()) {
+                                    Text(
+                                        "${countLabel(adultHits.size, "adult result", "adult results")} shown at the top.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        softWrap = true,
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    )
+                                }
                                 if (uiState.discardedCount > 0) {
                                     Text(
                                         "${countLabel(uiState.discardedCount, "site", "sites")} said \"found\" for a made-up username too, so they were ignored as unreliable.",
@@ -464,7 +506,15 @@ fun UsernameAndEmailOsintScreen(
                                     onOpen = { url -> openUrl(context, url) },
                                     username = uiState.activeTarget ?: uiState.targetInput
                                 )
-                                uiState.liveHits.forEach { hit ->
+                                if (otherHits.isEmpty()) {
+                                    Text(
+                                        "No other public profiles matched this username.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        softWrap = true,
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    )
+                                }
+                                otherHits.forEach { hit ->
                                     OsintResultCard(
                                         site = hit.site,
                                         source = hit.source,
@@ -477,7 +527,7 @@ fun UsernameAndEmailOsintScreen(
                                         modifier = Modifier.padding(vertical = 3.dp),
                                     )
                                 }
-                                val sourceCounts = uiState.liveHits.groupingBy { it.source }.eachCount()
+                                val sourceCounts = otherHits.groupingBy { it.source }.eachCount()
                                 if (sourceCounts.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
@@ -498,8 +548,9 @@ fun UsernameAndEmailOsintScreen(
                     )
 
                     val usernameLinks = buildList {
+                        uiState.liveHits.filter { it.isAdult }.forEach { add("${it.site} (${it.source})" to it.profileUrl) }
                         uiState.enrichedProfiles.forEach { add("Dossier: ${it.platform} (@${it.handle})" to it.profileUrl) }
-                        uiState.liveHits.forEach { add("${it.site} (${it.source})" to it.profileUrl) }
+                        uiState.liveHits.filterNot { it.isAdult }.forEach { add("${it.site} (${it.source})" to it.profileUrl) }
                         uiState.identityEnrichment?.keybaseProofs?.forEach {
                             if (it.proofUrl.startsWith("http")) add("Keybase ${it.service}: ${it.handle}" to it.proofUrl)
                         }
@@ -959,8 +1010,10 @@ fun UsernameAndEmailOsintScreen(
                                 } else {
                                     "Checking signup endpoints"
                                 },
-                                detail = "${uiState.registrationChecked} of ${uiState.registrationSitesTotal} endpoints answered.",
+                                detail = "${uiState.registrationChecked} of ${uiState.registrationSitesTotal} checks finished.",
                                 startedAt = uiState.scanStartedAt,
+                                finishingCapMs = PythonOsintBridge.HOLEHE_PYTHON_TIMEOUT_MS,
+                                finishingExtraMs = PythonOsintBridge.HOLEHE_TAIL_EXTRA_MS,
                             )
                             uiState.isRegistrationScanning -> LoadingRow("Checking signup endpoints…")
                             uiState.registrationFailed -> Notice(
@@ -1224,7 +1277,7 @@ fun UsernameAndEmailOsintScreen(
                             )
                             else -> {
                                 val cleanHandleHits = uiState.liveHits.filterNot {
-                                    OsintDatasets.isBlockedOrAdultSite(it.site, it.profileUrl, it.category)
+                                    OsintDatasets.isBlockedOrDeadSite(it.site, it.profileUrl)
                                 }
                                 Text(
                                     "${countLabel(cleanHandleHits.size, "profile", "profiles")} found for \"$handle\"",

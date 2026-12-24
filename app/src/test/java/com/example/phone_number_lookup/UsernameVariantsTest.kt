@@ -50,4 +50,14 @@ class UsernameVariantsTest {
     fun leadingAtSignIsRemoved() {
         assertEquals("alice", UsernameVariants.fromHandle("@alice").first())
     }
+
+    @Test
+    fun fullNameGetsJoinedSeparatorAndHyphenSlugSpellings() {
+        assertEquals(
+            listOf("miakhalifa", "mia-khalifa", "mia_khalifa", "mia.khalifa"),
+            UsernameVariants.fromHandle("Mia Khalifa")
+        )
+        assertEquals(listOf("miakhalifa", "mia-khalifa"), UsernameVariants.fromHandle("Mia Khalifa", max = 2))
+        assertEquals(listOf("miakhalifa"), UsernameVariants.fromHandle("@Mia   Khalifa", max = 1))
+    }
 }

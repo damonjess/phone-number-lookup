@@ -71,18 +71,18 @@ DEAD_OR_BLOCKED_DOMAINS = (
     "lushstories.com",
     "parler.com",
     "taringa.net",
-    # Adult sites behind bot walls or soft-404 homepages.
-    "bongacams.com",
-    "chaturbate.com",
-    "pornhub.com",
-    "xvideos.com",
-    "xnxx.com",
-    "redtube.com",
-    "babeshows.co.uk",
-)
-
-ADULT_RESULT_MARKERS = (
-    "bongacams", "chaturbate", "pornhub", "xvideos", "xnxx", "redtube", "babeshows"
+    # Adult sites behind bot walls, age checks or soft-404 homepages. Adult sites that
+    # answer reliably are covered by the app's curated adult probes.
+    "admireme.vip", "adultism.com", "allthingsworn.com", "apclips.com", "babepedia.com",
+    "bdsmsingles.com", "beeg.com", "bentbox.co", "bongacams.com", "cam4.com", "camsoda.com",
+    "chaturbate.com", "chyoa.com", "erome.com", "f-list.net", "fancentro.com", "fanslist.com",
+    "fapello.com", "forumophilia.com", "hanime.tv", "heavy-r.com", "imagefap.com",
+    "justfor.fans", "livejasmin.com", "manyvids.com", "modelhub.com", "myfreecams.com",
+    "nonktube.com", "onlyfans.com", "pornopedia.com", "pussy.com", "redtube.com",
+    "revealme.com", "rockettube.com", "seneporno.com", "sextpanther.com", "shemalestube.com",
+    "shesfreaky.com", "showup.tv", "sofurry.com", "spankbang.com", "stars.avn.com",
+    "subscribestar.adult", "thatpervert.com", "tryst.link", "watchmyfeed.com", "weasyl.com",
+    "xrares.com", "babeshows.co.uk",
 )
 
 # Sites whose HTML cannot prove whether an account exists: Twitch renders its not-found page in
@@ -336,8 +336,7 @@ def run_sherlock_python(username, max_sites=150, skip_hosts=None):
         sites = {
             site.name: site.information
             for site in sites_obj
-            if not site.information.get("isNSFW")
-            and _site_key(site.information.get("urlProbe") or site.information.get("url") or "")
+            if _site_key(site.information.get("urlProbe") or site.information.get("url") or "")
             not in HTML_UNRELIABLE_USERNAME_SITES
             and not _is_dead_site(site.name, site.information.get("urlProbe") or site.information.get("url") or "")
         }
@@ -412,7 +411,7 @@ def _blackbird_config(is_email, target, max_sites, skip_hosts=None):
     config.proxy = None
     config.verbose = False
     config.filter = None
-    config.no_nsfw = True
+    config.no_nsfw = False
     config.dump = False
     config.ai = False
     config.aiModel = None
@@ -686,8 +685,6 @@ def run_holehe_email(target, max_concurrent=8, skip_hosts=None):
                 continue
             name = str(item.get("name") or item.get("domain") or "Unknown")
             domain = str(item.get("domain") or "")
-            if any(marker in (name + " " + domain).lower() for marker in ADULT_RESULT_MARKERS):
-                continue
 
             extras = []
             recovery_email = item.get("emailrecovery")
@@ -730,8 +727,7 @@ def run_tookie_python(username, max_sites=150, skip_hosts=None):
         from modules.modules import load_sites, load_user_agents, scan_site
         sites = [
             e for e in load_sites()
-            if str(e.get("nsfw", "")).lower() != "true"
-            and _site_key(e.get("site", "")) not in HTML_UNRELIABLE_USERNAME_SITES
+            if _site_key(e.get("site", "")) not in HTML_UNRELIABLE_USERNAME_SITES
             and not _is_dead_site("", e.get("site", ""))
         ]
         if max_sites and int(max_sites) > 0:

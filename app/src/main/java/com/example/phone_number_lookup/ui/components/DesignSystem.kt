@@ -50,8 +50,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.phone_number_lookup.estimateScanRemainingMillis
+import com.example.phone_number_lookup.ScanEtaTracker
+import com.example.phone_number_lookup.estimateFinishingRemainingMillis
 import com.example.phone_number_lookup.formatScanTimeLeft
+import com.example.phone_number_lookup.formatScanTimeLeftUpTo
 import kotlinx.coroutines.delay
 
 /** One spacing scale, so paddings stop being invented per screen. */
@@ -310,8 +312,10 @@ fun LoadingRow(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Time left for a running scan. It ticks once a second and updates with the real progress.
+ * Time left for a running scan. It ticks twice a second and follows the real progress.
  * Pass [nominalTotalMs] only for a scan that has no step count, as a rough guide.
+ * When the counted checks are done but the scan is still finishing a step with a known
+ * time cap (for example the Python tools), pass [finishingCapMs] and [finishingExtraMs].
  */
 @Composable
 fun ScanTimeLeft(
@@ -320,8 +324,11 @@ fun ScanTimeLeft(
     total: Int = 0,
     modifier: Modifier = Modifier,
     nominalTotalMs: Long? = null,
+    finishingCapMs: Long? = null,
+    finishingExtraMs: Long = 0L,
 ) {
     if (startedAt <= 0L) return
+    val tracker = remember(startedAt) { ScanEtaTracker() }
     var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startedAt) {
         while (true) {
@@ -329,9 +336,22 @@ fun ScanTimeLeft(
             delay(500L)
         }
     }
-    val remaining = estimateScanRemainingMillis(startedAt, done, total, now, nominalTotalMs)
+    val countedDone = total > 0 && done >= total
+    val remaining = tracker.estimate(startedAt, done, total, now, nominalTotalMs)
+    val text = if (countedDone && finishingCapMs != null && finishingCapMs > 0L) {
+        val left = estimateFinishingRemainingMillis(
+            startedAt = startedAt,
+            countedFinishedAt = tracker.countedFinishedAt,
+            finishingCapMs = finishingCapMs,
+            finishingExtraMs = finishingExtraMs,
+            now = now,
+        )
+        formatScanTimeLeftUpTo(left.takeIf { it > 0L })
+    } else {
+        formatScanTimeLeft(remaining, finished = countedDone)
+    }
     Text(
-        text = formatScanTimeLeft(remaining, finished = total > 0 && done >= total),
+        text = text,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
@@ -340,8 +360,10 @@ fun ScanTimeLeft(
 }
 
 /**
- * The shared scan progress bar. It shows only the fraction that really finished, so the
- * percentage never claims more than the scan has done.
+ * The shared scan progress bar. The percentage comes from the checks that finished, and
+ * the time left comes from [ScanTimeLeft]. While a scan finishes its Python or API step
+ * after the counted checks, pass [finishingCapMs] and [finishingExtraMs] so the time
+ * left stays honest.
  */
 @Composable
 fun ScanProgressBar(
@@ -351,11 +373,13 @@ fun ScanProgressBar(
     modifier: Modifier = Modifier,
     detail: String? = null,
     startedAt: Long? = null,
+    finishingCapMs: Long? = null,
+    finishingExtraMs: Long = 0L,
 ) {
     val safeTotal = total.coerceAtLeast(0)
     val safeDone = if (safeTotal > 0) done.coerceIn(0, safeTotal) else 0
     val fraction = if (safeTotal > 0) safeDone.toFloat() / safeTotal.toFloat() else 0f
-    // Truncate, so 100% is only shown when every item really finished.
+    // Truncate, so 100% is only shown when every counted check finished.
     val percent = if (safeTotal > 0 && safeDone >= safeTotal) 100 else (fraction * 100f).toInt()
     Column(modifier = modifier.fillMaxWidth().padding(vertical = Space.xs)) {
         Row(
@@ -380,7 +404,13 @@ fun ScanProgressBar(
         }
         if (startedAt != null && startedAt > 0L) {
             Spacer(Modifier.height(2.dp))
-            ScanTimeLeft(startedAt = startedAt, done = safeDone, total = safeTotal)
+            ScanTimeLeft(
+                startedAt = startedAt,
+                done = safeDone,
+                total = safeTotal,
+                finishingCapMs = finishingCapMs,
+                finishingExtraMs = finishingExtraMs,
+            )
         }
         Spacer(Modifier.height(6.dp))
         LinearProgressIndicator(

@@ -12,10 +12,11 @@ class UsernameMergeTest {
         url: String,
         status: String = "Matched",
         confidence: String = "Medium",
-        evidence: String = "matched"
+        evidence: String = "matched",
+        category: String = "social"
     ) = UsernameHit(
         site = site,
-        category = "social",
+        category = category,
         source = "Sherlock",
         profileUrl = url,
         evidence = evidence,
@@ -50,6 +51,32 @@ class UsernameMergeTest {
         assertEquals(550, merged.sitesChecked)
         assertEquals(700, merged.datasetSizes["WhatsMyName"])
         assertEquals(400, merged.datasetSizes["Python: Sherlock"])
+    }
+
+    @Test
+    fun adultHitsComeBeforeOtherHits() {
+        val native = UsernameScanOutcome(
+            sitesChecked = 2,
+            confirmed = listOf(
+                hit("GitHub", "https://github.com/blue"),
+                hit("XVideos", "https://www.xvideos.com/profiles/blue", category = "nsfw")
+            )
+        )
+        val upstream = UsernameScanOutcome(
+            sitesChecked = 2,
+            confirmed = listOf(
+                hit("Example Adult", "https://example-adult.com/blue", category = "adult"),
+                hit("Reddit", "https://www.reddit.com/user/blue")
+            )
+        )
+
+        val merged = PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
+
+        assertEquals(
+            listOf("Example Adult", "XVideos", "GitHub", "Reddit"),
+            merged.confirmed.map { it.site }
+        )
+        assertTrue(merged.confirmed.take(2).all { it.isAdult })
     }
 
     @Test

@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,11 +42,13 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +103,7 @@ class MainActivity : ComponentActivity() {
         NativeWebScraper.init(applicationContext)
         OsintDatasets.init(applicationContext)
         BridgeSettings.init(applicationContext)
+        WebProxySettings.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             PhonenumberlookupTheme {
@@ -211,23 +217,58 @@ private fun InAppOsintBrowserDialog(
     var pageVisible by remember(request.url) { mutableStateOf(false) }
     // What the loaded page really is, read from its own visible text.
     var wallKind by remember(request.url) { mutableStateOf(PageWall.NONE) }
+    var proxySite by remember { mutableStateOf(WebProxySettings.site) }
+    // Adult result links start in the proxy; other links go direct until the user turns it on.
+    var useProxy by remember(request.url) {
+        mutableStateOf(request.viaProxy && proxySite.isEnabled)
+    }
+    // A new WebView reloads the result when the proxy choice changes.
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    var showProxyDialog by remember { mutableStateOf(false) }
+    // The proxy that really handles this page; null when the page loads direct.
+    val activeProxy = proxySite.takeIf { useProxy && it.isEnabled }
 
     val defaultUa = remember(context) { WebSettings.getDefaultUserAgent(context) }
     val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
-    val reloadPage = {
+    fun resetLoadState() {
         isLoading = true
         pageVisible = false
         wallKind = PageWall.NONE
         httpErrorCode = 0
         hasNetworkError = false
-        webViewRef?.let { webView ->
-            val targetUa = if (isDesktopMode) desktopUa else defaultUa
-            webView.settings.userAgentString = targetUa
-            webView.settings.useWideViewPort = isDesktopMode
-            webView.settings.loadWithOverviewMode = isDesktopMode
-            webView.reload()
+    }
+
+    // Proxy pages come from a POST form, so load the target again instead of calling reload().
+    val loadInBrowser = { webView: WebView ->
+        val targetUa = if (isDesktopMode) desktopUa else defaultUa
+        webView.settings.userAgentString = targetUa
+        webView.settings.useWideViewPort = isDesktopMode
+        webView.settings.loadWithOverviewMode = isDesktopMode
+        if (activeProxy != null) {
+            webView.postUrl(
+                activeProxy.queryUrl,
+                activeProxy.postBody(request.url).toByteArray(Charsets.UTF_8)
+            )
+        } else {
+            webView.loadUrl(request.url)
         }
+    }
+
+    val reloadPage = {
+        currentUrl = request.url
+        resetLoadState()
+        webViewRef?.let { webView -> loadInBrowser(webView) }
+    }
+
+    val applyProxy: (WebProxySite) -> Unit = { site ->
+        showProxyDialog = false
+        WebProxySettings.set(site)
+        proxySite = site
+        useProxy = site.isEnabled
+        webViewGeneration += 1
+        currentUrl = request.url
+        resetLoadState()
     }
 
     val dismissAndHarvest = {
@@ -287,6 +328,9 @@ private fun InAppOsintBrowserDialog(
                             ) {
                                 Text(if (isDesktopMode) "Mob" else "Desk")
                             }
+                            TextButton(onClick = { showProxyDialog = true }) {
+                                Text(if (useProxy) "Proxy on" else "Proxy")
+                            }
                         }
                         Row(
                             modifier = Modifier
@@ -343,7 +387,11 @@ private fun InAppOsintBrowserDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = if (httpErrorCode != 0) "HTTP Error $httpErrorCode" else "Page load failed",
+                                        text = when {
+                                            httpErrorCode != 0 -> "HTTP Error $httpErrorCode"
+                                            activeProxy != null -> "Page load failed. Check the proxy site or turn it off."
+                                            else -> "Page load failed"
+                                        },
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                     Row {
@@ -388,6 +436,18 @@ private fun InAppOsintBrowserDialog(
                                 softWrap = true,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (!useProxy && AdultLinkPolicy.isAdultUrl(request.url)) {
+                                TextButton(
+                                    onClick = {
+                                        applyProxy(
+                                            if (proxySite.isEnabled) proxySite else WebProxySite.FOUR_EVERPROXY
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("Use proxy")
+                                }
+                            }
                             TextButton(
                                 onClick = {
                                     runCatchingCancellable {
@@ -410,111 +470,154 @@ private fun InAppOsintBrowserDialog(
                         // through as a black screen while the WebView paints its first frame.
                         .background(Color.White),
                 ) {
-                    AndroidView(
-                        // Hidden until the first frame is ready, so a tap is never needed to paint.
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .alpha(if (pageVisible) 1f else 0f),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                webViewRef = this
-                                setBackgroundColor(android.graphics.Color.WHITE)
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, true)
-                                settings.apply {
-                                    javaScriptEnabled = true
-                                    domStorageEnabled = true
-                                    databaseEnabled = true
-                                    setSupportZoom(true)
-                                    builtInZoomControls = true
-                                    displayZoomControls = false
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                    userAgentString = defaultUa
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        isLoading = true
-                                        pageVisible = false
-                                        wallKind = PageWall.NONE
+                    key(webViewGeneration) {
+                        AndroidView(
+                            // Hidden until the first frame is ready, so a tap is never needed to paint.
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (pageVisible) 1f else 0f),
+                            onRelease = { view ->
+                                if (webViewRef === view) webViewRef = null
+                                view.destroy()
+                            },
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    webViewRef = this
+                                    setBackgroundColor(android.graphics.Color.WHITE)
+                                    val cm = CookieManager.getInstance()
+                                    cm.setAcceptCookie(true)
+                                    cm.setAcceptThirdPartyCookies(this, true)
+                                    settings.apply {
+                                        javaScriptEnabled = true
+                                        domStorageEnabled = true
+                                        databaseEnabled = true
+                                        setSupportZoom(true)
+                                        builtInZoomControls = true
+                                        displayZoomControls = false
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                        userAgentString = defaultUa
                                     }
-
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        req: WebResourceRequest?
-                                    ): Boolean {
-                                        val target = req?.url?.toString() ?: return false
-                                        if (!target.startsWith("http://", ignoreCase = true) && !target.startsWith("https://", ignoreCase = true)) {
-                                            openNonWebLinkOrToast(ctx, target)
-                                            return true
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            resetLoadState()
                                         }
-                                        currentUrl = target
-                                        return false
-                                    }
 
-                                    override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                        isLoading = false
-                                        pageVisible = true
-                                        // Some devices hold the first frame until the view is
-                                        // invalidated, which is why a tap used to reveal the page.
-                                        view?.invalidate()
-                                        view?.postInvalidateOnAnimation()
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        isLoading = false
-                                        pageVisible = true
-                                        if (!url.isNullOrBlank()) currentUrl = url
-                                        CookieManager.getInstance().flush()
-                                        view?.postInvalidate()
-                                        if (view != null && url != null) {
-                                            NativeWebScraper.attachInteractiveHarvester(view, url)
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            req: WebResourceRequest?
+                                        ): Boolean {
+                                            val target = req?.url?.toString() ?: return false
+                                            if (!target.startsWith("http://", ignoreCase = true) && !target.startsWith("https://", ignoreCase = true)) {
+                                                openNonWebLinkOrToast(ctx, target)
+                                                return true
+                                            }
+                                            currentUrl = target
+                                            return false
                                         }
-                                        // Ask the page what it really shows, so a check or a missing
-                                        // profile is named instead of looking like a broken app.
-                                        view?.evaluateJavascript(
-                                            "(function() { return document.body ? (document.body.innerText || '').slice(0, 4000) : ''; })();"
-                                        ) { raw ->
-                                            val text = NativeWebScraper.decodeJsString(raw).orEmpty()
-                                            wallKind = PageWalls.detect(text)
-                                        }
-                                    }
 
-                                    override fun onReceivedHttpError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        errorResponse: WebResourceResponse?
-                                    ) {
-                                        if (request?.isForMainFrame == true) {
+                                        override fun onPageCommitVisible(view: WebView?, url: String?) {
                                             isLoading = false
                                             pageVisible = true
-                                            val code = errorResponse?.statusCode ?: 0
-                                            if (code >= 400) {
-                                                httpErrorCode = code
+                                            // Some devices hold the first frame until the view is
+                                            // invalidated, which is why a tap used to reveal the page.
+                                            view?.invalidate()
+                                            view?.postInvalidateOnAnimation()
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            isLoading = false
+                                            pageVisible = true
+                                            if (!url.isNullOrBlank()) currentUrl = url
+                                            CookieManager.getInstance().flush()
+                                            view?.postInvalidate()
+                                            if (view != null && url != null) {
+                                                NativeWebScraper.attachInteractiveHarvester(view, url)
+                                            }
+                                            // Ask the page what it really shows, so a check or a missing
+                                            // profile is named instead of looking like a broken app.
+                                            view?.evaluateJavascript(
+                                                "(function() { return document.body ? (document.body.innerText || '').slice(0, 4000) : ''; })();"
+                                            ) { raw ->
+                                                val text = NativeWebScraper.decodeJsString(raw).orEmpty()
+                                                wallKind = PageWalls.detect(text)
+                                            }
+                                        }
+
+                                        override fun onReceivedHttpError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            errorResponse: WebResourceResponse?
+                                        ) {
+                                            if (request?.isForMainFrame == true) {
+                                                isLoading = false
+                                                pageVisible = true
+                                                val code = errorResponse?.statusCode ?: 0
+                                                if (code >= 400) {
+                                                    httpErrorCode = code
+                                                }
+                                            }
+                                        }
+
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            error: WebResourceError?
+                                        ) {
+                                            if (request?.isForMainFrame == true) {
+                                                isLoading = false
+                                                pageVisible = true
+                                                hasNetworkError = true
                                             }
                                         }
                                     }
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        if (request?.isForMainFrame == true) {
-                                            isLoading = false
-                                            pageVisible = true
-                                            hasNetworkError = true
-                                        }
-                                    }
+                                    loadInBrowser(this)
+                                    post { invalidate() }
                                 }
-                                loadUrl(request.url)
-                                post { invalidate() }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showProxyDialog) {
+        var selectedSite by remember { mutableStateOf(proxySite) }
+        AlertDialog(
+            onDismissRequest = { showProxyDialog = false },
+            title = { Text("Proxy website") },
+            text = {
+                Column {
+                    Text(
+                        text = "Adult result links open through the selected proxy website. Apply reloads this page through it and uses the choice for future adult links. Free proxy websites can see the pages you open.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    WebProxySite.entries.forEach { site ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedSite = site }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = selectedSite == site,
+                                onClick = { selectedSite = site },
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(site.label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { applyProxy(selectedSite) }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showProxyDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

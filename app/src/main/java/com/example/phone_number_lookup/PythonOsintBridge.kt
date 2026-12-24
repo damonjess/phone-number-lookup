@@ -22,6 +22,18 @@ enum class PythonToolMode(val label: String) {
 
 object PythonOsintBridge {
 
+    /** Time cap for the embedded username tools in one scan, counted from scan start. */
+    const val USERNAME_PYTHON_TIMEOUT_MS = 30_000L
+
+    /** Time cap for the embedded Holehe email check in one scan, counted from scan start. */
+    const val HOLEHE_PYTHON_TIMEOUT_MS = 60_000L
+
+    /** Extra time budget after the username checks for the public profile APIs and the merge. */
+    const val USERNAME_TAIL_EXTRA_MS = 12_000L
+
+    /** Extra time budget after the email checks for the merge. */
+    const val HOLEHE_TAIL_EXTRA_MS = 6_000L
+
     fun ensureStarted(context: Context) {
         try {
             if (!Python.isStarted()) {
@@ -50,7 +62,7 @@ object PythonOsintBridge {
         val skipArg = skipHosts.joinToString(",")
 
         val payloads: List<String> = runCatchingCancellable {
-            kotlinx.coroutines.withTimeout(30_000L) {
+            kotlinx.coroutines.withTimeout(USERNAME_PYTHON_TIMEOUT_MS) {
                 when (mode) {
                     PythonToolMode.SHERLOCK_PY -> listOf(
                         module.callAttr("run_sherlock_python", username, effectiveLimit, skipArg).toString()
@@ -88,7 +100,7 @@ object PythonOsintBridge {
         runCatchingCancellable {
             // Holehe runs ~146 site checks (8-12 at a time); a 25 s cap cut off slow sites and
             // threw away the whole result. 60 s lets the sweep finish.
-            val root = kotlinx.coroutines.withTimeout(60_000L) {
+            val root = kotlinx.coroutines.withTimeout(HOLEHE_PYTHON_TIMEOUT_MS) {
                 JSONObject(module.callAttr("run_holehe_email", email, 12, skipArg).toString())
             }
             val hitsArr = root.optJSONArray("hits")
@@ -214,7 +226,7 @@ object PythonOsintBridge {
                         val rawUrl = h.optString("profileUrl", "")
                         val cleanUrl = OsintDatasets.cleanProfileUrl(site, rawUrl, username)
                         val category = h.optString("category", "general")
-                        if (OsintDatasets.isBlockedOrAdultSite(site, cleanUrl, category)) continue
+                        if (OsintDatasets.isBlockedOrDeadSite(site, cleanUrl)) continue
                         canonicalSiteKey(site).takeIf { it.isNotEmpty() }?.let(answeredSites::add)
                         canonicalUrlHostKey(cleanUrl).takeIf { it.isNotEmpty() }?.let(answeredSites::add)
                         SiteKey.of(cleanUrl).takeIf { it.isNotEmpty() }?.let(answeredKeys::add)
@@ -290,7 +302,7 @@ object PythonOsintBridge {
         val dedupedHits = verifiedHits
             .filterNot { it.verificationStatus == "Not found" }
             .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
-            .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
+            .sortedWith(ADULT_FIRST_HIT_ORDER)
 
         val resolvedSites = answeredSites +
             dedupedHits.map { canonicalSiteKey(it.site) } +
@@ -445,9 +457,9 @@ object PythonOsintBridge {
         upstream: UsernameScanOutcome
     ): UsernameScanOutcome {
         val confirmed = (native.confirmed + upstream.confirmed)
-            .filterNot { OsintDatasets.isBlockedOrAdultSite(it.site, it.profileUrl, it.category) }
+            .filterNot { OsintDatasets.isBlockedOrDeadSite(it.site, it.profileUrl) }
             .distinctBy { SiteKey.of(it.profileUrl).ifEmpty { it.site.lowercase() } }
-            .sortedWith(compareBy({ it.category.lowercase() }, { it.site.lowercase() }))
+            .sortedWith(ADULT_FIRST_HIT_ORDER)
         val allDiscarded = (native.discarded + upstream.discarded).distinct()
         val resolvedSites = native.answeredSites +
             upstream.answeredSites +

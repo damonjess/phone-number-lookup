@@ -14,6 +14,26 @@ object SitePriority {
 
     private val TOP_RANK: Map<String, Int> = TOP_SITES.withIndex().associate { (i, name) -> name to i }
 
+    /**
+     * Curated adult sites that answer reliably. They rank after the mainstream top sites so
+     * Quick, Standard and Full scans all include them, while the Quick scan keeps its main
+     * social and developer sites first.
+     */
+    internal val ADULT_PRIORITY = listOf(
+        "Pornhub (Pornstar)", "Pornhub (Model)", "XVideos", "XNXX", "xHamster",
+        "xHamster (Pornstar)", "Stripchat", "Fansly", "RedGIFs", "EPORNER", "TNAFlix",
+        "Pornpics", "WatchMeMore", "Arsmate", "InkBunny", "SlackHoles", "cowboys4angels",
+        "datezone", "zmarsa.com", "MUYZORRAS", "sukebei.nyaa.si", "Zbiornik", "Kaufmich",
+        "FabSwingers", "XPaja"
+    )
+    private const val ADULT_BASE_RANK = 60
+
+    internal fun adultPriority(name: String): Int? {
+        val n = normalise(name)
+        val index = ADULT_PRIORITY.indexOfFirst { normalise(it) == n }
+        return index.takeIf { it >= 0 }
+    }
+
     private val DEMOTED_MARKERS = listOf("archiv", "imginn", "wayback", "scraper", "mirror")
 
     private const val PREFIX_MIN_LENGTH = 6
@@ -46,7 +66,9 @@ object SitePriority {
         val c = category.lowercase()
         return when {
             "archiv" in c -> 30
-            "nsfw" in c || c.startsWith("xx") || "adult" in c -> 20
+            // Adult sites rank beside general social sites, so the larger upstream adult
+            // catalogue also appears in Standard scans instead of only at the end of Full.
+            "nsfw" in c || c.startsWith("xx") || "adult" in c -> 0
             "social" in c -> 0
             "video" in c || "stream" in c -> 1
             "gaming" in c || "game" in c -> 2
@@ -64,9 +86,31 @@ object SitePriority {
         if (tr != null) {
             return if (site.source == OsintDatasets.SRC_CURATED) tr - 100 else tr
         }
+        if (site.source == OsintDatasets.SRC_CURATED) {
+            adultPriority(site.name)?.let { return ADULT_BASE_RANK + it }
+        }
         return CATEGORY_BASE + categoryWeight(site.category)
     }
 
     fun prioritise(sites: List<SiteProbe>): List<SiteProbe> =
         sites.sortedWith(compareBy({ rank(it) }, { it.name.lowercase() }))
+
+    /**
+     * Sites for the extra spelling pass in [UsernameScanner.scanWithVariants]: the top sites
+     * plus every curated adult probe (names with spaces or hyphens often differ on adult sites,
+     * for example "mia-khalifa" on Pornhub and xHamster).
+     */
+    fun variantSites(sites: List<SiteProbe>, limit: Int): List<SiteProbe> {
+        val ordered = prioritise(sites)
+        val top = if (limit <= 0) emptyList() else ordered.take(limit)
+        val topNames = top.map { it.name.trim().lowercase() }.toSet()
+        val adult = sites
+            .filter {
+                it.source == OsintDatasets.SRC_CURATED &&
+                    adultPriority(it.name) != null &&
+                    it.name.trim().lowercase() !in topNames
+            }
+            .sortedBy { adultPriority(it.name) ?: Int.MAX_VALUE }
+        return top + adult
+    }
 }

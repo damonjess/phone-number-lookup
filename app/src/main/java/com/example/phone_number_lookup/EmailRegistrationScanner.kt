@@ -116,6 +116,8 @@ object EmailRegistrationScanner {
 
         val semaphore = Semaphore(concurrency)
         val counter = AtomicInteger(0)
+        // Control checks for found sites run after the main pass, so they count as work too.
+        val totalUnits = AtomicInteger(probes.size)
         val unreachable = AtomicInteger(0)
 
         val results = probes.map { probe ->
@@ -126,23 +128,29 @@ object EmailRegistrationScanner {
                     }
                 } ?: coolingDownResult(probe, clean)
                 if (result.verdict == ProbeVerdict.UNKNOWN) unreachable.incrementAndGet()
-                onProgress(counter.incrementAndGet(), probes.size)
+                onProgress(counter.incrementAndGet(), totalUnits.get())
                 result
             }
         }.awaitAll()
 
         val domain = clean.substringAfter('@')
         val found = results.filter { it.verdict == ProbeVerdict.FOUND }
+        if (found.isNotEmpty()) {
+            totalUnits.addAndGet(found.size)
+            onProgress(counter.get(), totalUnits.get())
+        }
         val (kept, dropped) = coroutineScope {
             val controlSemaphore = Semaphore(concurrency.coerceAtLeast(1))
             val controlResults = found.map { hit ->
                 async {
-                    controlSemaphore.withPermit {
+                    val control = controlSemaphore.withPermit {
                         val fakeEmail = HitVerifier.randomLocalPart() + "@" + domain
                         HostGate.runOrNull(HostGate.hostKey(hit.site.urlTemplate)) {
                             ResilientProbe.evaluate(hit.site, fakeEmail, timeoutMs = 12_000)
                         } ?: coolingDownResult(hit.site, fakeEmail)
                     }
+                    onProgress(counter.incrementAndGet(), totalUnits.get())
+                    control
                 }
             }.awaitAll()
 
