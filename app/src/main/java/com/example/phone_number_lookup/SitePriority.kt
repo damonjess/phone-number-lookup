@@ -21,7 +21,7 @@ object SitePriority {
      */
     internal val ADULT_PRIORITY = listOf(
         "Pornhub (Pornstar)", "Pornhub (Model)", "XVideos", "XNXX", "xHamster",
-        "xHamster (Pornstar)", "Stripchat", "Fansly", "RedGIFs", "EPORNER", "TNAFlix",
+        "xHamster (Pornstar)", "Stripchat", "Fansly", "Coomer (OnlyFans)", "RedGIFs", "EPORNER", "TNAFlix",
         "Pornpics", "WatchMeMore", "Arsmate", "InkBunny", "SlackHoles", "cowboys4angels",
         "datezone", "zmarsa.com", "MUYZORRAS", "sukebei.nyaa.si", "Zbiornik", "Kaufmich",
         "FabSwingers", "XPaja"

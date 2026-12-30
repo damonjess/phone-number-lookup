@@ -1054,24 +1054,37 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
         // 7. Handle-to-Username Correlation + Deep Profile Dossiers
         val handle = EmailRegistrationScanner.localPart(target) ?: return
+        val primaryHandle = UsernameVariants.fromHandle(handle).firstOrNull() ?: handle
         scans.start(token) { active ->
             _uiState.update { it.copy(isLiveScanning = true) }
             val outcome = try {
-                PythonOsintBridge.scanUsername(
-                    getApplication(), handle, mode, UsernameScanner.STANDARD_LIMIT
-                )
+                coroutineScope {
+                    // Curated adult probes (including Coomer) run with the Python scan so the
+                    // Email tab covers the same verified adult sites as the Username tab.
+                    val nativeDef = async(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            UsernameScanner.scanCuratedAdult(handle)
+                        }.getOrNull()
+                    }
+                    val upstream = PythonOsintBridge.scanUsername(
+                        getApplication(), primaryHandle, mode, UsernameScanner.STANDARD_LIMIT
+                    )
+                    nativeDef.await()?.let { native ->
+                        PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
+                    } ?: upstream
+                }
             } catch (e: Exception) {
                 if (scans.isCurrent(active)) {
                     _uiState.update {
                         it.copy(
-                            liveError = "Embedded Python username correlation failed: ${e.message ?: "unknown error"}",
+                            liveError = "Handle correlation failed: ${e.message ?: "unknown error"}",
                             isLiveScanning = false
                         )
                     }
                 }
                 return@start
             }
-            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(handle) }.getOrDefault(emptyList())
+            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(primaryHandle) }.getOrDefault(emptyList())
             val mergedHits = (outcome.confirmed + apiHits)
                 .map { hit -> hit.copy(profileUrl = OsintDatasets.cleanProfileUrl(hit.site, hit.profileUrl)) }
                 .distinctBy { it.profileUrl.lowercase().trimEnd('/') }

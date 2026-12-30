@@ -112,7 +112,7 @@ object UsernameScanner {
     private fun coolingDownResult(site: SiteProbe, name: String): ProbeResult = ProbeResult(
         site = site,
         verdict = ProbeVerdict.UNKNOWN,
-        profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+        profileUrl = OsintDatasets.profileUrlFor(site, name),
         statusCode = 429,
         evidence = "Rate-limited: this site is cooling down after a 429",
         failure = ProbeFailure.RATE_LIMITED
@@ -299,7 +299,7 @@ object UsernameScanner {
                 ProbeResult(
                     site = site,
                     verdict = ProbeVerdict.NOT_FOUND,
-                    profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+                    profileUrl = OsintDatasets.profileUrlFor(site, name),
                     statusCode = 200,
                     evidence = "Filtered out: invalid or dead site for ${site.name}"
                 )
@@ -307,7 +307,7 @@ object UsernameScanner {
         }
         val hostKey = HostGate.hostKey(site.urlTemplate)
         if (ScanFilterConfig.isManualOnlyHost(hostKey) || ScanFilterConfig.isManualOnlyHost(site.name)) {
-            val pUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name))
+            val pUrl = OsintDatasets.profileUrlFor(site, name)
             return ProbedSite(
                 ProbeResult(
                     site = site,
@@ -329,7 +329,7 @@ object UsernameScanner {
                 } ?: ProbeResult(
                     site = site,
                     verdict = ProbeVerdict.UNKNOWN,
-                    profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+                    profileUrl = OsintDatasets.profileUrlFor(site, name),
                     statusCode = -1,
                     evidence = "No answer before the probe deadline",
                     failure = ProbeFailure.NETWORK
@@ -462,6 +462,52 @@ object UsernameScanner {
             discarded = discarded.distinct(),
             namesChecked = names,
             issues = allIssues
+        )
+    }
+
+    /**
+     * Runs only the curated adult probes, including alternate spellings of [handle].
+     * The Email tab uses this so its handle correlation covers the curated adult sites
+     * without downloading and probing the full site database.
+     */
+    suspend fun scanCuratedAdult(
+        handle: String,
+        concurrency: Int = DEFAULT_CONCURRENCY,
+        onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
+    ): UsernameScanOutcome = withContext(Dispatchers.IO) {
+        val names = UsernameVariants.fromHandle(handle)
+        val sites = CuratedAdultChecks.PROBES
+        if (names.isEmpty() || sites.isEmpty()) {
+            return@withContext UsernameScanOutcome(0, emptyList())
+        }
+        val total = names.size * sites.size
+        val hits = ArrayList<UsernameHit>()
+        val issues = ArrayList<SiteIssue>()
+        val discarded = ArrayList<String>()
+        val answeredSites = HashSet<String>()
+        val answeredKeys = HashSet<String>()
+        var checked = 0
+        for (name in names) {
+            val scanned = scanSites(sites, name, concurrency)
+            checked += sites.size
+            onProgress(checked, total)
+            hits += scanned.hits
+            issues += scanned.issues
+            discarded += scanned.discarded
+            answeredSites += scanned.answeredSites
+            answeredKeys += scanned.answeredKeys
+        }
+        val allIssues = issues.distinctBy { it.site.lowercase() }
+        UsernameScanOutcome(
+            sitesChecked = sites.size,
+            confirmed = hits.sortedWith(ADULT_FIRST_HIT_ORDER),
+            datasetSizes = mapOf(OsintDatasets.SRC_CURATED to sites.size),
+            unreachable = allIssues.size,
+            discarded = discarded.distinct(),
+            namesChecked = names,
+            issues = allIssues,
+            answeredSites = answeredSites,
+            answeredKeys = answeredKeys
         )
     }
 

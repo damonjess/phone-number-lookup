@@ -21,6 +21,7 @@ object CuratedAdultChecks {
         xHamsterPornstar(),
         stripchat(),
         fansly(),
+        coomer(),
         redGifs(),
         eporner(),
         tnaflix(),
@@ -182,6 +183,27 @@ object CuratedAdultChecks {
         missingStrings = listOf("\"response\":[]", "\"response\": []"),
         missingUrls = emptyList(),
         knownAccount = "Mikomin"
+    )
+
+    private fun coomer() = SiteProbe(
+        name = "Coomer (OnlyFans)",
+        category = "nsfw",
+        source = SRC_CURATED,
+        method = "GET",
+        // Coomer serves one page for the whole SPA, so profile existence comes from its API.
+        // The API key is the lowercase onlyfans username. DDoS-Guard refuses JSON Accept, but
+        // lets requests through when they ask for text/css.
+        urlTemplate = "https://coomer.st/api/v1/onlyfans/user/{account}/profile",
+        accountMode = AccountMode.LOWERCASE,
+        profileTemplate = "https://coomer.st/onlyfans/user/{account}",
+        headers = mapOf("Accept" to "text/css"),
+        bodyTemplate = null,
+        foundCodes = setOf(200),
+        foundStrings = listOf("\"service\":\"onlyfans\""),
+        missingCodes = setOf(404),
+        missingStrings = listOf("Creator not found."),
+        missingUrls = emptyList(),
+        knownAccount = "amouranth"
     )
 
     private fun redGifs() = SiteProbe(

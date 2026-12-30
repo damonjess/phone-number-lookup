@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
-enum class AccountMode { RAW, HASH_MD5, HASH_SHA256, APPEND }
+enum class AccountMode { RAW, LOWERCASE, HASH_MD5, HASH_SHA256, APPEND }
 
 data class SiteProbe(
     val name: String,
@@ -753,7 +753,7 @@ object OsintDatasets {
     fun evaluate(probe: SiteProbe, account: String, timeoutMs: Int = 10_000): ProbeResult {
         val target = transformAccount(account, probe.accountMode)
         val url = preferHttpsForRemoteHost(probe.urlTemplate.replace("{account}", ScanHttp.encode(target)))
-        val profileUrl = cleanProfileUrl(probe.name, probe.profileTemplate.replace("{account}", account))
+        val profileUrl = profileUrlFor(probe, account)
 
         // Pre-check: filter out invalid site-specific username formats
         if (!isValidSiteUsername(probe.name, account)) {
@@ -997,8 +997,19 @@ object OsintDatasets {
 
     fun transformAccount(account: String, mode: AccountMode): String = when (mode) {
         AccountMode.RAW, AccountMode.APPEND -> account
+        AccountMode.LOWERCASE -> account.trim().lowercase()
         AccountMode.HASH_MD5 -> hash("MD5", account)
         AccountMode.HASH_SHA256 -> hash("SHA-256", account)
+    }
+
+    /** Human profile URL for [probe], matching the account form sent to the site. */
+    fun profileUrlFor(probe: SiteProbe, account: String): String {
+        val profileAccount = if (probe.accountMode == AccountMode.LOWERCASE) {
+            transformAccount(account, probe.accountMode)
+        } else {
+            account
+        }
+        return cleanProfileUrl(probe.name, probe.profileTemplate.replace("{account}", profileAccount))
     }
 
     private fun hash(algorithm: String, value: String): String {

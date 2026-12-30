@@ -77,7 +77,7 @@ object AdultLinkPolicy {
     private val KNOWN_ADULT_HOSTS = listOf(
         // Curated adult sites that the app scans.
         "pornhub.com", "xvideos.com", "xnxx.com", "xhamster.com", "stripchat.com",
-        "fansly.com", "redgifs.com", "eporner.com", "tnaflix.com", "pornpics.com",
+        "fansly.com", "coomer.st", "redgifs.com", "eporner.com", "tnaflix.com", "pornpics.com",
         "watchmemore.com", "arsmate.com", "inkbunny.net", "slackholes.com",
         "cowboys4angels.com", "datezone.com", "zmarsa.com", "muyzorras.com",
         "nyaa.si", "zbiornik.com", "kaufmich.com", "fabswingers.com", "xpaja.net",

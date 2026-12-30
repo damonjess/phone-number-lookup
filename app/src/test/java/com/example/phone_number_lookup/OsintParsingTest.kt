@@ -61,6 +61,10 @@ class OsintParsingTest {
                 ex.close()
             }
             server.createContext("/gone") { ex -> respond(ex, 200, "no such user") }
+            server.createContext("/lowercase") { ex ->
+                val account = ex.requestURI.path.removePrefix("/lowercase/").trim('/')
+                respond(ex, 200, "account=$account")
+            }
 
             server.executor = null
             server.start()
@@ -114,6 +118,31 @@ class OsintParsingTest {
     fun evaluate_reportsFoundForA200Response() {
         val result = OsintDatasets.evaluate(probe("/found"), "alice", timeoutMs = 5_000)
         assertEquals(ProbeVerdict.FOUND, result.verdict)
+    }
+
+    @Test
+    fun evaluate_lowercaseModeSendsAndLinksLowercaseAccount() {
+        val probe = SiteProbe(
+            name = "Coomer (OnlyFans)",
+            category = "nsfw",
+            source = "Verified",
+            method = "GET",
+            urlTemplate = "http://127.0.0.1:$port/lowercase/{account}",
+            accountMode = AccountMode.LOWERCASE,
+            profileTemplate = "https://coomer.st/onlyfans/user/{account}",
+            headers = emptyMap(),
+            bodyTemplate = null,
+            foundCodes = setOf(200),
+            foundStrings = listOf("account=amouranth"),
+            missingCodes = setOf(404),
+            missingStrings = emptyList(),
+            missingUrls = emptyList()
+        )
+
+        val result = OsintDatasets.evaluate(probe, "Amouranth", 5_000)
+
+        assertEquals(ProbeVerdict.FOUND, result.verdict)
+        assertEquals("https://coomer.st/onlyfans/user/amouranth", result.profileUrl)
     }
 
     @Test
@@ -509,6 +538,7 @@ class OsintParsingTest {
         assertFalse(OsintDatasets.isBlockedOrDeadSite("XVideos", "https://www.xvideos.com/profiles/nympho-nailer/feed/"))
         assertFalse(OsintDatasets.isBlockedOrDeadSite("XNXX", "https://www.xnxx.com/mobile/profile/lia-lin"))
         assertFalse(OsintDatasets.isBlockedOrDeadSite("Stripchat", "https://stripchat.com/api/front/users/checkUsername?username=DulcieRichard"))
+        assertFalse(OsintDatasets.isBlockedOrDeadSite("Coomer (OnlyFans)", "https://coomer.st/onlyfans/user/amouranth"))
     }
 
     @Test
@@ -554,6 +584,24 @@ class OsintParsingTest {
         assertEquals(
             ProbeVerdict.NOT_FOUND,
             classifyAdult(eporner, "zzqxjunk9917qx", 200, "{\"msg_body\":\"&#10004; Login name available\"}", eporner.urlTemplate).verdict
+        )
+
+        val coomer = CuratedAdultChecks.PROBES.first { it.name == "Coomer (OnlyFans)" }
+        assertEquals("text/css", coomer.headers["Accept"])
+        assertEquals(AccountMode.LOWERCASE, coomer.accountMode)
+        assertEquals(
+            ProbeVerdict.FOUND,
+            classifyAdult(
+                coomer,
+                "amouranth",
+                200,
+                "{\"id\":\"amouranth\",\"name\":\"amouranth\",\"service\":\"onlyfans\",\"post_count\":2992}",
+                coomer.urlTemplate
+            ).verdict
+        )
+        assertEquals(
+            ProbeVerdict.NOT_FOUND,
+            classifyAdult(coomer, "zzqxjunk9917qx", 404, "{\"error\":\"Creator not found.\"}", coomer.urlTemplate).verdict
         )
     }
 

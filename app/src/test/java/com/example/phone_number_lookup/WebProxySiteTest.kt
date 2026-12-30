@@ -48,6 +48,7 @@ class WebProxySiteTest {
         assertTrue(AdultLinkPolicy.isAdultUrl("https://www.eporner.com/profile/miakhalifa/"))
         assertTrue(AdultLinkPolicy.isAdultUrl("https://en.datezone.com/users/miakhalifa"))
         assertTrue(AdultLinkPolicy.isAdultUrl("https://WWW.PORNHUB.COM/pornstar/mia-khalifa"))
+        assertTrue(AdultLinkPolicy.isAdultUrl("https://coomer.st/onlyfans/user/amouranth"))
     }
 
     @Test
