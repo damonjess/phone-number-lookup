@@ -11,6 +11,8 @@ import com.example.phone_number_lookup.PdfSection
 import com.example.phone_number_lookup.PilotContext
 import com.example.phone_number_lookup.PilotInvestigationReport
 import com.example.phone_number_lookup.PilotTargetType
+import com.example.phone_number_lookup.SearchHistoryStore
+import com.example.phone_number_lookup.SearchKind
 import com.example.phone_number_lookup.runCatchingCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +70,7 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _uiState = MutableStateFlow(OsintPilotUiState())
     val uiState: StateFlow<OsintPilotUiState> = _uiState.asStateFlow()
+    private val searchHistory = SearchHistoryStore(application)
 
     private var investigationJob: Job? = null
     // Bumped on every launch, clear and restore, so a late update from a cancelled run is dropped.
@@ -100,6 +103,19 @@ class OsintPilotViewModel(application: Application) : AndroidViewModel(applicati
         investigationJob?.cancel()
         val token = ++runToken
         val targetType = _uiState.value.targetType
+
+        // Save phone, email and username targets in the History tab. Name-only searches are not saved.
+        val effectiveType = if (targetType == PilotTargetType.AUTO) {
+            OsintPilotEngine.detectTargetType(target)
+        } else {
+            targetType
+        }
+        when (effectiveType) {
+            PilotTargetType.PHONE -> searchHistory.record(SearchKind.PHONE, target)
+            PilotTargetType.EMAIL -> searchHistory.record(SearchKind.EMAIL, target)
+            PilotTargetType.USERNAME -> searchHistory.record(SearchKind.USERNAME, target)
+            else -> Unit
+        }
 
         val context = PilotContext(
             locationHint = _uiState.value.locationHint.trim().takeIf { it.isNotBlank() },

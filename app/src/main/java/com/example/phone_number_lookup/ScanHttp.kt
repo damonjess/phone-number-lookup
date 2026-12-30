@@ -239,6 +239,30 @@ object ScanHttp {
         }
     }
 
+    /** Keyed by request timeout; the stored base client detects a transport change. */
+    private val timeoutClients = ConcurrentHashMap<Int, Pair<OkHttpClient, OkHttpClient>>()
+
+    /**
+     * A client with the timeouts for [timeoutMs]. A full sweep makes tens of thousands of
+     * requests with only a few distinct timeout values, so each variant is built once
+     * instead of rebuilding an OkHttpClient on every request.
+     */
+    private fun clientFor(timeoutMs: Int): OkHttpClient {
+        val base = httpClient()
+        val cached = timeoutClients[timeoutMs]
+        if (cached != null && cached.first === base) return cached.second
+        // Cap TCP/TLS handshake timeout so dead IPs fail fast instead of stalling for full read timeout
+        val connectTimeoutMs = minOf(timeoutMs, 4_000).coerceAtLeast(1_000)
+        val readTimeoutMs = timeoutMs.coerceAtLeast(1_000)
+        val client = base.newBuilder()
+            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+        timeoutClients[timeoutMs] = base to client
+        return client
+    }
+
     fun init(context: Context) {
         CronetTransport.init(context.applicationContext)
         clearDeadHostCache()
@@ -330,14 +354,7 @@ object ScanHttp {
         val explicitUa = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
         val profile = resolveProfile(explicitUa)
 
-        // Cap TCP/TLS handshake timeout so dead IPs fail fast instead of stalling for full read timeout
-        val connectTimeoutMs = minOf(timeoutMs, 4_000).coerceAtLeast(1_000)
-        val readTimeoutMs = timeoutMs.coerceAtLeast(1_000)
-        val client = httpClient().newBuilder()
-            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .writeTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .build()
+        val client = clientFor(timeoutMs)
 
         for (hop in 0..MAX_REDIRECTS) {
             val targetUrl = try {

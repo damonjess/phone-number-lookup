@@ -738,9 +738,21 @@ object OsintDatasets {
     private fun String.resolveMarker(account: String, target: String): String =
         replace("{account}", account).replace("{username}", account).replace("{}", account).replace("{target}", target)
 
+    /**
+     * [ScanHttp] blocks plain HTTP to public hosts, but many community list entries still use
+     * `http://`. Try those sites over HTTPS instead of failing every check with
+     * CLEARTEXT_BLOCKED. Local and private hosts keep their scheme.
+     */
+    internal fun preferHttpsForRemoteHost(url: String): String {
+        if (!url.startsWith("http://", ignoreCase = true)) return url
+        val host = runCatchingCancellable { java.net.URI(url).host }.getOrNull().orEmpty()
+        if (host.isBlank() || BridgeSettings.isLocalOrPrivateHost(host)) return url
+        return "https://" + url.substring("http://".length)
+    }
+
     fun evaluate(probe: SiteProbe, account: String, timeoutMs: Int = 10_000): ProbeResult {
         val target = transformAccount(account, probe.accountMode)
-        val url = probe.urlTemplate.replace("{account}", ScanHttp.encode(target))
+        val url = preferHttpsForRemoteHost(probe.urlTemplate.replace("{account}", ScanHttp.encode(target)))
         val profileUrl = cleanProfileUrl(probe.name, probe.profileTemplate.replace("{account}", account))
 
         // Pre-check: filter out invalid site-specific username formats
@@ -788,11 +800,14 @@ object OsintDatasets {
         }
 
         val body = probe.bodyTemplate?.replace("{account}", target)
+        // Status-only probes never look at page text past the failure classifier's scan window,
+        // so a large page does not need to be downloaded in full for them.
+        val maxBodyChars = if (needsFullBody(probe)) ScanHttp.DEFAULT_MAX_BODY_CHARS else STATUS_ONLY_MAX_BODY_CHARS
 
         val response = if (probe.method.equals("POST", ignoreCase = true)) {
-            ScanHttp.post(url, body, timeoutMs = timeoutMs, headers = probe.headers)
+            ScanHttp.post(url, body, timeoutMs = timeoutMs, headers = probe.headers, maxBodyChars = maxBodyChars)
         } else {
-            ScanHttp.get(url, timeoutMs = timeoutMs, headers = probe.headers)
+            ScanHttp.get(url, timeoutMs = timeoutMs, headers = probe.headers, maxBodyChars = maxBodyChars)
         }
 
         if (response.isNetworkError) {
@@ -810,6 +825,13 @@ object OsintDatasets {
         return classifyProbeResponse(probe, account, target, url, profileUrl, response)
     }
 
+    /** Body text the failure classifier can read; nothing past this window is inspected. */
+    private const val STATUS_ONLY_MAX_BODY_CHARS = 60_000
+
+    /** True when a probe's verdict or false-positive check can depend on body text. */
+    private fun needsFullBody(probe: SiteProbe): Boolean =
+        probe.foundStrings.isNotEmpty() || probe.missingStrings.isNotEmpty() || pageTextSensitiveSite(probe.name)
+
     /** Classifies one returned response. Positive site markers can override a shared missing HTTP code. */
     internal fun classifyProbeResponse(
         probe: SiteProbe,
@@ -825,7 +847,8 @@ object OsintDatasets {
         val resolvedMissingStrings = probe.missingStrings.map { it.resolveMarker(account, target) }
         val resolvedMissingUrls = probe.missingUrls.map { it.resolveMarker(account, target) }
         val resolvedFoundStrings = probe.foundStrings.map { it.resolveMarker(account, target) }
-        val foundMarkerMatched = resolvedFoundStrings.any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
+        val matchedFoundStrings = resolvedFoundStrings.filter { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
+        val foundMarkerMatched = matchedFoundStrings.isNotEmpty()
         val missingMarkerMatched = resolvedMissingStrings.any { it.isNotEmpty() && text.contains(it, ignoreCase = true) }
         val resolvedMissingUrlMatched = resolvedMissingUrls.any { it.isNotEmpty() && finalUrl.contains(it, ignoreCase = true) }
 
@@ -834,7 +857,12 @@ object OsintDatasets {
         val stringMatches = resolvedFoundStrings.isEmpty() || foundMarkerMatched
         val found = codeMatches && stringMatches
 
-        if (foundMarkerMatched && missingMarkerMatched) {
+        // Platform boilerplate (for example Discourse's generator meta tag or Simple Machines'
+        // footer) appears on every page, including "user not found" pages. It cannot prove a
+        // profile exists, so a real missing marker wins over it. Only a specific positive marker
+        // that matches alongside a missing marker stays unresolved.
+        val conflictingFoundMarker = matchedFoundStrings.any { !isPlatformBoilerplateMarker(it) }
+        if (foundMarkerMatched && missingMarkerMatched && conflictingFoundMarker) {
             return ProbeResult(
                 probe, ProbeVerdict.UNKNOWN, profileUrl, response.code, finalUrl,
                 "Conflicting site-specific positive and negative markers",
@@ -859,7 +887,7 @@ object OsintDatasets {
         // answer (handled above). Otherwise a dead endpoint looks the same as a normal miss,
         // so fall through to UNKNOWN and report the check as failed.
 
-        val pageTitle = extractPageTitle(text)
+        val pageTitle = if (pageTextSensitiveSite(probe.name)) extractPageTitle(text) else null
         val isFalsePositive = response.isOk && isFalsePositiveProfilePage(probe.name, account, finalUrl, pageTitle, text)
         val isSoftNotFound = !found && response.isOk && isSoft404Response(
             requestUrl, finalUrl, account, target, text, resolvedFoundStrings, resolvedMissingStrings
@@ -884,6 +912,17 @@ object OsintDatasets {
             null
         }
         return ProbeResult(probe, verdict, profileUrl, response.code, finalUrl, evidence, failure)
+    }
+
+    /** Positive markers that platform "not found" pages also carry, so they cannot prove a profile. */
+    private val PLATFORM_BOILERPLATE_FOUND_MARKERS = listOf(
+        "<meta name=\"generator\"",
+        "simple machines",
+    )
+
+    private fun isPlatformBoilerplateMarker(marker: String): Boolean {
+        val m = marker.trim().lowercase()
+        return PLATFORM_BOILERPLATE_FOUND_MARKERS.any { m.startsWith(it) }
     }
 
     private val SOFT_404_MARKERS = listOf(

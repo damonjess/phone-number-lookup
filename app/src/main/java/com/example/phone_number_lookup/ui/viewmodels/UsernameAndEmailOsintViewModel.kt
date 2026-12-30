@@ -33,6 +33,8 @@ import com.example.phone_number_lookup.PythonOsintBridge
 import com.example.phone_number_lookup.PythonToolMode
 import com.example.phone_number_lookup.RegistrationHit
 import com.example.phone_number_lookup.ScrapedWebReport
+import com.example.phone_number_lookup.SearchHistoryStore
+import com.example.phone_number_lookup.SearchKind
 import com.example.phone_number_lookup.SiteIssue
 import com.example.phone_number_lookup.UnifiedEmailOsintReport
 import com.example.phone_number_lookup.UsernameHit
@@ -152,6 +154,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
     }
 
     private val scans = ScanCoordinator(viewModelScope)
+    private val searchHistory = SearchHistoryStore(application)
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -257,6 +260,21 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
         }
     }
 
+    /** Opens the matching sub-tab, fills the field and starts the search for a History entry. */
+    fun searchFromHistory(kind: SearchKind, value: String) {
+        val tabIndex = if (kind == SearchKind.EMAIL) 1 else 0
+        scans.cancelAll()
+        _uiState.update {
+            UsernameAndEmailOsintUiState(
+                subTabState = tabIndex,
+                targetInput = value,
+                scanDepth = it.scanDepth,
+                pythonToolMode = it.pythonToolMode
+            )
+        }
+        runScan()
+    }
+
     fun onPythonToolModeChanged(mode: PythonToolMode) {
         _uiState.update { it.copy(pythonToolMode = mode) }
     }
@@ -319,6 +337,12 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 )
             }
             return
+        }
+
+        // History records the search text only, never the results. Domains and passwords are not saved.
+        when (currentSubTab) {
+            0 -> searchHistory.record(SearchKind.USERNAME, target)
+            1 -> searchHistory.record(SearchKind.EMAIL, target)
         }
 
         _uiState.update {
@@ -384,8 +408,13 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
 
         scans.start(token) { active ->
             val limit = UsernameScanner.limitForDepth(depth)
-            val outcome = try {
+            val (outcome, apiHits) = try {
                 coroutineScope {
+                    // The official API checks do not depend on the site sweep. Start them now
+                    // so a slow API cannot add time after the sweep finishes.
+                    val apiDef = async(Dispatchers.IO) {
+                        runCatchingCancellable { PublicProfileApis.lookup(primaryHandle) }.getOrDefault(emptyList())
+                    }
                     val nativeLimit = if (limit <= 0) UsernameScanner.FULL_NATIVE_LIMIT else limit
                     // Host keys the native scan will probe; the Python tools skip their own
                     // entries on those hosts so one scan never probes the same site twice at once.
@@ -415,9 +444,10 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                         }.getOrNull()
                     }
                     val upstream = PythonOsintBridge.scanUsername(getApplication(), primaryHandle, mode, limit, nativeHosts)
-                    nativeDef.await()?.let { native ->
+                    val merged = nativeDef.await()?.let { native ->
                         PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
                     } ?: upstream
+                    merged to apiDef.await()
                 }
             } catch (e: Exception) {
                 if (scans.isCurrent(active)) {
@@ -432,7 +462,6 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 return@start
             }
 
-            val apiHits = runCatchingCancellable { PublicProfileApis.lookup(primaryHandle) }.getOrDefault(emptyList())
             val mergedHits = mergeProfileFacts(outcome.confirmed, apiHits)
 
             if (scans.isCurrent(active)) {

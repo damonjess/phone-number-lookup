@@ -28,11 +28,14 @@ object SitePriority {
     )
     private const val ADULT_BASE_RANK = 60
 
-    internal fun adultPriority(name: String): Int? {
-        val n = normalise(name)
-        val index = ADULT_PRIORITY.indexOfFirst { normalise(it) == n }
-        return index.takeIf { it >= 0 }
+    private val ADULT_RANK: Map<String, Int> = buildMap {
+        ADULT_PRIORITY.forEachIndexed { index, name ->
+            val key = normalise(name)
+            if (key !in this) put(key, index)
+        }
     }
+
+    internal fun adultPriority(name: String): Int? = ADULT_RANK[normalise(name)]
 
     private val DEMOTED_MARKERS = listOf("archiv", "imginn", "wayback", "scraper", "mirror")
 
@@ -92,8 +95,17 @@ object SitePriority {
         return CATEGORY_BASE + categoryWeight(site.category)
     }
 
-    fun prioritise(sites: List<SiteProbe>): List<SiteProbe> =
-        sites.sortedWith(compareBy({ rank(it) }, { it.name.lowercase() }))
+    private class RankedSite(val rank: Int, val name: String, val site: SiteProbe)
+
+    fun prioritise(sites: List<SiteProbe>): List<SiteProbe> {
+        if (sites.size <= 1) return sites
+        // Work out each site's rank once. Calling rank() from the comparator would repeat
+        // its top-site scan on every comparison (n log n times for a full sweep).
+        val ranked = ArrayList<RankedSite>(sites.size)
+        for (site in sites) ranked.add(RankedSite(rank(site), site.name.lowercase(), site))
+        ranked.sortWith(compareBy({ it.rank }, { it.name }))
+        return ranked.map { it.site }
+    }
 
     /**
      * Sites for the extra spelling pass in [UsernameScanner.scanWithVariants]: the top sites

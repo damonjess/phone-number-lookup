@@ -164,6 +164,87 @@ class OsintParsingTest {
     }
 
     @Test
+    fun platformBoilerplateDoesNotHideARealMissingMarker() {
+        // Discourse pages always carry the generator meta tag, and Simple Machines pages always
+        // carry the platform name. The "not found" page has both that boilerplate and the real
+        // missing marker, so it must count as NOT_FOUND, not as a conflict.
+        val probe = SiteProbe(
+            name = "DiscourseForum", category = "forum", source = "Consensus-OSINT", method = "GET",
+            urlTemplate = "https://forum.example/u/{account}/summary",
+            accountMode = AccountMode.RAW,
+            profileTemplate = "https://forum.example/u/{account}/summary",
+            headers = emptyMap(), bodyTemplate = null,
+            foundCodes = setOf(200),
+            foundStrings = listOf("<meta name=\"generator\" content=\"Discourse"),
+            missingCodes = setOf(404, 410),
+            missingStrings = listOf("Oops! That page doesn’t exist or is private.", "wrap not-found-container"),
+            missingUrls = emptyList()
+        )
+        val body = "<meta name=\"generator\" content=\"Discourse 3.2\">" +
+            "<div class=\"wrap not-found-container\">Oops! That page doesn’t exist or is private.</div>"
+        val url = "https://forum.example/u/damonjess/summary"
+        for (code in listOf(200, 404)) {
+            val result = OsintDatasets.classifyProbeResponse(
+                probe = probe, account = "damonjess", target = "damonjess",
+                requestUrl = url, profileUrl = url, response = HttpResponse(code, body, url)
+            )
+            assertEquals("HTTP $code", ProbeVerdict.NOT_FOUND, result.verdict)
+        }
+
+        // Simple Machines forums carry the platform name on their "user does not exist" page too.
+        val smf = probe.copy(
+            name = "SmfForum",
+            foundStrings = listOf("Simple Machines"),
+            missingStrings = listOf("The user whose profile you are trying to view does not exist.")
+        )
+        val smfBody = "<title>Simple Machines</title>The user whose profile you are trying to view does not exist."
+        val smfResult = OsintDatasets.classifyProbeResponse(
+            probe = smf, account = "damonjess", target = "damonjess",
+            requestUrl = url, profileUrl = url, response = HttpResponse(200, smfBody, url)
+        )
+        assertEquals(ProbeVerdict.NOT_FOUND, smfResult.verdict)
+    }
+
+    @Test
+    fun aSpecificPositiveMarkerStillConflictsWithAMissingMarker() {
+        val probe = SiteProbe(
+            name = "ConflictSite", category = "test", source = "test", method = "GET",
+            urlTemplate = "https://example.com/{account}",
+            accountMode = AccountMode.RAW,
+            profileTemplate = "https://example.com/{account}",
+            headers = emptyMap(), bodyTemplate = null,
+            foundCodes = setOf(200),
+            foundStrings = listOf("Profile of {account}"),
+            missingCodes = setOf(404, 410),
+            missingStrings = listOf("User not found"),
+            missingUrls = emptyList()
+        )
+        val url = "https://example.com/damonjess"
+        val result = OsintDatasets.classifyProbeResponse(
+            probe = probe, account = "damonjess", target = "damonjess",
+            requestUrl = url, profileUrl = url,
+            response = HttpResponse(200, "Profile of damonjess - User not found", url)
+        )
+        assertEquals(ProbeVerdict.UNKNOWN, result.verdict)
+    }
+
+    @Test
+    fun publicHttpProbesAreTriedOverHttps() {
+        assertEquals(
+            "https://example.com/user/damonjess",
+            OsintDatasets.preferHttpsForRemoteHost("http://example.com/user/damonjess")
+        )
+        assertEquals(
+            "https://example.com/user/damonjess",
+            OsintDatasets.preferHttpsForRemoteHost("https://example.com/user/damonjess")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/user/damonjess",
+            OsintDatasets.preferHttpsForRemoteHost("http://127.0.0.1:8080/user/damonjess")
+        )
+    }
+
+    @Test
     fun evaluate_postBodyIsSent() {
         val registered = probe(
             "/signup",

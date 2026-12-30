@@ -88,6 +88,7 @@ import com.example.phone_number_lookup.ui.components.SegmentedTabs
 import com.example.phone_number_lookup.ui.components.Space
 import com.example.phone_number_lookup.ui.components.Tone
 import com.example.phone_number_lookup.ui.screens.GitHubOsintScreen
+import com.example.phone_number_lookup.ui.screens.HistoryScreen
 import com.example.phone_number_lookup.ui.screens.OsintPilotScreen
 import com.example.phone_number_lookup.ui.screens.PhoneLookupScreen
 import com.example.phone_number_lookup.ui.screens.UsernameAndEmailOsintScreen
@@ -118,6 +119,8 @@ private data class AppTab(val label: String, val icon: ImageVector)
 @Composable
 fun NumberFinderApp(modifier: Modifier = Modifier) {
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    // A "Search again" tap on the History tab opens the matching tab and runs the search.
+    var pendingSearch by remember { mutableStateOf<HistorySearchRequest?>(null) }
     val browserReq by NativeWebScraper.browserRequest.collectAsState()
     val context = LocalContext.current
     // Android 17 blocks traffic to LAN addresses (the PC bridge) without this runtime permission.
@@ -159,6 +162,7 @@ fun NumberFinderApp(modifier: Modifier = Modifier) {
         AppTab("Phone", Icons.Filled.Phone),
         AppTab("Profiles", Icons.Filled.Person),
         AppTab("GitHub", Icons.Filled.Search),
+        AppTab("History", Icons.Filled.Search),
     )
 
     Scaffold(
@@ -185,9 +189,24 @@ fun NumberFinderApp(modifier: Modifier = Modifier) {
                 .widthIn(max = 600.dp)
             when (selectedTabIndex) {
                 0 -> OsintPilotScreen(modifier = contentModifier)
-                1 -> PhoneLookupScreen(modifier = contentModifier)
-                2 -> UsernameAndEmailOsintScreen(modifier = contentModifier)
-                else -> GitHubOsintScreen(modifier = contentModifier)
+                1 -> PhoneLookupScreen(
+                    modifier = contentModifier,
+                    historyRequest = pendingSearch?.takeIf { it.kind == SearchKind.PHONE },
+                    onHistoryRequestHandled = { pendingSearch = null },
+                )
+                2 -> UsernameAndEmailOsintScreen(
+                    modifier = contentModifier,
+                    historyRequest = pendingSearch?.takeIf { it.kind != SearchKind.PHONE },
+                    onHistoryRequestHandled = { pendingSearch = null },
+                )
+                3 -> GitHubOsintScreen(modifier = contentModifier)
+                else -> HistoryScreen(
+                    modifier = contentModifier,
+                    onSearchAgain = { kind, value ->
+                        pendingSearch = HistorySearchRequest(kind, value)
+                        selectedTabIndex = if (kind == SearchKind.PHONE) 1 else 2
+                    },
+                )
             }
         }
     }
@@ -675,6 +694,7 @@ private fun AppHeaderBar(
                 selectedIndex = selectedIndex,
                 onSelect = onSelect,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = Space.md),
+                fitOneLine = true,
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
         }

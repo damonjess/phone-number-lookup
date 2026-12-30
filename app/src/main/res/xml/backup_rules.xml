@@ -6,6 +6,7 @@
 <full-backup-content>
     <!-- Scan history, login tokens, cached profiles and local PC settings stay on the device only. -->
     <exclude domain="sharedpref" path="number_finder_history.xml"/>
+    <exclude domain="sharedpref" path="search_history.xml"/>
     <exclude domain="sharedpref" path="phoneinfoga_prefs.xml"/>
     <exclude domain="sharedpref" path="osint_runtime_auth.xml"/>
     <exclude domain="sharedpref" path="osint_gaia_index_v1.xml"/>

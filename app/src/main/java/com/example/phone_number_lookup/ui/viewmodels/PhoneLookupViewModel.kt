@@ -19,6 +19,8 @@ import com.example.phone_number_lookup.PhoneReputation
 import com.example.phone_number_lookup.ReputationReport
 import com.example.phone_number_lookup.RiskAssessor
 import com.example.phone_number_lookup.RiskVerdict
+import com.example.phone_number_lookup.SearchHistoryStore
+import com.example.phone_number_lookup.SearchKind
 import com.example.phone_number_lookup.SearchRepository
 import com.example.phone_number_lookup.SearchResultItem
 import com.example.phone_number_lookup.SourceHealth
@@ -72,6 +74,7 @@ data class PhoneLookupUiState(
 class PhoneLookupViewModel(application: Application) : AndroidViewModel(application) {
 
     private val historyStore = HistoryStore(application)
+    private val searchHistory = SearchHistoryStore(application)
 
     private val _uiState = MutableStateFlow(PhoneLookupUiState())
     val uiState: StateFlow<PhoneLookupUiState> = _uiState.asStateFlow()
@@ -128,6 +131,7 @@ class PhoneLookupViewModel(application: Application) : AndroidViewModel(applicat
         phoneInfogaJob?.cancel()
 
         val normalized = PhoneNumberUtils.normalize(input)
+        if (normalized.isNotBlank()) searchHistory.record(SearchKind.PHONE, normalized)
         val localFormat = if (normalized.startsWith("+44")) "0" + normalized.removePrefix("+44") else normalized
         val formats = PhoneNumberUtils.getFormattedFormats(normalized, localFormat)
 

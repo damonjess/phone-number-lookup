@@ -83,7 +83,7 @@ object UsernameScanner {
     fun datasetBreakdown(): Map<String, Int> =
         OsintDatasets.cachedUsernameBreakdown()
 
-    private class SiteScan(
+    internal class SiteScan(
         val hits: List<UsernameHit>,
         val discarded: List<String>,
         val issues: List<SiteIssue>,
@@ -91,9 +91,13 @@ object UsernameScanner {
         val answeredKeys: Set<String>
     )
 
-    /** Failures where a second request shaped like a same-site page visit sometimes gets through. */
+    /**
+     * Failures where a second request shaped like a same-site page visit sometimes gets through.
+     * Bot-check pages are not retried: [ResilientProbe] already reports them as blocked instead
+     * of working around them.
+     */
     private val HEADER_RETRY = setOf(
-        ProbeFailure.FORBIDDEN, ProbeFailure.CHALLENGE, ProbeFailure.RATE_LIMITED,
+        ProbeFailure.FORBIDDEN, ProbeFailure.RATE_LIMITED,
         ProbeFailure.SERVER_ERROR, ProbeFailure.HTTP_ERROR
     )
 
@@ -114,13 +118,6 @@ object UsernameScanner {
         failure = ProbeFailure.RATE_LIMITED
     )
 
-    private fun needsRecovery(r: ProbeResult, name: String): Boolean = when (r.failure) {
-        in HEADER_RETRY -> true
-        ProbeFailure.NETWORK -> r.evidence.contains("(TIMEOUT)")
-        ProbeFailure.INCONCLUSIVE -> hasKnownAccount(r.site, name)
-        else -> false
-    }
-
     /** Same probe, but sent the way a browser would when following a link within the site. */
     private fun sameOriginVariant(site: SiteProbe): SiteProbe {
         val origin = runCatchingCancellable {
@@ -136,40 +133,56 @@ object UsernameScanner {
     }
 
     /**
-     * One extra attempt for a site that gave no usable answer:
-     *  1. 403 / bot page / 429 / 5xx / odd 4xx: wait, then retry as a same-site navigation
-     *     (Referer + a different browser identity). Some sites only refuse cold, referer-less hits.
-     *  2. Timeouts: retry once with a much longer timeout for slow servers.
-     *  3. A page without the expected marker (or an odd 4xx): load the dataset's known-existing
+     * Gives an unanswered site one more, differently-shaped chance before it is reported:
+     *  1. 403 / 429 / 5xx / odd 4xx: wait out a short back-off (before taking a concurrency
+     *     slot), then retry as a same-site navigation (Referer + a different browser
+     *     identity). Some sites only refuse cold, referer-less hits.
+     *  2. A page without the expected marker (or an odd 4xx): load the dataset's known-existing
      *     account. If that one shows the marker, the probe works and this user's page genuinely
      *     isn't a profile, so it is NOT_FOUND with that evidence. If the known account also fails,
      *     the site definition is out of date and the site stays reported.
+     * Timeouts already got their one longer retry inside [ResilientProbe], and bot-check pages
+     * are reported as blocked rather than retried, so neither gets a further request here.
      * Nothing is ever marked "not found" without a real answer from the site.
      */
-    private suspend fun recover(first: ProbeResult, name: String): ProbeResult {
-        var current = first
+    private suspend fun recoverIfNeeded(
+        first: ProbeResult,
+        name: String,
+        semaphore: Semaphore
+    ): ProbeResult {
+        if (first.verdict != ProbeVerdict.UNKNOWN) return first
         val failure = first.failure
-        if (failure in HEADER_RETRY) {
-            val hostKey = HostGate.hostKey(first.site.urlTemplate)
+        val retrySameOrigin = failure in HEADER_RETRY
+        val checkKnownAccount = failure == ProbeFailure.INCONCLUSIVE && hasKnownAccount(first.site, name)
+        if (!retrySameOrigin && !checkKnownAccount) return first
+
+        if (retrySameOrigin) {
             val backoffKind = if (failure == ProbeFailure.RATE_LIMITED) ProbeFailure.RATE_LIMITED else ProbeFailure.SERVER_ERROR
             delay(ResilientProbe.backoffMs(backoffKind))
-            if (HostGate.cooldownLeftMs(hostKey) > 0L) return current
-            val retried = OsintDatasets.evaluate(sameOriginVariant(first.site), name, timeoutMs = 10_000)
-                .copy(site = first.site)
+        }
+        val hostKey = HostGate.hostKey(first.site.urlTemplate)
+        if (retrySameOrigin && HostGate.cooldownLeftMs(hostKey) > 0L) return first
+
+        var current = first
+        if (retrySameOrigin) {
+            val retried = HostGate.runOrNull(hostKey) {
+                semaphore.withPermit {
+                    OsintDatasets.evaluate(sameOriginVariant(first.site), name, timeoutMs = 10_000)
+                        .copy(site = first.site)
+                }
+            } ?: return first
             if (retried.verdict != ProbeVerdict.UNKNOWN) {
                 return retried.copy(evidence = retried.evidence + " • answered on same-site retry")
             }
-            current = retried
-        } else if (failure == ProbeFailure.NETWORK) {
-            val retried = OsintDatasets.evaluate(first.site, name, timeoutMs = 15_000)
-            if (retried.verdict != ProbeVerdict.UNKNOWN) return retried
             current = retried
         }
 
         if (current.failure in CONTROL_CHECK && hasKnownAccount(first.site, name)) {
             val known = first.site.knownAccount!!
-            val control = OsintDatasets.evaluate(first.site, known, timeoutMs = 10_000)
-            if (control.verdict == ProbeVerdict.FOUND) {
+            val control = HostGate.runOrNull(hostKey) {
+                semaphore.withPermit { OsintDatasets.evaluate(first.site, known, timeoutMs = 10_000) }
+            }
+            if (control?.verdict == ProbeVerdict.FOUND) {
                 return current.copy(
                     verdict = ProbeVerdict.NOT_FOUND,
                     failure = null,
@@ -181,93 +194,46 @@ object UsernameScanner {
         return current
     }
 
-    /** Probes [sites] for [name], then control-checks every hit. */
-    private suspend fun scanSites(
+    /** One site's final answer, plus its control probe when the first answer was a hit. */
+    private class ProbedSite(val result: ProbeResult, val control: ProbeResult? = null)
+
+    /**
+     * Probes [sites] for [name], then control-checks every hit. Each site's first check,
+     * recovery and control probe run inline so a slow site never holds up a whole extra
+     * phase, and the recovery back-off wait runs before a concurrency slot is taken.
+     */
+    internal suspend fun scanSites(
         sites: List<SiteProbe>,
         name: String,
         concurrency: Int,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): SiteScan = withContext(Dispatchers.IO) {
+        scanSitesOnIo(sites, name, concurrency, onProgress)
+    }
+
+    private suspend fun scanSitesOnIo(
+        sites: List<SiteProbe>,
+        name: String,
+        concurrency: Int,
+        onProgress: (done: Int, total: Int) -> Unit
     ): SiteScan = coroutineScope {
-        val semaphore = Semaphore(concurrency)
-        // Count every native check: the first pass, the recovery pass and the control
-        // checks. The total grows when a later phase adds work, so progress never claims
-        // the scan is done before this work is finished.
-        val totalUnits = AtomicInteger(sites.size)
+        val semaphore = Semaphore(concurrency.coerceAtLeast(1))
+        // One unit per site, covering its first check, recovery and control probe, so
+        // progress never reaches 100% while any site answer is still being settled.
+        val total = sites.size
         val doneUnits = AtomicInteger(0)
         fun reportProgress() {
-            onProgress(doneUnits.incrementAndGet(), totalUnits.get())
+            onProgress(doneUnits.incrementAndGet(), total)
         }
 
-        val firstPass = sites.map { site ->
+        val probed = sites.map { site ->
             async {
-                if (!isValidSiteUsername(site.name, name) ||
-                    OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate)
-                ) {
-                    reportProgress()
-                    return@async ProbeResult(
-                        site = site,
-                        verdict = ProbeVerdict.NOT_FOUND,
-                        profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
-                        statusCode = 200,
-                        evidence = "Filtered out: invalid or dead site for ${site.name}"
-                    )
-                }
-                val hostKey = HostGate.hostKey(site.urlTemplate)
-                if (ScanFilterConfig.isManualOnlyHost(hostKey) || ScanFilterConfig.isManualOnlyHost(site.name)) {
-                    reportProgress()
-                    val pUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name))
-                    return@async ProbeResult(
-                        site = site,
-                        verdict = ProbeVerdict.UNKNOWN,
-                        profileUrl = pUrl,
-                        statusCode = 403,
-                        evidence = "Manual check required for login-walled target",
-                        failure = ProbeFailure.CHALLENGE
-                    )
-                }
-                // Space out requests to the same website first, then take a concurrency slot.
-                // The deadline covers only the request itself, never the wait for a slot.
-                val result = HostGate.runOrNull(hostKey) {
-                    semaphore.withPermit {
-                        withTimeoutOrNull(PROBE_DEADLINE_MS) {
-                            ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
-                        } ?: ProbeResult(
-                            site = site,
-                            verdict = ProbeVerdict.UNKNOWN,
-                            profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
-                            statusCode = -1,
-                            evidence = "No answer before the probe deadline",
-                            failure = ProbeFailure.NETWORK
-                        )
-                    }
-                } ?: coolingDownResult(site, name)
+                val result = scanOneSite(site, name, semaphore)
                 reportProgress()
                 result
             }
         }.awaitAll()
-
-        // Second pass: give every unanswered site one more, differently-shaped chance before it
-        // is reported. See [recover] for what is (and is not) tried.
-        val recoveryCount = firstPass.count { it.verdict == ProbeVerdict.UNKNOWN && needsRecovery(it, name) }
-        if (recoveryCount > 0) {
-            totalUnits.addAndGet(recoveryCount)
-            onProgress(doneUnits.get(), totalUnits.get())
-        }
-        val results = firstPass.map { r ->
-            async {
-                if (r.verdict != ProbeVerdict.UNKNOWN || !needsRecovery(r, name)) {
-                    r
-                } else {
-                    val recovered = HostGate.runOrNull(HostGate.hostKey(r.site.urlTemplate)) {
-                        semaphore.withPermit {
-                            withTimeoutOrNull(PROBE_DEADLINE_MS) { recover(r, name) } ?: r
-                        }
-                    } ?: r
-                    reportProgress()
-                    recovered
-                }
-            }
-        }.awaitAll()
+        val results = probed.map { it.result }
 
         // A domain that no longer resolves cannot host a profile. Only trust that when other
         // sites did answer, so a phone that is simply offline still sees its failures.
@@ -297,29 +263,13 @@ object UsernameScanner {
                     SiteKey.of(iss.profileUrl).let { k -> k.isNotEmpty() && k in answeredKeys }
             }
 
-        val found = results.filter { it.verdict == ProbeVerdict.FOUND }
-        if (found.isNotEmpty()) {
-            totalUnits.addAndGet(found.size)
-            onProgress(doneUnits.get(), totalUnits.get())
-        }
-        val controlResults = coroutineScope {
-            val controlSemaphore = Semaphore(concurrency.coerceAtLeast(1))
-            found.map { hit ->
-                async {
-                    val control = controlSemaphore.withPermit {
-                        HostGate.runOrNull(HostGate.hostKey(hit.site.urlTemplate)) {
-                            OsintDatasets.evaluate(hit.site, HitVerifier.randomUsername(), timeoutMs = 6_000)
-                        } ?: coolingDownResult(hit.site, name)
-                    }
-                    reportProgress()
-                    control
-                }
-            }.awaitAll()
-        }
         val kept = ArrayList<UsernameHit>()
         val dropped = ArrayList<String>()
-        found.forEachIndexed { index, hit ->
-            when (HitVerifier.controlOutcome(controlResults[index].verdict)) {
+        probed.forEach { site ->
+            val hit = site.result
+            if (hit.verdict != ProbeVerdict.FOUND) return@forEach
+            val control = site.control ?: coolingDownResult(hit.site, name)
+            when (HitVerifier.controlOutcome(control.verdict)) {
                 HitVerifier.ControlOutcome.DISCARDED -> dropped += hit.site.name
                 HitVerifier.ControlOutcome.PASSED -> kept += toHit(hit, name)
                 // A control that could not answer must not turn a hit into a confirmed match.
@@ -336,6 +286,73 @@ object UsernameScanner {
         )
     }
 
+    /** First probe, optional recovery, and (for a hit) its control probe for one site. */
+    private suspend fun scanOneSite(
+        site: SiteProbe,
+        name: String,
+        semaphore: Semaphore
+    ): ProbedSite {
+        if (!isValidSiteUsername(site.name, name) ||
+            OsintDatasets.isDeadOrBlockedSite(site.name, site.urlTemplate, site.profileTemplate)
+        ) {
+            return ProbedSite(
+                ProbeResult(
+                    site = site,
+                    verdict = ProbeVerdict.NOT_FOUND,
+                    profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+                    statusCode = 200,
+                    evidence = "Filtered out: invalid or dead site for ${site.name}"
+                )
+            )
+        }
+        val hostKey = HostGate.hostKey(site.urlTemplate)
+        if (ScanFilterConfig.isManualOnlyHost(hostKey) || ScanFilterConfig.isManualOnlyHost(site.name)) {
+            val pUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name))
+            return ProbedSite(
+                ProbeResult(
+                    site = site,
+                    verdict = ProbeVerdict.UNKNOWN,
+                    profileUrl = pUrl,
+                    statusCode = 403,
+                    evidence = "Manual check required for login-walled target",
+                    failure = ProbeFailure.CHALLENGE
+                )
+            )
+        }
+
+        // Space out requests to the same website first, then take a concurrency slot.
+        // The deadline covers only the request itself, never the wait for a slot.
+        var result = HostGate.runOrNull(hostKey) {
+            semaphore.withPermit {
+                withTimeoutOrNull(PROBE_DEADLINE_MS) {
+                    ResilientProbe.evaluate(site, name, timeoutMs = 6_000)
+                } ?: ProbeResult(
+                    site = site,
+                    verdict = ProbeVerdict.UNKNOWN,
+                    profileUrl = OsintDatasets.cleanProfileUrl(site.name, site.profileTemplate.replace("{account}", name)),
+                    statusCode = -1,
+                    evidence = "No answer before the probe deadline",
+                    failure = ProbeFailure.NETWORK
+                )
+            }
+        } ?: coolingDownResult(site, name)
+
+        // Give an unanswered site one more, differently-shaped chance before it is reported.
+        // See [recoverIfNeeded] for what is (and is not) tried.
+        result = recoverIfNeeded(result, name, semaphore)
+
+        val control = if (result.verdict == ProbeVerdict.FOUND) {
+            HostGate.runOrNull(hostKey) {
+                semaphore.withPermit {
+                    OsintDatasets.evaluate(site, HitVerifier.randomUsername(), timeoutMs = 6_000)
+                }
+            } ?: coolingDownResult(site, name)
+        } else {
+            null
+        }
+        return ProbedSite(result, control)
+    }
+
     /**
      * Scans up to [limit] sites for [username]. Requests run [concurrency] at a time so
      * we stay polite to the target sites, and [onProgress] reports `checked/total` so the
@@ -344,7 +361,7 @@ object UsernameScanner {
     suspend fun scan(
         username: String,
         limit: Int = DEFAULT_LIMIT,
-        concurrency: Int = 16,
+        concurrency: Int = DEFAULT_CONCURRENCY,
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): UsernameScanOutcome = withContext(Dispatchers.IO) {
         val clean = username.trim().removePrefix("@")
@@ -379,33 +396,9 @@ object UsernameScanner {
     suspend fun probedHostKeys(limit: Int): Set<String> = withContext(Dispatchers.IO) {
         val all = OsintDatasets.loadUsernameDatabases()
         if (all.isEmpty()) return@withContext emptySet()
-        val ordered = SitePriority.prioritise(all)
-        val sites = if (limit <= 0) ordered else ordered.take(limit)
+        // A full sweep covers every site, so sorting first would only waste time.
+        val sites = if (limit <= 0) all else SitePriority.prioritise(all).take(limit)
         sites.map { HostGate.canonicalKey(it.urlTemplate) }.toSet()
-    }
-
-    /**
-     * Re-checks only the sites that failed for a temporary reason, more gently (2 at a time).
-     * Bot-check pages and "no clear answer" sites are skipped because trying again gives the same result.
-     */
-    suspend fun retry(
-        username: String,
-        issues: List<SiteIssue>,
-        concurrency: Int = 2
-    ): UsernameScanOutcome = withContext(Dispatchers.IO) {
-        val names = issues.filter { it.retryable }.map { it.site.lowercase() }.toSet()
-        if (names.isEmpty()) return@withContext UsernameScanOutcome(0, emptyList())
-
-        val probes = OsintDatasets.loadUsernameDatabases().filter { it.name.lowercase() in names }
-        val scanned = scanSites(probes, username, concurrency)
-        UsernameScanOutcome(
-            sitesChecked = probes.size,
-            confirmed = scanned.hits.sortedWith(ADULT_FIRST_HIT_ORDER),
-            unreachable = scanned.issues.size,
-            discarded = scanned.discarded,
-            namesChecked = listOf(username),
-            issues = scanned.issues
-        )
     }
 
     /**
@@ -416,7 +409,7 @@ object UsernameScanner {
         handle: String,
         limit: Int = DEFAULT_LIMIT,
         variantSiteLimit: Int = VARIANT_SITE_LIMIT,
-        concurrency: Int = 16,
+        concurrency: Int = DEFAULT_CONCURRENCY,
         onProgress: (checked: Int, total: Int) -> Unit = { _, _ -> }
     ): UsernameScanOutcome = withContext(Dispatchers.IO) {
         val names = UsernameVariants.fromHandle(handle)
@@ -522,55 +515,55 @@ object UsernameScanner {
         ProbeVerdict.UNKNOWN -> "Unavailable / uncertain"
     }
 
+    /**
+     * Retries the sites that failed for a temporary reason. Uses the same parallel pipeline as
+     * the first pass (with control checks and recovery) instead of walking the list one site at
+     * a time, which used to take tens of minutes for a large full sweep.
+     */
     suspend fun retry(username: String, issues: List<SiteIssue>): UsernameRetryOutcome = withContext(Dispatchers.IO) {
+        retryWith(OsintDatasets.loadUsernameDatabases(), username, issues)
+    }
+
+    /** The retry pipeline without the database load, so tests can drive it with local probes. */
+    internal suspend fun retryWith(
+        allProbes: List<SiteProbe>,
+        username: String,
+        issues: List<SiteIssue>,
+        concurrency: Int = RETRY_CONCURRENCY
+    ): UsernameRetryOutcome {
         val retryable = issues.filter { it.retryable }
-        if (retryable.isEmpty()) return@withContext UsernameRetryOutcome()
+        if (retryable.isEmpty()) return UsernameRetryOutcome()
 
-        val hits = mutableListOf<UsernameHit>()
-        val newIssues = mutableListOf<SiteIssue>()
-        val discarded = mutableListOf<String>()
+        val names = retryable.map { it.site.lowercase() }.toSet()
+        val probes = allProbes.filter { it.name.lowercase() in names }
+        val foundNames = probes.map { it.name.lowercase() }.toSet()
+        // Keep the original issue when its probe definition is no longer in the database.
+        val unknownSites = retryable.filter { it.site.lowercase() !in foundNames }
+        val scanned = if (probes.isEmpty()) null else scanSites(probes, username, concurrency)
 
-        for (issue in retryable) {
-            val probe = OsintDatasets.findUsernameProbe(issue.site, issue.profileUrl, username)
-            if (probe == null) {
-                newIssues += issue
-                continue
-            }
-            if (!isValidSiteUsername(probe.name, username) ||
-                OsintDatasets.isDeadOrBlockedSite(probe.name, probe.urlTemplate, probe.profileTemplate)
-            ) {
-                continue
-            }
-            val result = OsintDatasets.evaluate(probe, username, timeoutMs = 12_000)
-            when (result.verdict) {
-                ProbeVerdict.FOUND -> {
-                    val controlVerdict = OsintDatasets.evaluate(probe, HitVerifier.randomUsername(), timeoutMs = 10_000).verdict
-                    when (HitVerifier.controlOutcome(controlVerdict)) {
-                        HitVerifier.ControlOutcome.DISCARDED -> discarded += result.site.name
-                        HitVerifier.ControlOutcome.PASSED -> hits += toHit(result, username)
-                        HitVerifier.ControlOutcome.INCONCLUSIVE -> hits += toHit(result, username, controlInconclusive = true)
-                    }
-                }
-                ProbeVerdict.UNKNOWN -> {
-                    newIssues += issue.copy(
-                        reason = result.failure ?: ProbeFailure.NETWORK,
-                        detail = "Retry failed (${result.evidence})"
-                    )
-                }
-                ProbeVerdict.NOT_FOUND -> {
-                    // Site answered; not found
-                }
-            }
-        }
-        UsernameRetryOutcome(confirmed = hits, issues = newIssues, discarded = discarded)
+        return UsernameRetryOutcome(
+            confirmed = scanned?.hits?.sortedWith(ADULT_FIRST_HIT_ORDER).orEmpty(),
+            issues = unknownSites + scanned?.issues.orEmpty(),
+            discarded = scanned?.discarded.orEmpty()
+        )
     }
 
     /** Total probes available across every merged database (0 until first load). */
     fun availableSiteCount(): Int = OsintDatasets.cachedUsernameCount()
 
     /** Sites scanned by each depth button. The labels in the UI are built from these. */
-    /** Hard cap for one site check, including its retry. */
+    /** Deadline for one site check including its retry, where the check can be interrupted. */
     private const val PROBE_DEADLINE_MS = 25_000L
+
+    /**
+     * Requests in flight across different sites. A full sweep covers well over ten thousand
+     * sites, and each host is still limited to one request at a time by [HostGate], so this
+     * only controls how many different websites are checked in parallel.
+     */
+    const val DEFAULT_CONCURRENCY = 48
+
+    /** Requests in flight while retrying temporary failures. */
+    const val RETRY_CONCURRENCY = 16
 
     const val QUICK_LIMIT = 150
     const val DEFAULT_LIMIT = 300

@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,7 @@ import com.example.phone_number_lookup.IdentityClusters
 import com.example.phone_number_lookup.OsintDatasets
 import com.example.phone_number_lookup.IdentityEnrichment
 import com.example.phone_number_lookup.IdentityEnrichmentReport
+import com.example.phone_number_lookup.HistorySearchRequest
 import com.example.phone_number_lookup.OsintPdfExporter
 import com.example.phone_number_lookup.OsintTools
 import com.example.phone_number_lookup.PdfSection
@@ -110,13 +112,20 @@ import kotlinx.coroutines.launch
 fun UsernameAndEmailOsintScreen(
     viewModel: UsernameAndEmailOsintViewModel = viewModel(),
     modifier: Modifier = Modifier,
+    historyRequest: HistorySearchRequest? = null,
+    onHistoryRequestHandled: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0]
     val evidenceDateFormatter = remember(locale) { SimpleDateFormat("yyyy-MM-dd HH:mm", locale) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    LaunchedEffect(Unit) {
         com.example.phone_number_lookup.NativeWebScraper.init(context)
+    }
+    LaunchedEffect(historyRequest) {
+        val request = historyRequest ?: return@LaunchedEffect
+        viewModel.searchFromHistory(request.kind, request.value)
+        onHistoryRequestHandled()
     }
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
@@ -432,7 +441,7 @@ fun UsernameAndEmailOsintScreen(
                     OsintToolSectionCard(
                         toolTitle = "Live Username Scan ($target)",
                         subtitle = if (uiState.liveSitesChecked > 0)
-                            "Checked ${uiState.liveSitesChecked} sites across WhatsMyName, Sherlock and Tookie"
+                            "Checked ${uiState.liveSitesChecked} sites across the merged public site databases"
                         else "Real HTTP checks across the merged site databases",
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer
                     ) {

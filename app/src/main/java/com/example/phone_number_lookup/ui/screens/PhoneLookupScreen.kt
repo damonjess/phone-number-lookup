@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.phone_number_lookup.HealthState
 import com.example.phone_number_lookup.HistoryEntry
+import com.example.phone_number_lookup.HistorySearchRequest
 import com.example.phone_number_lookup.OsintPdfExporter
 import com.example.phone_number_lookup.OsintTools
 import com.example.phone_number_lookup.PdfSection
@@ -180,11 +182,19 @@ private fun formatsPrefixFallback(normalized: String): String =
 fun PhoneLookupScreen(
     viewModel: PhoneLookupViewModel = viewModel(),
     modifier: Modifier = Modifier,
+    historyRequest: HistorySearchRequest? = null,
+    onHistoryRequestHandled: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var note by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(historyRequest) {
+        val request = historyRequest ?: return@LaunchedEffect
+        viewModel.rescanHistoryEntry(request.value)
+        onHistoryRequestHandled()
+    }
 
     Column(
         modifier = modifier

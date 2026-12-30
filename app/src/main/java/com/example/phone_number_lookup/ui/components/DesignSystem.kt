@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -509,13 +510,18 @@ fun AppButton(
     }
 }
 
-/** Segmented control for mode switches (Username / Email / Domain, scan depth). */
+/**
+ * Segmented control for mode switches (Username / Email / Domain, scan depth).
+ * [fitOneLine] keeps every label on one line: tighter spacing, and the text shrinks a
+ * little when the row is full (for example the five main tabs on a narrow phone).
+ */
 @Composable
 fun SegmentedTabs(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    fitOneLine: Boolean = false,
 ) {
     Row(
         modifier = modifier
@@ -536,14 +542,24 @@ fun SegmentedTabs(
                 modifier = Modifier.weight(1f),
             ) {
                 Box(
-                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                    modifier = Modifier.padding(vertical = 9.dp, horizontal = if (fitOneLine) 2.dp else 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label.uppercase(),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = if (fitOneLine) {
+                            MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.2.sp)
+                        } else {
+                            MaterialTheme.typography.labelMedium
+                        },
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        softWrap = true,
+                        softWrap = !fitOneLine,
+                        maxLines = if (fitOneLine) 1 else Int.MAX_VALUE,
+                        autoSize = if (fitOneLine) {
+                            TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = 11.sp, stepSize = 0.5.sp)
+                        } else {
+                            null
+                        },
                         textAlign = TextAlign.Center,
                     )
                 }

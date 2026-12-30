@@ -19,6 +19,15 @@ fun isValidSiteUsername(siteName: String, username: String): Boolean {
 }
 
 /**
+ * True for sites whose false-positive check reads the page title or body text. Keep this in
+ * sync with the title/body branches in [isFalsePositiveProfilePage].
+ */
+internal fun pageTextSensitiveSite(siteName: String): Boolean {
+    val lower = siteName.lowercase()
+    return "flightradar" in lower || "strava" in lower || "calendly" in lower || "calendy" in lower
+}
+
+/**
  * Post-check for homepage redirects, soft-404 pages, login walls, and mismatched profiles.
  */
 fun isFalsePositiveProfilePage(
