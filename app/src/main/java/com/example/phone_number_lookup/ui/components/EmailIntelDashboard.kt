@@ -77,6 +77,7 @@ import com.example.phone_number_lookup.EmailAttributionReport
 import com.example.phone_number_lookup.EnrichedProfileCard
 import com.example.phone_number_lookup.GoogleAccountMetadata
 import com.example.phone_number_lookup.NativeWebScraper
+import com.example.phone_number_lookup.openInGoogleMaps
 import com.example.phone_number_lookup.openNonWebLinkOrToast
 import com.example.phone_number_lookup.RegistrationHit
 import com.example.phone_number_lookup.TimelineEvent
@@ -1560,8 +1561,10 @@ private fun IntelBaseGoogleFullCard(
     onOpenLocation: (String) -> Unit,
     onManualGoogleResolved: (GoogleAccountMetadata) -> Unit = {}
 ) {
-    val profileUrl = google.profileUrl
-        ?: google.gaiaId?.let { "https://www.google.com/maps/contrib/$it" }
+    val context = LocalContext.current
+    val gaiaId = google.gaiaId?.takeIf { it.isNotBlank() }
+    val mapsContributorUrl = gaiaId?.let { "https://www.google.com/maps/contrib/$it" }
+    val profileUrl = google.profileUrl ?: mapsContributorUrl
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -2020,15 +2023,22 @@ private fun IntelBaseGoogleFullCard(
             }
 
             IntelBaseLookupRow(
-                label = if (google.gaiaId != null) {
-                    "Open Live Google Maps Contributor Profile (${google.gaiaId})"
+                label = if (gaiaId != null) {
+                    "Open Live Google Maps Contributor Profile ($gaiaId)"
                 } else {
                     "Search Live Google / Maps Profile for $targetEmail"
                 },
                 url = profileUrl ?: "https://intelbase.is/?q=${Uri.encode(targetEmail)}",
                 title = "Google Contributor (${google.fullName ?: targetEmail})",
                 targetEmail = targetEmail,
-                onResolved = onManualGoogleResolved
+                onResolved = onManualGoogleResolved,
+                onOpen = mapsContributorUrl?.let { targetUrl ->
+                    {
+                        if (!openInGoogleMaps(context, targetUrl)) {
+                            onOpenUrl(targetUrl)
+                        }
+                    }
+                }
             )
         }
     }
@@ -2227,7 +2237,8 @@ private fun IntelBaseLookupRow(
     url: String,
     title: String,
     targetEmail: String = "",
-    onResolved: (GoogleAccountMetadata) -> Unit = {}
+    onResolved: (GoogleAccountMetadata) -> Unit = {},
+    onOpen: (() -> Unit)? = null
 ) {
     var showConfigDialog by remember { mutableStateOf(false) }
     var gaiaOrUrlInput by remember { mutableStateOf("") }
@@ -2319,7 +2330,7 @@ private fun IntelBaseLookupRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { showConfigDialog = true },
+            .clickable { if (onOpen != null) onOpen() else showConfigDialog = true },
         shape = RoundedCornerShape(12.dp),
         color = IbInnerRowBg,
         border = BorderStroke(1.dp, IbInnerRowBorder)

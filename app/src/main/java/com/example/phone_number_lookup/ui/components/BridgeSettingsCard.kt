@@ -82,7 +82,7 @@ fun BridgeSettingsCard(modifier: Modifier = Modifier) {
     Column(modifier = modifier.fillMaxWidth()) {
         SectionCard(
             title = "PC BRIDGE (OPTIONAL)",
-            subtitle = "Runs on your own PC for Telegram, Truecaller, HLR and the AI summary",
+            subtitle = "Runs on your own PC for extra email and username checks, Telegram, Truecaller, HLR and the AI summary",
             tone = Tone.NEUTRAL,
         ) {
             Text(

@@ -1545,6 +1545,10 @@ object OsintDatasets {
                 "https://sketchfab.com/$cleanUser"
             }
 
+            "discords.com/api-v2/bio/details/" in lower -> {
+                val user = trimmed.substringAfter("/bio/details/").substringBefore('?').substringBefore('/').ifBlank { handle }
+                if (user.isNotBlank()) "https://discords.com/bio/p/$user" else "https://discord.bio/"
+            }
             "tryhackme.com/api/v2/public-profile" in lower ->
                 "https://tryhackme.com/p/${trimmed.substringAfter("username=").substringBefore('&')}"
             "crates.io/api/v1/users/" in lower ->

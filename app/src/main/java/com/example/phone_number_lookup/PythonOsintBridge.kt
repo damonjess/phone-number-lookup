@@ -201,6 +201,22 @@ object PythonOsintBridge {
         return canonicalSiteKey(host)
     }
 
+    /** Maps an upstream tool issue code to the app's probe-failure reason. */
+    internal fun upstreamIssue(site: String, profileUrl: String, code: Int, detail: String): SiteIssue {
+        val reason = when (code) {
+            0 -> ProbeFailure.NETWORK
+            401, 403 -> ProbeFailure.FORBIDDEN
+            429 -> ProbeFailure.RATE_LIMITED
+            in 500..599 -> ProbeFailure.SERVER_ERROR
+            else -> ProbeFailure.HTTP_ERROR
+        }
+        return SiteIssue(site = site, profileUrl = profileUrl, reason = reason, detail = detail)
+    }
+
+    /** Merges a PC bridge username reply; it has the same JSON shape as the embedded tools. */
+    suspend fun mergeBridgeUsernamePayload(username: String, payload: String): UsernameScanOutcome? =
+        runCatchingCancellable { mergeUsernamePayloads(username, listOf(payload)) }.getOrNull()
+
     private suspend fun mergeUsernamePayloads(username: String, payloads: List<String>): UsernameScanOutcome {
         var totalChecked = 0
         val hits = ArrayList<UsernameHit>()
@@ -278,17 +294,10 @@ object PythonOsintBridge {
                         val issueUrl = iss.optString("profileUrl", "")
                         if (OsintDatasets.isDeadOrBlockedSite(issueSite, issueUrl)) continue
                         val code = iss.optInt("code", 0)
-                        val reason = when (code) {
-                            0 -> ProbeFailure.NETWORK
-                            401, 403 -> ProbeFailure.FORBIDDEN
-                            429 -> ProbeFailure.RATE_LIMITED
-                            in 500..599 -> ProbeFailure.SERVER_ERROR
-                            else -> ProbeFailure.HTTP_ERROR
-                        }
-                        issues += SiteIssue(
+                        issues += upstreamIssue(
                             site = issueSite,
                             profileUrl = issueUrl,
-                            reason = reason,
+                            code = code,
                             detail = iss.optString("detail", "")
                         )
                     }

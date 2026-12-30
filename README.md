@@ -93,7 +93,7 @@ The app id is `com.damonjess.phonenumberlookup`. Because the app id changed from
 
 ## Notes
 
-- The optional PC bridge address and shared secret token are set in the app (Pilot tab) and stored on the device only. Plain HTTP is accepted only for private, local or Tailscale hosts; HTTPS is preferred.
+- The optional PC bridge address and shared secret token are set in the app (Pilot tab) and stored on the device only. Plain HTTP is accepted only for private, local or Tailscale hosts; HTTPS is preferred. When the bridge is reachable, Email and Username scans also run the Python tools on the PC (Holehe, Blackbird, Sherlock and Tookie) without the phone time limit and merge the hits.
 - Cloud backup is off and local settings (tokens, history, cached profiles, bridge settings) are excluded from backup.
 - The app intentionally separates live public checks from verified identity claims.
 - Some checks depend on external services and may be rate-limited, blocked, or unavailable.

@@ -349,20 +349,22 @@ def run_sherlock_python(username, max_sites=150, skip_hosts=None):
                 if _site_key(info.get("urlProbe") or info.get("url") or "") not in skip_keys
             }
 
-        import sherlock_project.sherlock as sherlock_module
+        # Pace at the HTTP adapter instead of replacing SherlockFuturesSession: the
+        # vendored class calls super(SherlockFuturesSession, self), so replacing that
+        # module name makes the lookup resolve to the subclass and recurses forever.
+        import requests.adapters
         pacer = _HostPacer(0.3)
-        base_session_class = sherlock_module.SherlockFuturesSession
+        original_send = requests.adapters.HTTPAdapter.send
 
-        class _PacedSherlockSession(base_session_class):
-            def request(self, method, url, hooks=None, *args, **kwargs):
-                pacer.delay(url)
-                return super().request(method, url, hooks=hooks, *args, **kwargs)
+        def _paced_send(adapter, request, *args, **kwargs):
+            pacer.delay(request.url)
+            return original_send(adapter, request, *args, **kwargs)
 
-        sherlock_module.SherlockFuturesSession = _PacedSherlockSession
+        requests.adapters.HTTPAdapter.send = _paced_send
         try:
             raw = sherlock(username=username, site_data=sites, query_notify=SilentNotify(), timeout=6)
         finally:
-            sherlock_module.SherlockFuturesSession = base_session_class
+            requests.adapters.HTTPAdapter.send = original_send
         hits, issues, answered = [], [], []
         for name, info in raw.items():
             status = info.get("status")

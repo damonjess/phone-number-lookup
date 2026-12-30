@@ -24,6 +24,7 @@ import com.example.phone_number_lookup.HostGate
 import com.example.phone_number_lookup.IdentityEnricher
 import com.example.phone_number_lookup.IdentityEnrichment
 import com.example.phone_number_lookup.IdentityEnrichmentReport
+import com.example.phone_number_lookup.LocalFastApiPhoneBridge
 import com.example.phone_number_lookup.OpenWebOsintScraper
 import com.example.phone_number_lookup.OsintDatasets
 import com.example.phone_number_lookup.PasswordBreachChecker
@@ -443,10 +444,29 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                             )
                         }.getOrNull()
                     }
+                    // The PC bridge runs the same Python tools without the phone time cap.
+                    // A missing or offline PC returns null and does not slow down the scan.
+                    // Quick/Standard skip the hosts the native sweep covers so the PC fills the
+                    // remaining sites. On Full the phone already covers every host, so let the
+                    // PC run its three independent tools as a second pass.
+                    val pcSkipHosts = if (nativeLimit > 0) nativeHosts else emptySet()
+                    val pcDeferred = async(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            LocalFastApiPhoneBridge.queryUsernameScan(primaryHandle, limit, pcSkipHosts)
+                        }.getOrNull()
+                    }
                     val upstream = PythonOsintBridge.scanUsername(getApplication(), primaryHandle, mode, limit, nativeHosts)
-                    val merged = nativeDef.await()?.let { native ->
+                    val phoneMerged = nativeDef.await()?.let { native ->
                         PythonOsintBridge.mergeUsernameOutcomes(native, upstream)
                     } ?: upstream
+                    val pcOutcome = pcDeferred.await()?.let { payload ->
+                        PythonOsintBridge.mergeBridgeUsernamePayload(primaryHandle, payload)
+                    }
+                    val merged = if (pcOutcome != null) {
+                        PythonOsintBridge.mergeUsernameOutcomes(phoneMerged, pcOutcome)
+                    } else {
+                        phoneMerged
+                    }
                     merged to apiDef.await()
                 }
             } catch (e: Exception) {
@@ -886,15 +906,18 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
             }
         }
 
-        // 2. Native + Holehe Email Registration Probes (run at the same time)
+        // 2. Native + Holehe + PC bridge Email Registration Probes (run at the same time)
         scans.start(token) { active ->
             val outcome = try {
-                val (nativeOutcome, holeheOutcome) = coroutineScope {
+                val (nativeOutcome, holeheOutcome, pcOutcome) = coroutineScope {
                     // Hosts the native email probes cover; Holehe skips its own checks there.
                     // Loaded once here so both paths share the cached database.
                     val nativeHosts = runCatchingCancellable {
                         OsintDatasets.loadEmailDatabase().map { HostGate.canonicalKey(it.urlTemplate) }
                     }.getOrDefault(emptyList())
+                    val pcDeferred = async(Dispatchers.IO) {
+                        runCatchingCancellable { LocalFastApiPhoneBridge.queryEmailScan(target) }.getOrNull()
+                    }
                     val nativeDeferred = async {
                         EmailRegistrationScanner.scan(target) { checked, total ->
                             if (scans.isCurrent(active)) {
@@ -905,7 +928,7 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                     val holeheDeferred = async {
                         PythonOsintBridge.scanEmailHolehePython(getApplication(), target, nativeHosts)
                     }
-                    nativeDeferred.await() to holeheDeferred.await()
+                    Triple(nativeDeferred.await(), holeheDeferred.await(), pcDeferred.await())
                 }
                 val nativeConfirmedKeys = nativeOutcome.registered
                     .filter { it.verificationStatus == "Registered response" }
@@ -914,8 +937,18 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 val holeheOnly = holeheOutcome.registered.filterNot {
                     EmailRegistrationScanner.siteKey(it.site) in nativeConfirmedKeys
                 }
+                val pcOnly = pcOutcome?.registered.orEmpty().filterNot {
+                    EmailRegistrationScanner.siteKey(it.site) in nativeConfirmedKeys
+                }
+                val upstreamOnly = (holeheOnly + pcOnly)
+                    .distinctBy { EmailRegistrationScanner.siteKey(it.site) }
+                val pcAdded = pcOnly.count { pcHit ->
+                    holeheOnly.none {
+                        EmailRegistrationScanner.siteKey(it.site) == EmailRegistrationScanner.siteKey(pcHit.site)
+                    }
+                }
 
-                val allRegHits = nativeOutcome.registered + holeheOutcome.registered
+                val allRegHits = nativeOutcome.registered + holeheOutcome.registered + pcOutcome?.registered.orEmpty()
                 val recoveryPhones = allRegHits.flatMap { hit ->
                     val sourceTag = if (hit.source.contains("Holehe", true)) "Holehe (${hit.site})" else "${hit.site} Recovery"
                     val marker = "Recovery phone: "
@@ -930,14 +963,19 @@ class UsernameAndEmailOsintViewModel(application: Application) : AndroidViewMode
                 }
 
                 nativeOutcome.copy(
-                    sitesChecked = nativeOutcome.sitesChecked + holeheOutcome.sitesChecked,
-                    registered = (nativeOutcome.registered + holeheOnly)
+                    sitesChecked = nativeOutcome.sitesChecked +
+                        holeheOutcome.sitesChecked + (pcOutcome?.sitesChecked ?: 0),
+                    registered = (nativeOutcome.registered + upstreamOnly)
                         .distinctBy { "${EmailRegistrationScanner.siteKey(it.site)}|${it.verificationStatus}" },
-                    unreachable = nativeOutcome.unreachable + holeheOutcome.unreachable,
+                    unreachable = nativeOutcome.unreachable +
+                        holeheOutcome.unreachable + (pcOutcome?.unreachable ?: 0),
                     notice = listOfNotNull(
                         nativeOutcome.notice,
                         holeheOutcome.error,
-                        if (holeheOnly.isNotEmpty()) "Holehe-only results are upstream reports and are not independently confirmed." else null
+                        pcOutcome?.error,
+                        pcOutcome?.notice,
+                        if (upstreamOnly.isNotEmpty()) "Holehe and PC bridge results are upstream reports and are not independently confirmed." else null,
+                        if (pcAdded > 0) "PC bridge added $pcAdded more email result(s)." else null
                     ).joinToString(" ").takeIf { it.isNotBlank() }
                 )
             } catch (e: Exception) {

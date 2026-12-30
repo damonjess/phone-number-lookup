@@ -48,6 +48,25 @@ fun openNonWebLinkOrToast(context: Context, rawUrl: String): Boolean {
     return opened
 }
 
+/**
+ * Opens a web link in the Google Maps app when it is installed. Falls back to the default
+ * browser when Google Maps is not available. Returns false when no app can open the link.
+ */
+fun openInGoogleMaps(context: Context, rawUrl: String): Boolean {
+    val url = rawUrl.trim()
+    if (!url.isWebUrl()) return false
+    val uri = Uri.parse(url)
+    val mapsIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+        setPackage(GOOGLE_MAPS_PACKAGE)
+    }
+    if (runCatchingCancellable { context.startActivity(mapsIntent) }.isSuccess) return true
+    return runCatchingCancellable {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+    }.isSuccess
+}
+
+private const val GOOGLE_MAPS_PACKAGE = "com.google.android.apps.maps"
+
 /** Extracts the `S.browser_fallback_url` web page from an Android `intent://` link. */
 internal fun webFallbackFromIntentUrl(url: String): String? {
     val marker = "S.browser_fallback_url="

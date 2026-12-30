@@ -875,6 +875,10 @@ class OsintParsingTest {
         val sketchfabUserUrl = "https://sketchfab.com/merrill87"
         val cleanedSketchfabUser = OsintDatasets.cleanProfileUrl("Sketchfab", sketchfabUserUrl, "merrill87")
         assertEquals("https://sketchfab.com/merrill87", cleanedSketchfabUser)
+
+        val discordBioApiUrl = "https://discords.com/api-v2/bio/details/merrill87"
+        val cleanedDiscordBio = OsintDatasets.cleanProfileUrl("Discord.bio", discordBioApiUrl, "merrill87")
+        assertEquals("https://discords.com/bio/p/merrill87", cleanedDiscordBio)
     }
 
     @Test
