@@ -27,6 +27,9 @@ BLACKBIRD_EMAIL_URL = "https://raw.githubusercontent.com/p1ngul1n0/blackbird/mai
 MAX_EMAIL_DATASET_BYTES = 8 * 1024 * 1024
 
 DEAD_OR_BLOCKED_DOMAINS = (
+    # Proof-of-work browser challenge: every automated probe gets HTTP 202, which
+    # Sherlock reports as a claimed profile, while the real profile page 404s.
+    "airliners.net",
     "aminoapps.com",
     "blip.fm",
     "forum.3dnews.ru",

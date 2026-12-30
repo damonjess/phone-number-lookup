@@ -101,6 +101,9 @@ object OsintDatasets {
 
     // Defunct, ISP-blocked, or permanently unresponsive domains in upstream lists
     val DEAD_OR_BLOCKED_DOMAINS = setOf(
+        // Proof-of-work browser challenge: every automated probe gets HTTP 202, which
+        // Sherlock reports as a claimed profile, while the real profile page 404s.
+        "airliners.net",
         "aminoapps.com",
         "blip.fm",
         "forum.3dnews.ru",

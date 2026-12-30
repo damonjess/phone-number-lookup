@@ -393,6 +393,7 @@ def sherlock(
             r'<span id="challenge-error-text">', # 2024-11-11 Cloudflare error page
             r'AwsWafIntegration.forceRefreshToken', # 2024-11-11 Cloudfront (AWS)
             r'{return l.onPageView}}),Object.defineProperty(r,"perimeterxIdentifiers",{enumerable:' # 2024-04-09 PerimeterX / Human Security
+            r'POW_CHALLENGE_DATA', # 2026-12-30 proof-of-work challenge (Airliners.net)
         ]
 
         if error_text is not None:

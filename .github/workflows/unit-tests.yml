@@ -19,6 +19,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # Chaquopy needs the build Python (3.12) to install the app's Python packages.
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 

@@ -531,6 +531,8 @@ class OsintParsingTest {
         assertFalse(OsintDatasets.isAdultCategory("social"))
         assertTrue(OsintDatasets.isBlockedOrDeadSite("ChaturBate", "https://chaturbate.com/blue"))
         assertTrue(OsintDatasets.isBlockedOrDeadSite("BongaCams", "https://bongacams.com/blue"))
+        // Airliners.net serves a proof-of-work challenge that makes status probes false-positive.
+        assertTrue(OsintDatasets.isBlockedOrDeadSite("Airliners", "https://www.airliners.net/user/blue/profile/photos"))
         assertFalse(OsintDatasets.isBlockedOrDeadSite("GitHub", "https://github.com/blue"))
         assertFalse(OsintDatasets.isBlockedOrDeadSite("Chess", "https://www.chess.com/member/blue"))
         // Adult sites that answer reliably are scanned, not blocked.

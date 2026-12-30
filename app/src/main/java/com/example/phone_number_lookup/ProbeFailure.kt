@@ -36,6 +36,8 @@ object ProbeFailures {
     private val STRONG_MARKERS = listOf(
         "cf-chl", "challenge-platform", "just a moment", "attention required! | cloudflare",
         "px-captcha", "datadome",
+        // JavaScript proof-of-work check served instead of the page (seen on Airliners.net).
+        "pow_challenge_data",
     )
 
     /** Wording that can also appear on ordinary pages, so it only counts alongside a refusal status. */
@@ -102,7 +104,7 @@ object PageWalls {
         "verify your age", "verifie a sua idade", "verificar a sua idade", "verifique a sua idade",
         "age verification", "adult verification", "you must be 18", "must be 18 or older",
         "access restricted", "temporarily block access", "not available in your country",
-        "not available in your region",
+        "not available in your region", "pow_challenge_data",
     )
 
     private val NOT_FOUND_MARKERS = listOf(

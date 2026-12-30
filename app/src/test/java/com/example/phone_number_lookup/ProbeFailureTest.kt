@@ -29,6 +29,7 @@ class ProbeFailureTest {
         assertEquals(ProbeFailure.CHALLENGE, classify(503, "<div id=\"cf-chl-widget\"></div>"))
         assertEquals(ProbeFailure.CHALLENGE, classify(403, "Please solve this CAPTCHA"))
         assertEquals(ProbeFailure.CHALLENGE, classify(200, "window._cf_chl_opt = {}; cf-chl"))
+        assertEquals(ProbeFailure.CHALLENGE, classify(202, "window.POW_CHALLENGE_DATA={challenge_nonce:'abc'}"))
     }
 
     @Test
@@ -75,6 +76,7 @@ class ProbeFailureTest {
         assertEquals(PageWall.NONE, PageWalls.detect("<html><body>Real profile</body></html>"))
         assertEquals(PageWall.NOT_FOUND, PageWalls.detect("This profile doesn't exist. Claim it by logging in."))
         assertEquals(PageWall.VERIFICATION, PageWalls.detect("Os visitantes devem verificar a sua idade para aceder."))
+        assertEquals(PageWall.VERIFICATION, PageWalls.detect("window.POW_CHALLENGE_DATA={challenge_nonce:'abc'}"))
     }
 
     @Test
